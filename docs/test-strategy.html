@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Test Strategy</title>
+</head>
+<body data-doc="test-strategy" data-doc-status="accepted">
+  <h1>Test Strategy</h1>
+
+  <h2>Scope And Architecture</h2>
+  <p>
+    The strategy covers the whole workspace: the Rust crates, the TypeSpec
+    contract unit, and governance documents. Rust unit tests live next to
+    the code. Integration and fixture tests live in each crate's
+    <code>tests/</code> directory. The Rack suite under <code>tests/</code>
+    orchestrates everything.
+  </p>
+
+  <h2>Rack And Signoff</h2>
+  <p>
+    <a href="../tests/rack.toml">tests/rack.toml</a> declares every command
+    lane once. Strata run those lanes by id, so the declared and executed
+    command surfaces cannot drift.
+  </p>
+  <ul>
+    <li><code>L0_foundation</code>: build and behaviour.</li>
+    <li><code>L1_oracles</code>: the closed-form oracles of the
+      power integrity engines (<code>tests/pi_oracles</code>: plane-pair
+      cavity, parallel-plate line, DC spreading, partial inductance,
+      conduction, R-L-C and worst-case resonance) checked against their own
+      limits and cross-checks, and the committed oracle fixtures checked for
+      completeness and reproduction.</li>
+    <li><code>L2_handcalc</code>: hand-calculation boards
+      (<code>tests/pi_handcalc</code>) drawn from stated dimensions as KiCad
+      projects and built into bundles by <code>prism-bundle</code> with a
+      <code>kicad-cli</code> zone refill. It checks that the projects, setups
+      and sidecars reproduce, that each bundle carries the committed sources
+      and passed its cross-check, and runs <code>sim-worker</code> on every DC
+      board against its closed-form drop within the tolerance stated in the
+      case.</li>
+    <li><code>L99_signoff</code>: the release gate. It runs formatting,
+      Clippy, rustdoc, structural hygiene, contract freshness and
+      conformance, and the dev-std audit.</li>
+  </ul>
+
+  <h2>Surfaces</h2>
+  <p>
+    The contracts have three readers: a Node/Ajv one, a Python/jsonschema
+    one, and the Rust types. All accept the same valid vectors, and the first
+    two reject the same invalid ones.
+  </p>
+  <p>
+    Comparisons with other solvers are run by hand on the boards in
+    <code>fixtures/compare</code>. Their outputs stay outside the repository.
+  </p>
+
+  <h2>Fixtures, Assets, And Oracles</h2>
+  <p>
+    <code>fixtures/golden/ac-cell</code> holds port impedances the AC engine
+    must keep, regenerated with <code>UPDATE_GOLDENS=1</code> when a change
+    is meant to move them.
+  </p>
+  <p>
+    <code>fixtures/oracles/</code> holds curves computed by the closed-form
+    oracle library as CSV files, each with a JSON sidecar recording the
+    oracle, parameters with units, generator version, date, input hash, CSV
+    hash and truncation evidence. They are regenerated with
+    <code>cd tests &amp;&amp; uv run python -m pi_oracles</code>, never edited
+    by hand, and <code>L1_oracles</code> checks that they reproduce.
+  </p>
+  <p>
+    <code>fixtures/handcalc/</code> holds one directory per hand-calculation
+    board: the generated KiCad project, <code>board.prism</code>, the setup
+    (DC boards) and <code>expected.json</code> with the closed-form value,
+    formula, source, tolerance and the builder and <code>kicad-cli</code>
+    versions. They are regenerated with
+    <code>cd tests &amp;&amp; uv run python -m pi_handcalc</code> (add
+    <code>--no-bundle</code> to keep the committed bundles).
+  </p>
+
+  <h2>Coverage, Gaps, And Evidence</h2>
+  <p>
+    Rack reports are the evidence. Every fixture must be referenced by at
+    least one test, and orphan or missing fixtures are treated as a gap.
+    <code>fixtures/measured</code> holds published boards with temperatures
+    measured on the bench. The largest gap is that impedance, droop and loop
+    inductance have no such boards.
+  </p>
+
+  <h2>Local Commands</h2>
+  <pre><code>uv run rack run L0_foundation
+uv run rack run L1_oracles
+uv run rack run L2_handcalc
+uv run rack run L99_signoff</code></pre>
+</body>
+</html>

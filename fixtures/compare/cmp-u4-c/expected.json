@@ -1,0 +1,70 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "cmp-u4-c",
+  "kind": "ac",
+  "description": "12 x 7.5 mm plates on deep-stack's ten-layer stack (GND In1/3/4/6/8, VDD In2/5): the crossed U1/U4 parts centred at (102.75, 103.375) mm, port U4, and a shorting part R1 at (108.375, 103.375) mm, vias in pads; variant c shifts the cluster by (0.75, 0.375) mm against the 1.5 mm root grid",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.compare_cases.cmp_u4_c"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "cmp-u4-c.kicad_pcb",
+      "sha256": "ee3bd89697af0f8e8d345d9c8e13659b3541d5b9bdd5e8f9d320b180c3715759"
+    },
+    "kicad_pro": {
+      "path": "cmp-u4-c.kicad_pro",
+      "sha256": "ae670f7b0bda8d71feb2e96ccf0b44e5c5b1ff6745cc3a9c00de0e0ec1d59f5a"
+    },
+    "kicad_sch": {
+      "path": "cmp-u4-c.kicad_sch",
+      "sha256": "c1e908d1ba8257f630133912963449e9066c173dfd11e5811f4be509949ed93d"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "439cf2fb320972344ec87a11cb45b319f69f9cf32a148001c702d225cafc1e4e",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build cmp-u4-c.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "oracle": "fasthenry",
+    "parameters": {
+      "plates_mm": [
+        12.0,
+        7.5
+      ],
+      "cluster_mm": [
+        102.75,
+        103.375
+      ],
+      "short_pin1_mm": [
+        108.375,
+        103.375
+      ],
+      "shift_mm": [
+        0.75,
+        0.375
+      ],
+      "short": "R1",
+      "port": "U4"
+    },
+    "notes": [
+      "Each port is a part: pin 1 on the rail, pin 2 on GND, a 0.6 mm via (0.3 mm drill) in each 0.8 mm pad, pins 1 mm apart; the part is the port, with its rail and ground pins.",
+      "Planes clear other nets by 0.2 mm, so every through via leaves an antipad in the planes it passes.",
+      "R1 is a zero-ohm short in the run, so the port sees the loop."
+    ]
+  },
+  "tolerance": {
+    "relative": 0.0,
+    "basis": "compared with FastHenry on the same copper (loop inductance at 1 MHz)"
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "series-tracks",
+  "kind": "dc",
+  "description": "0.25 mm x 10 mm and 0.5 mm x 10.5 mm tracks in series through a 1 mm test pad (probed)",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.dc_cases.series_tracks"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "series-tracks.kicad_pcb",
+      "sha256": "ce86fec127cef13b82b2ce69d8ab5b8aa815cde7e531c370cf01ab57f19011f5"
+    },
+    "kicad_pro": {
+      "path": "series-tracks.kicad_pro",
+      "sha256": "c862be2db9660759621ff22e0be85c19249a843f31b81b49584d5330bdb8d2dd"
+    },
+    "kicad_sch": {
+      "path": "series-tracks.kicad_sch",
+      "sha256": "57bc040c065174f67561b3db10ad7f2d8f600c3d8f729112a6e2733e401c45aa"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "c45dc571823106720d17038c8bd762996b75fbabfddb4a7fbd18534f03f96915",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build series-tracks.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "resistance_ohm": 0.030049261083743842,
+    "load_drop_v": 0.030050261083743843,
+    "formula": "R = rho L1 / (w1 t) + rho L2 / (w2 t)",
+    "source": "Ohm's law, series",
+    "oracle": "pi_oracles.resistance.strip_resistance",
+    "oracle_status": "verified",
+    "parameters": {
+      "length_1_mm": 10.0,
+      "width_1_mm": 0.25,
+      "length_2_mm": 10.5,
+      "width_2_mm": 0.5,
+      "thickness_um": 35.0,
+      "rho_ohm_m": 1.724137931034483e-08
+    },
+    "probe_voltages_v": {
+      "TP1": 0.980294566502463
+    }
+  },
+  "tolerance": {
+    "relative": 0.01,
+    "basis": "closed form exact if the probed test pad is an equipotential terminal like the source and load pads; engine part: adaptive cut-cell mesh run to a 0.1 % drop-change stop (sim-adr-0019 reports 0.02-0.3 % on its exact yardstick cases at that level)"
+  },
+  "setup": {
+    "path": "setup.json",
+    "sha256": "0c2a9a74251a1ee920ec89d8ffc4fecddec88c7b04851516cffade9e9880a849"
+  }
+}

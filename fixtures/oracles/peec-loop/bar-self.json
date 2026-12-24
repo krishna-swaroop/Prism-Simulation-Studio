@@ -1,0 +1,66 @@
+{
+  "schema": "prism.sim.oracle-fixture",
+  "version": 1,
+  "case": "bar-self",
+  "description": "Self partial inductance of rectangular bars (Hoer-Love closed form); row 1 is a 1 mm cube.",
+  "oracle": "pi_oracles.inductance.bar_self_inductance",
+  "parameters": {
+    "bars": {
+      "value": [
+        [
+          0.001,
+          0.001,
+          0.001
+        ],
+        [
+          0.01,
+          0.001,
+          3.5e-05
+        ],
+        [
+          0.001,
+          0.0002,
+          3.5e-05
+        ]
+      ],
+      "unit": "m"
+    },
+    "mu0": {
+      "value": 1.2566370614359173e-06,
+      "unit": "H/m"
+    }
+  },
+  "columns": [
+    {
+      "name": "length",
+      "unit": "m"
+    },
+    {
+      "name": "width",
+      "unit": "m"
+    },
+    {
+      "name": "thickness",
+      "unit": "m"
+    },
+    {
+      "name": "self_h",
+      "unit": "H"
+    }
+  ],
+  "generator": {
+    "name": "pi_oracles",
+    "version": "0.1.0",
+    "python": "3.13.14",
+    "numpy": "2.5.4",
+    "scipy": "1.18.1"
+  },
+  "date": "2026-12-24",
+  "input_hash": "e796d8dc00d0709a0bdb1aa69459742d738e2e1a195e3d6e10eba2020c12d14e",
+  "csv_sha256": "13c98d6db76588c5cc79b32f1d4fcec52aa99838dfb76ea103a56741f0c8f882",
+  "convergence": {
+    "method": "closed form",
+    "exact": true
+  },
+  "notes": []
+}

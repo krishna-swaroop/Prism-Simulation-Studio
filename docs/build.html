@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Build</title>
+</head>
+<body data-doc="build" data-doc-status="accepted">
+  <h1>Build</h1>
+
+  <h2>Repository Build Shape</h2>
+  <p>
+    The root is a virtual Cargo workspace with members under <code>src/</code>.
+    <code>contracts/</code> is a separate npm project that owns the TypeSpec
+    sources and their generated projections. Python is used only for Rack
+    and dev-std tooling.
+  </p>
+
+  <h2>Required Tools And Setup</h2>
+  <pre><code>uv sync
+npm --prefix contracts ci</code></pre>
+
+  <h2>Fast Rust Development Loop</h2>
+  <pre><code>cargo check --locked --workspace --all-targets
+cargo test --locked --workspace</code></pre>
+
+  <h2>Contract Development</h2>
+  <pre><code>npm --prefix contracts run generate
+npm --prefix contracts run signoff</code></pre>
+  <p>Never hand-edit <code>contracts/generated/</code>.</p>
+
+  <h2>Full Repository Signoff</h2>
+  <pre><code>uv run rack run --all</code></pre>
+
+  <h2>Outputs And Artifacts</h2>
+  <p>
+    Cargo writes to <code>target/</code>; Rack writes reports under
+    <code>_build/</code>. Neither is committed. Generated contract
+    projections under <code>contracts/generated/</code> are committed and
+    checked for freshness.
+  </p>
+</body>
+</html>

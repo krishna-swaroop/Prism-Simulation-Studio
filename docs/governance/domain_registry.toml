@@ -1,0 +1,18 @@
+[domain_governance]
+owned_roots = ["docs/sim"]
+ignore = []
+
+[[domains]]
+id = "sim"
+title = "Simulation Studio"
+status = "active"
+purpose = "Own the board model, bundle, job contracts, worker, importers, and engines."
+html = "docs/sim/design/index.html"
+
+[[file_groups]]
+primary_domain = "sim"
+paths = [
+  "docs/sim/adr/*.md",
+  "docs/sim/requirements/*.md",
+  "docs/sim/design/*.html",
+]

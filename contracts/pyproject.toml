@@ -1,0 +1,11 @@
+[project]
+name = "prism-sim-contracts-conformance"
+version = "0.0.0"
+requires-python = ">=3.12"
+dependencies = [
+  "jsonschema==4.26.0",
+  "rfc3339-validator>=0.1.4",
+]
+
+[tool.uv]
+package = false

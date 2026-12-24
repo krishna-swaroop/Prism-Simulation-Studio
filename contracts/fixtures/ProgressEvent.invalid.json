@@ -1,0 +1,10 @@
+{
+  "schema": "prism.sim.progress",
+  "version": "a0",
+  "job_id": "job-0001",
+  "seq": 3,
+  "at": "2026-10-12T10:00:03Z",
+  "event": "exploded",
+  "fraction": 0.4,
+  "message": "meshing"
+}

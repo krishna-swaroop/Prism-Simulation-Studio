@@ -1,0 +1,145 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://kicad-prism.local/schemas/sim/job/a0.json",
+    "type": "object",
+    "properties": {
+        "schema": {
+            "type": "string",
+            "const": "prism.sim.job"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "job_id": {
+            "type": "string"
+        },
+        "engine": {
+            "$ref": "#/$defs/EngineSelector"
+        },
+        "bundle": {
+            "$ref": "#/$defs/BundleRef"
+        },
+        "setup": {
+            "$ref": "#/$defs/SetupRef"
+        },
+        "analysis_id": {
+            "$ref": "#/$defs/Slug",
+            "description": "Id of the analysis in the setup that this job runs."
+        },
+        "mesh_cache_dir": {
+            "type": "string",
+            "description": "Directory, absolute or workspace-relative, where the engine keeps meshes\nbetween runs of a project. A run whose board, rails, terminals and mesh\nsettings match an earlier one solves once on that run's mesh; only\ncurrents, efficiencies and voltages may differ. Omitted means every run\nbuilds its own mesh."
+        },
+        "model_dir": {
+            "type": "string",
+            "description": "Workspace-relative directory holding the files the setup's device-model\nsnapshots name (Touchstone, SPICE), each under its own file name and\nchecked against the snapshot's file_sha256. Omitted means no model files."
+        },
+        "field": {
+            "$ref": "#/$defs/FieldRequest",
+            "description": "A pi-ac job that writes the plane voltage at one frequency instead of the sweep's results."
+        }
+    },
+    "required": [
+        "schema",
+        "version",
+        "job_id",
+        "engine",
+        "bundle",
+        "setup",
+        "analysis_id"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "One simulation job, handed to sim-worker by the Prism job handler. It runs one analysis of a setup.",
+    "title": "Simulation job a0",
+    "$defs": {
+        "EngineSelector": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "engine_version": {
+                    "type": "string",
+                    "description": "Exact engine version; omitted means the pool's default."
+                }
+            },
+            "required": [
+                "id"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "BundleRef": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Workspace-relative path of the .prism archive."
+                },
+                "sha256": {
+                    "$ref": "#/$defs/Sha256"
+                }
+            },
+            "required": [
+                "path",
+                "sha256"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "SetupRef": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Workspace-relative path of the prism.sim.setup file."
+                },
+                "sha256": {
+                    "$ref": "#/$defs/Sha256"
+                }
+            },
+            "required": [
+                "path",
+                "sha256"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "Slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,79}$",
+            "description": "Stable identifier: lowercase letters, digits, '.', '_' and '-'."
+        },
+        "FieldRequest": {
+            "type": "object",
+            "properties": {
+                "f_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "drive": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "f_hz",
+                "drive"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "The plane voltage at one frequency: `drive` (a load id or a part) driven with 1 A, the parts ended in their models."
+        },
+        "Sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Lowercase hex SHA-256 digest."
+        }
+    }
+}

@@ -1,0 +1,90 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "cavity-coupling",
+  "kind": "ac",
+  "description": "40 x 30 mm four-layer board (eps_r 4.5, tan d 0.02; 0.2 mm prepreg, 0.8 mm core, 0.2 mm prepreg): VA plane on F.Cu, GND plane on In1.Cu with one 4 mm round opening in the middle, In2.Cu empty, VB plane on B.Cu; port 1 across F.Cu-In1.Cu and port 2 across In1.Cu-B.Cu, 10 mm either side of the opening",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.ac_cases.cavity_coupling"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "cavity-coupling.kicad_pcb",
+      "sha256": "b4ab6610ec579e2ca1cad8ae92963b4589247ab801b8c1e68172dab2b80247c2"
+    },
+    "kicad_pro": {
+      "path": "cavity-coupling.kicad_pro",
+      "sha256": "d9cbfc84377cb624da3d097e3f81de4c46a4e437807c0eb3d78df67f9ae6f368"
+    },
+    "kicad_sch": {
+      "path": "cavity-coupling.kicad_sch",
+      "sha256": "6920d5e7d873fdf27d05d035277e83527407af43136938ca3265ea21e64c4cfb"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "09d7b5ecc114ad007f9630f1fb7476726ad576a5e5861d6ab9c093f422e74723",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build cavity-coupling.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "oracle": null,
+    "oracle_status": "no closed form",
+    "ports": [
+      {
+        "xy_mm": [
+          110.0,
+          115.0
+        ],
+        "radius_mm": 0.5,
+        "upper": "F.Cu",
+        "lower": "In1.Cu"
+      },
+      {
+        "xy_mm": [
+          130.0,
+          115.0
+        ],
+        "radius_mm": 0.5,
+        "upper": "In1.Cu",
+        "lower": "B.Cu"
+      }
+    ],
+    "parameters": {
+      "board_mm": [
+        40.0,
+        30.0
+      ],
+      "plane_margin_mm": 1.0,
+      "opening_centre_mm": [
+        120.0,
+        115.0
+      ],
+      "opening_radius_mm": 2.0,
+      "opening_segments": 64,
+      "dielectrics_mm": [
+        0.2,
+        0.8,
+        0.2
+      ],
+      "eps_r": 4.5,
+      "tan_d": 0.02
+    },
+    "notes": [
+      "The marker pads only show where the ports are: port 1 is a post of the pad radius from F.Cu to In1.Cu, port 2 one from In1.Cu to B.Cu; KiCad holds no pad on an inner layer.",
+      "The opening is a keepout of 64 segments, so both solvers see the same polygon through KiCad's fill."
+    ]
+  },
+  "tolerance": {
+    "relative": 0.0,
+    "basis": "no closed form: the board is geometry for engine tests"
+  }
+}

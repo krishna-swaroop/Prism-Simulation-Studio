@@ -1,0 +1,303 @@
+{
+  "schema": "prism.sim.result",
+  "version": "a0",
+  "job_id": "job-0001",
+  "status": "succeeded",
+  "engine": {
+    "id": "dc-drop-grid",
+    "engine_version": "0.1.0",
+    "runner": "process"
+  },
+  "summary": {
+    "kind": "dc-drop",
+    "sources": [
+      {
+        "source": "vin",
+        "current_a": 0.11
+      }
+    ],
+    "loads": [
+      {
+        "load": "mcu",
+        "min_voltage_v": 3.27,
+        "max_voltage_v": 3.29,
+        "max_drop_v": 0.03
+      }
+    ],
+    "probes": [
+      {
+        "probe": "tp3",
+        "voltage_v": 3.28
+      }
+    ],
+    "copper_loss_w": 0.004,
+    "pads": [
+      {
+        "pad": "main:U1.5",
+        "voltage_v": 3.28
+      }
+    ],
+    "ports": [
+      {
+        "port": "c12-bias",
+        "voltage_v": 3.281
+      },
+      {
+        "port": "u1-pins",
+        "voltage_v": 3.27
+      }
+    ],
+    "port_resistance": {
+      "ports": [],
+      "r_ohm": []
+    },
+    "power_balance": {
+      "source_power_w": 0.363,
+      "load_power_w": 0.359,
+      "joule_loss_w": 0.004
+    }
+  },
+  "artifacts": [
+    {
+      "kind": "quantity-pack",
+      "path": "out/voltage_v.fieldmap.bin",
+      "media_type": "application/octet-stream",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "quantity": "voltage_v"
+    },
+    {
+      "kind": "quantity-pack",
+      "path": "out/via_current_a.qpack",
+      "media_type": "application/json",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "quantity": "via_current_a"
+    },
+    {
+      "kind": "vtk-unstructured-grid",
+      "path": "out/dc-grid.vtu",
+      "media_type": "application/vnd.vtk.vtu+xml",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  ],
+  "bundle": {
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "board_id": "main"
+  },
+  "setup": {
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "analysis_id": "dc"
+  },
+  "realization": {
+    "kind": "dc-drop",
+    "settings": {
+      "lowering": {
+        "chord_tolerance_um": 1.0
+      },
+      "linear_solver": {
+        "method": "direct",
+        "backend": "faer-sparse-lu"
+      },
+      "outputs": {
+        "fields": [
+          "voltage",
+          "current-density",
+          "power-density"
+        ],
+        "via_currents": true
+      },
+      "mesh": {
+        "accuracy_level": 1
+      },
+      "copper_cleanup": {
+        "drop_floating_islands": true
+      },
+      "vias": {
+        "pad_to_barrel": "ideal"
+      },
+      "terminals": {
+        "contact": "ideal-pad",
+        "source_pin_resistance_ohm": 1e-06
+      },
+      "temperature": {
+        "board_c": 20.0
+      }
+    },
+    "defaults": [
+      {
+        "path": "/mesh/accuracy_level",
+        "value": 1
+      },
+      {
+        "path": "/linear_solver/method",
+        "value": "direct"
+      },
+      {
+        "path": "/linear_solver/backend",
+        "value": "faer-sparse-lu"
+      },
+      {
+        "path": "/lowering/chord_tolerance_um",
+        "value": 1.0
+      },
+      {
+        "path": "/copper_cleanup/drop_floating_islands",
+        "value": true
+      },
+      {
+        "path": "/terminals/contact",
+        "value": "ideal-pad"
+      },
+      {
+        "path": "/terminals/source_pin_resistance_ohm",
+        "value": 1e-06
+      },
+      {
+        "path": "/vias/pad_to_barrel",
+        "value": "ideal"
+      },
+      {
+        "path": "/outputs/fields",
+        "value": [
+          "voltage",
+          "current-density",
+          "power-density"
+        ]
+      },
+      {
+        "path": "/outputs/via_currents",
+        "value": true
+      },
+      {
+        "path": "/temperature/board_c",
+        "value": 20.0
+      },
+      {
+        "path": "/vias/plating_um",
+        "value": 25.0
+      }
+    ],
+    "grids": [
+      {
+        "group": "all-selected-planes",
+        "slice_keys": [
+          "copper.front"
+        ],
+        "plane_count": 3,
+        "bbox_area_m2": 0.0067597237138000005,
+        "budget": 200000,
+        "pitch_target_m": 0.00018384400607308362,
+        "pitch_min_m": 2.54e-05,
+        "pitch_m": 0.00018384400607308362,
+        "pitch_rule": "budget",
+        "dx_m": 0.000183639405204461,
+        "dy_m": 0.00018363940520446095,
+        "nx": 269,
+        "ny": 269,
+        "origin_x_m": 0.1002705,
+        "origin_y_m": 0.0656805
+      }
+    ],
+    "mesh": {
+      "accuracy_level": 1,
+      "target_count": 200000,
+      "final_budget": 200000,
+      "count_metric": "electrical-unknowns",
+      "measured_count": 33901,
+      "full_cells": 30645,
+      "boundary_fragments": 4886,
+      "discarded_fragments": 22,
+      "links": 68655,
+      "pads": 42,
+      "via_contacts": 78,
+      "unknowns": 33901,
+      "geometry_factor": "normal-distance-over-shared-edge",
+      "area_cutoff_m2": 1e-12,
+      "min_extent_m": 1e-07,
+      "min_shared_edge_m": 1e-07,
+      "chord_tolerance_m": 1e-06,
+      "pad_association": "touch",
+      "adaptive": {
+        "start_budget": 12500,
+        "max_unknowns": 200000,
+        "max_passes": 12,
+        "bulk_fraction": 0.5,
+        "min_cell_m": 2e-06,
+        "indicator": "recovered-gradient-energy",
+        "hanging_faces": "weighted-mean-coupling",
+        "passes": [
+          {
+            "unknowns": 4611,
+            "max_level": 0,
+            "relative_estimate": 0.21,
+            "split_cells": 120
+          },
+          {
+            "unknowns": 5200,
+            "max_level": 1,
+            "relative_estimate": 0.16,
+            "split_cells": 0
+          }
+        ],
+        "stop": "max-passes"
+      }
+    },
+    "conductors": [
+      {
+        "slice_key": "copper.front",
+        "thickness_m": 3.5e-05,
+        "thickness_source": "bundle",
+        "base_resistivity_ohm_m": 1.724137931034483e-08,
+        "resistivity_source": "engine-default",
+        "reference_temperature_c": 20.0,
+        "temperature_coefficient_per_k": 0.00393,
+        "board_temperature_c": 20.0,
+        "temperature_factor": 1.0,
+        "effective_resistivity_ohm_m": 1.724137987935137e-08,
+        "sheet_resistance_ohm_per_sq": 0.0004926108536957535
+      }
+    ],
+    "vias": {
+      "barrels": 26,
+      "segments": 52,
+      "plating_thickness_m": 2.4999999999999998e-05,
+      "plating_source": "engine-default",
+      "plating_resistivity_ohm_m": 1.724137987935137e-08,
+      "pad_to_barrel": "ideal",
+      "classes": [
+        {
+          "id": "through",
+          "barrels": 20,
+          "plating_thickness_m": 2e-05,
+          "plating_source": "setup",
+          "plating_resistivity_ohm_m": 1.724137987935137e-08,
+          "fill": "none"
+        }
+      ],
+      "unclassified_barrels": 6,
+      "backdrilled_segments": 0
+    },
+    "solver": {
+      "method": "direct",
+      "backend": "faer-sparse-lu",
+      "ordering": "faer-colamd",
+      "formulation": "negative-laplacian-shunt",
+      "unknowns": 33901,
+      "nonzeros": 165871,
+      "relative_residual": 1.2201218590475553e-16,
+      "max_kcl_error_a": 8.130882633849978e-10,
+      "source_pin_resistance_ohm": 1e-06,
+      "dropped_islands": 0,
+      "solves": 1
+    },
+    "convergence_study": "not-run"
+  },
+  "warnings": [
+    {
+      "code": "return-path-not-modelled",
+      "message": "reference pads were ignored: the rails are solved against an ideal return",
+      "refs": [
+        "u5-vdd"
+      ]
+    }
+  ]
+}

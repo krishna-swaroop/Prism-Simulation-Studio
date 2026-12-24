@@ -1,0 +1,54 @@
+name = "Hand-calculation boards"
+order = 2
+description = "KiCad boards drawn from stated dimensions, built into design bundles, checked against closed forms"
+enabled = true
+concerns = ["behavior"]
+objectives = [
+    "Every hand-calculation board, setup and sidecar reproduces from the generator and its bundle matches its sources",
+    "sim-worker runs every DC board from its committed bundle and meets the closed-form drop within the stated tolerance",
+    "On every DC board the Joule field sums to the copper loss, terminal power balances it, and the R_dc port matrix is symmetric, positive semi-definite and meets the closed form",
+    "Impedance, droop and decoupling asked of one power tree agree with each other, and proposed capacitors do on the board what was promised",
+]
+
+[dependencies]
+strata = ["L1_oracles"]
+
+[[subtests]]
+id = "L2_001"
+file = "test_L2_001_fixtures.py"
+name = "Hand-Calculation Fixtures"
+description = "Generated KiCad projects, setups and sidecars reproduce; bundles carry the committed sources and passed cross-check"
+concerns = ["behavior"]
+test_case_type = "fixture"
+
+[[subtests]]
+id = "L2_002"
+file = "test_L2_002_dc_engine.py"
+name = "DC Engine On Hand-Calculation Boards"
+description = "sim-worker dc-drop-grid on each DC bundle against its closed-form load drop, probe voltage and via currents"
+concerns = ["behavior"]
+test_case_type = "integration"
+
+[[subtests]]
+id = "L2_003"
+file = "test_L2_003_dc_additions.py"
+name = "DC Engine Additions On Hand-Calculation Boards"
+description = "Joule field and power balance, port voltages, and the R_dc port matrix (symmetry, definiteness, closed form, oracle, reciprocity) on each DC bundle"
+concerns = ["behavior"]
+test_case_type = "integration"
+
+[[subtests]]
+id = "L2_004"
+file = "test_L2_004_power_tree_answers.py"
+name = "Power Tree Answers"
+description = "Impedance, droop and decoupling of one power tree: targets from the step and ripple, proposals checked by a fresh solve, droop settling to the path resistance"
+concerns = ["behavior"]
+test_case_type = "integration"
+
+[[subtests]]
+id = "L2_005"
+file = "test_L2_005_rail_links.py"
+name = "Rail Links"
+description = "A load's rail behind a shunt: the shunt stands in the path to the regulator, the droop settles through it, and parts attached beside it equal parts solved with it"
+concerns = ["behavior"]
+test_case_type = "integration"

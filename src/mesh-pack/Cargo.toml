@@ -1,0 +1,21 @@
+[package]
+name = "mesh-pack"
+description = "prism.sim.mesh-pack a0: framing, piece triangulation, area-keeping arc tessellation and the checker, shared by the engines"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["pcb", "simulation"]
+categories = ["science"]
+
+# Workspace crates and locked versions only; nothing is downloaded.
+[dependencies]
+miniz_oxide.workspace = true
+serde_json.workspace = true
+spade = { version = "=2.15.1", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,63 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "cmp-hdi",
+  "kind": "ac",
+  "description": "40 x 30 mm six-layer HDI board: GND on In1/In3, VDD on In2/In4; U1's pads on microvias (rail stacked F-In1-In2, ground F-In1), U2's rail on a blind via F-In2, C1 (B.Cu) on a microvia B-In4 and a blind via B-In3; buried vias tie In2-In4 and In1-In3; through vias stitch GND round the edge",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.edge_cases.cmp_hdi"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "cmp-hdi.kicad_pcb",
+      "sha256": "e5e5de500b0ddf1d163c34280a3daf30e972b9f50b6ed569834d79d35a5ad5ff"
+    },
+    "kicad_pro": {
+      "path": "cmp-hdi.kicad_pro",
+      "sha256": "d01134d6b99dbc4415e25bb73029623185b5cb9318a5b4af37c9327fcc7fbb85"
+    },
+    "kicad_sch": {
+      "path": "cmp-hdi.kicad_sch",
+      "sha256": "1de80db92e3a80c6ea6d4dd84012546ee8736c59b9eb77a4bba472079f44ff1c"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "771a8a7056797e08bc22b9868c2e3621a869c91074b16900db8d8125bf33cce5",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build cmp-hdi.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "oracle": null,
+    "parameters": {
+      "board_mm": [
+        40.0,
+        30.0
+      ],
+      "dielectrics_mm": [
+        0.075,
+        0.1,
+        0.8,
+        0.1,
+        0.075
+      ]
+    },
+    "notes": [
+      "Each port is a part: pin 1 on the rail, pin 2 on GND, a 0.6 mm via (0.3 mm drill) in each 0.8 mm pad, pins 1 mm apart; the part is the port, with its rail and ground pins.",
+      "Planes clear other nets by 0.2 mm, so every through via leaves an antipad in the planes it passes.",
+      "No port has a through barrel: every part reaches its planes on microvias or blind vias."
+    ]
+  },
+  "tolerance": {
+    "relative": 0.0,
+    "basis": "no closed form: regression golden (fixtures/golden/ac-cell)"
+  }
+}

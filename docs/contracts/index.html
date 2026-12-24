@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Contracts</title>
+</head>
+<body data-doc="contracts" data-doc-status="draft">
+  <h1>Contracts</h1>
+  <p>
+    The TypeSpec unit under <code>contracts/</code> is the authority for every
+    JSON payload. Schema identifiers follow Prism's dotted convention
+    <code>prism.&lt;area&gt;.&lt;name&gt;</code> with a <code>version</code> field. The alpha version
+    is <code>a0</code>.
+  </p>
+  <ul>
+    <li><code>prism.bundle.manifest</code>: the <code>.prism</code> archive
+      manifest (<code>bundle.json</code>). The board content itself is the
+      materializer's <code>kicad_monkey.materialization.a0</code>, owned by
+      <code>kicad-monkey-contracts</code> (sim-adr-0015).</li>
+    <li><code>prism.sim.job</code>: a job request.</li>
+    <li><code>prism.sim.progress</code>: JSONL progress events on stdout.</li>
+    <li><code>prism.sim.result</code>: the result manifest and its artifacts.</li>
+    <li><code>prism.sim.mesh-pack</code>: the mesh an engine solved on with
+      its copper and values, one zlib-compressed binary per layer.</li>
+    <li><code>prism.sim.quantity-pack</code>: every field of one quantity
+      of a run in one zlib-compressed binary, a header then each net's
+      raster per copper slice and the per-operation values, at 8-aligned
+      offsets for the viewer to read in place (sim-adr-0018).</li>
+    <li><code>prism.sim.engine</code>: an engine's capability descriptor.</li>
+  </ul>
+</body>
+</html>

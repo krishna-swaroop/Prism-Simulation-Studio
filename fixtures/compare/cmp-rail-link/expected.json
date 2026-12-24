@@ -1,0 +1,61 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "cmp-rail-link",
+  "kind": "ac",
+  "description": "50 x 30 mm four-layer (0.1 / 0.1 / 0.8 mm, eps_r 4.5): VIN and VOUT side by side on In2.Cu, 0.2 mm apart, under GND on In1.Cu; U1 and C1 on VIN, C2, C3 and U2 on VOUT, R1 from VIN to VOUT across the split",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.compare_cases.cmp_rail_link"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "cmp-rail-link.kicad_pcb",
+      "sha256": "ba815c4f6e2cafdcc771475029f2b92c520bee168a6fc1424f3d3b045f62c9d8"
+    },
+    "kicad_pro": {
+      "path": "cmp-rail-link.kicad_pro",
+      "sha256": "a892da14a3a1b37aed3a33ea09700a3dd531fa329ac4dc60132c354982356f48"
+    },
+    "kicad_sch": {
+      "path": "cmp-rail-link.kicad_sch",
+      "sha256": "66a3bb6ce7ed119562b09fb44258c77dbc05d17808eed3e2f5e4e2003e350658"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "32ee019d1a79908a9a041059b70344ab822ab0349f9a1ba853e3b6295a85b1f4",
+    "builder": {
+      "prism_bundle": "0.5.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build cmp-rail-link.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "oracle": null,
+    "parameters": {
+      "board_mm": [
+        50.0,
+        30.0
+      ],
+      "rails": [
+        "VIN",
+        "VOUT"
+      ]
+    },
+    "notes": [
+      "Each port is a part: pin 1 on the rail, pin 2 on GND, a 0.6 mm via (0.3 mm drill) in each 0.8 mm pad, pins 1 mm apart; the part is the port, with its rail and ground pins.",
+      "Planes clear other nets by 0.2 mm, so every through via leaves an antipad in the planes it passes.",
+      "The GND plane lies between each part and its rail plane, and the parts sit on an outer layer with no plane, so each rail via crosses the GND plane (the cell engine's port rule).",
+      "R1 has no pin on GND: it joins the two rails."
+    ]
+  },
+  "tolerance": {
+    "relative": 0.0,
+    "basis": "no closed form: regression golden (fixtures/golden/ac-cell)"
+  }
+}

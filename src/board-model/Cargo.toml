@@ -1,0 +1,25 @@
+[package]
+name = "board-model"
+description = "Board geometry shared by the engines: shape lowering, polygon booleans, per-slice per-net copper with contacts and barrels, stack access"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["pcb", "simulation"]
+categories = ["science"]
+
+[dependencies]
+clipper2-rust = "=1.2.0"
+prism-geometry.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+i_overlay = "=9.0.1"
+
+[dev-dependencies]
+prism-bundle = { path = "../prism-bundle" }
+
+[lints]
+workspace = true

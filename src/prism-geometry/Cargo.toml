@@ -1,0 +1,27 @@
+[package]
+name = "prism-geometry"
+description = "Reads the analytic materialization pack of a .prism bundle for engines"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["pcb", "simulation"]
+categories = ["science"]
+
+[dependencies]
+kicad-monkey-contracts.workspace = true
+kicad-monkey-materialization-pack.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+
+[dev-dependencies]
+kicad-monkey-core.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

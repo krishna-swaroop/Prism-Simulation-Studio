@@ -1,0 +1,69 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "plane-spreading",
+  "kind": "dc",
+  "description": "40 x 30 mm plane, two 2 mm round pads 21 mm apart (insulated edges)",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.dc_cases.plane_spreading"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "plane-spreading.kicad_pcb",
+      "sha256": "9274b649cf26713271ec89853654a8c76882667cd5391a0b4834195a661dde13"
+    },
+    "kicad_pro": {
+      "path": "plane-spreading.kicad_pro",
+      "sha256": "ead669bd49c2f7ef60d763489162c75a2d232cc64d0730ef127bc4f3cbe63d67"
+    },
+    "kicad_sch": {
+      "path": "plane-spreading.kicad_sch",
+      "sha256": "2a6c1460901c99a3c5962e675d95597b939635c09c7cc9989c20d0db21349c34"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "d1305d95e3bdb37ade402ea7c561dd08e8ae79241ae13e6d87100fbfc066e90d",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build plane-spreading.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "resistance_ohm": 0.0005900328034375692,
+    "load_drop_v": 0.0005910328034375692,
+    "formula": "R = R_s [G(1,1) + G(2,2) - 2 G(1,2)], G = Neumann Green's function of the rectangle, circle-averaged",
+    "source": "method of images (pi_oracles.resistance)",
+    "oracle": "pi_oracles.resistance.two_contact_spreading_resistance",
+    "oracle_status": "verified",
+    "parameters": {
+      "a_mm": 40.0,
+      "b_mm": 30.0,
+      "contact_1_mm": [
+        10.0,
+        12.0
+      ],
+      "contact_2_mm": [
+        30.0,
+        18.0
+      ],
+      "contact_radius_mm": 1.0,
+      "thickness_um": 35.0,
+      "rho_ohm_m": 1.724137931034483e-08
+    }
+  },
+  "tolerance": {
+    "relative": 0.01,
+    "basis": "oracle exact for circle-averaged contacts; the engine's pads are equipotential circles, which differ by terms of order (r0/d)^2 in the interaction with the other contact and the edge images (d >= 10 mm); engine part: adaptive cut-cell mesh run to a 0.1 % drop-change stop (sim-adr-0019 reports 0.02-0.3 % on its exact yardstick cases at that level)"
+  },
+  "setup": {
+    "path": "setup.json",
+    "sha256": "45aa9b9a0a3c9c15465a1f556c06daddd0a65eb6f5eb7d7ccf092f3360eeda99"
+  }
+}

@@ -1,0 +1,161 @@
+{
+  "schema": "prism.sim.oracle-fixture",
+  "version": 1,
+  "case": "rect-circular-ports-surface-impedance",
+  "description": "Port impedance matrix of a rectangular plane pair, analytic double modal sum with the static part in closed form.",
+  "oracle": "pi_oracles.cavity.rect_plane_pair_z_circular_accelerated",
+  "parameters": {
+    "plane_a": {
+      "value": 0.1,
+      "unit": "m"
+    },
+    "plane_b": {
+      "value": 0.08,
+      "unit": "m"
+    },
+    "port1_xy": {
+      "value": [
+        0.022,
+        0.017
+      ],
+      "unit": "m"
+    },
+    "port2_xy": {
+      "value": [
+        0.071,
+        0.058
+      ],
+      "unit": "m"
+    },
+    "port_shape": {
+      "value": "circular",
+      "unit": "-"
+    },
+    "port_radius": {
+      "value": 0.00025,
+      "unit": "m"
+    },
+    "gap_d": {
+      "value": 0.0001,
+      "unit": "m"
+    },
+    "eps_r": {
+      "value": 4.3,
+      "unit": "-"
+    },
+    "tan_d": {
+      "value": 0.02,
+      "unit": "-"
+    },
+    "sigma": {
+      "value": 58000000.0,
+      "unit": "S/m"
+    },
+    "loss_model": {
+      "value": "surface_impedance",
+      "unit": "-"
+    },
+    "plate_thickness": {
+      "value": null,
+      "unit": "m (null: thick plates)"
+    },
+    "engine_rotation": {
+      "value": 27.0,
+      "unit": "deg"
+    },
+    "freq": {
+      "value": {
+        "min": 1000000.0,
+        "max": 2000000000.0,
+        "count": 160,
+        "spacing": "log"
+      },
+      "unit": "Hz"
+    },
+    "nmax": {
+      "value": 2000,
+      "unit": "modes per direction"
+    }
+  },
+  "columns": [
+    {
+      "name": "freq_hz",
+      "unit": "Hz"
+    },
+    {
+      "name": "z11_re",
+      "unit": "ohm"
+    },
+    {
+      "name": "z11_im",
+      "unit": "ohm"
+    },
+    {
+      "name": "z21_re",
+      "unit": "ohm"
+    },
+    {
+      "name": "z21_im",
+      "unit": "ohm"
+    },
+    {
+      "name": "z22_re",
+      "unit": "ohm"
+    },
+    {
+      "name": "z22_im",
+      "unit": "ohm"
+    }
+  ],
+  "generator": {
+    "name": "pi_oracles",
+    "version": "0.1.0",
+    "python": "3.13.14",
+    "numpy": "2.5.4",
+    "scipy": "1.18.1"
+  },
+  "date": "2026-12-24",
+  "input_hash": "c23407b521e71b30587876a121bed09f2ca09cc18b6d1d19976002addd6627e9",
+  "csv_sha256": "b6c2b9cf8d6eb963cd71fc6de0ec0d14e390ba7d0e989d8db7ba8989ba897bfc",
+  "convergence": {
+    "method": "rect_plane_pair_z_circular_accelerated with 2000 vs 3000 terms per direction at every 20th frequency (8)",
+    "abs_db": {
+      "z11": {
+        "max": 1.7012231623425578e-09,
+        "p95": 1.297472840278146e-09
+      },
+      "z21": {
+        "max": 7.105427357601002e-15,
+        "p95": 5.861977570020825e-15
+      },
+      "z22": {
+        "max": 1.8268586643443996e-09,
+        "p95": 1.4778882118093857e-09
+      }
+    },
+    "plain_sum_error": {
+      "method": "plain modal sum with 3000 terms against this fixture, all frequencies",
+      "abs_db": {
+        "z11": {
+          "max": 0.11668707174245796,
+          "p95": 0.04426818380854182
+        },
+        "z21": {
+          "max": 1.4630288092121191e-08,
+          "p95": 9.888852403605467e-10
+        },
+        "z22": {
+          "max": 0.1456241309616857,
+          "p95": 0.04681699408316752
+        }
+      }
+    }
+  },
+  "notes": [
+    "Same as rect-circular-ports with the consistent loss model (source factor j w mu0 d + 2 Z_s, k^2 = -Z' Y', thick plates).",
+    "It differs from the loss_tangent model by up to about 1.7 dB at 1 MHz.",
+    "Oracle evaluated in the unrotated frame (corner at the origin); the engine case rotates plane and ports by engine_rotation about the origin.",
+    "Loss models are defined in pi_oracles.cavity.PlanePair.k2; 'loss_tangent' is k^2 = w^2 mu0 eps0 eps_r (1 - j (tan_d + delta_s / d)) with source factor j w mu0 d.",
+    "Columns are Z[i, j] in ohm; Z12 = Z21 by construction."
+  ]
+}

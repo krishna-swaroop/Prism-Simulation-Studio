@@ -1,0 +1,62 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "track-arc",
+  "kind": "dc",
+  "description": "0.25 mm semicircular arc track, centreline radius 10 mm, ends on pads as wide as the track whose inner edges are radial",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.dc_cases.track_arc"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "track-arc.kicad_pcb",
+      "sha256": "85683c29a7a3d8e8acd7513a4d62aeea839d297ee3cdbc2394cc8030c2cf4a74"
+    },
+    "kicad_pro": {
+      "path": "track-arc.kicad_pro",
+      "sha256": "524016bc19fa1f2b1d6b2ced64fcd5bf686bc0ee8af44752e9ff9c5fe97c0cf1"
+    },
+    "kicad_sch": {
+      "path": "track-arc.kicad_sch",
+      "sha256": "3d52885d0d64b463a058b75727d452289798659c76e00fef75914895f54affb7"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "ae85f4420302a6c82a80e1679da0c92aa818261feb5ab8b7f7b3e04fec232409",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build track-arc.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "resistance_ohm": 0.06190007925426953,
+    "load_drop_v": 0.061901079254269534,
+    "formula": "R = rho theta / (t ln(r2 / r1)), theta = pi, r1,2 = Rc -/+ w/2",
+    "source": "Laplace's equation in polar coordinates (azimuthal current)",
+    "oracle": "pi_handcalc.dc_cases.track_arc (annular sector); centreline form pi_oracles.resistance.strip_resistance",
+    "oracle_status": "derived",
+    "parameters": {
+      "centreline_radius_mm": 10.0,
+      "width_mm": 0.25,
+      "sweep_deg": 180.0,
+      "thickness_um": 35.0,
+      "rho_ohm_m": 1.724137931034483e-08
+    },
+    "centreline_resistance_ohm": 0.06190330351901071
+  },
+  "tolerance": {
+    "relative": 0.01,
+    "basis": "closed form exact for an annular sector with radial equipotential ends; the arc is lowered with a 0.5 um chord tolerance (area error < 1e-4); engine part: adaptive cut-cell mesh run to a 0.1 % drop-change stop (sim-adr-0019 reports 0.02-0.3 % on its exact yardstick cases at that level)"
+  },
+  "setup": {
+    "path": "setup.json",
+    "sha256": "4f82495e35eab6560a986e6dd5563aa6cec70c1c1a2b29a15e7d4d67bbde124a"
+  }
+}

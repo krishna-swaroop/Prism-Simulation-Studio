@@ -1,0 +1,304 @@
+{
+  "schema": "prism.sim.oracle-fixture",
+  "version": 1,
+  "case": "barrel-pairs",
+  "description": "Mutual partial inductance of vertical barrels and filaments (radius 0): coaxial rows first, then disjoint cross-sections.",
+  "oracle": "pi_oracles.peec.coaxial_barrel_mutual; pi_oracles.peec.disjoint_barrel_mutual",
+  "parameters": {
+    "cases": {
+      "value": [
+        [
+          "thin tube self",
+          [
+            0,
+            0,
+            0,
+            0.0016,
+            0.00015,
+            0.00015
+          ],
+          [
+            0,
+            0,
+            0,
+            0.0016,
+            0.00015,
+            0.00015
+          ]
+        ],
+        [
+          "solid wire self",
+          [
+            0,
+            0,
+            0,
+            0.001,
+            0,
+            0.0001
+          ],
+          [
+            0,
+            0,
+            0,
+            0.001,
+            0,
+            0.0001
+          ]
+        ],
+        [
+          "annuli, overlapping spans, different radii",
+          [
+            0,
+            0,
+            0,
+            0.0005,
+            0.0001,
+            0.000125
+          ],
+          [
+            0,
+            0,
+            0.0002,
+            0.0009000000000000001,
+            5e-05,
+            0.00011
+          ]
+        ],
+        [
+          "tubes, stacked with gap",
+          [
+            0,
+            0,
+            0,
+            0.0003,
+            0.0001,
+            0.0001
+          ],
+          [
+            0,
+            0,
+            0.000335,
+            0.0008,
+            0.0001,
+            0.0001
+          ]
+        ],
+        [
+          "tube inside annulus, same span",
+          [
+            0,
+            0,
+            0,
+            0.0004,
+            6e-05,
+            6e-05
+          ],
+          [
+            0,
+            0,
+            0,
+            0.0004,
+            8e-05,
+            0.00012
+          ]
+        ],
+        [
+          "filament on the axis of a solid wire",
+          [
+            0,
+            0,
+            -0.0002,
+            0.0006,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0.0005,
+            0,
+            0.0001
+          ]
+        ],
+        [
+          "barrels, D = 1.25 (ro_a + ro_b)",
+          [
+            0,
+            0,
+            0,
+            0.00015,
+            7.5e-05,
+            0.0001
+          ],
+          [
+            0.00025,
+            0,
+            0,
+            0.00015,
+            7.5e-05,
+            0.0001
+          ]
+        ],
+        [
+          "barrels, D = 1.5 (ro_a + ro_b), offset spans",
+          [
+            0,
+            0,
+            0,
+            0.0005,
+            7.5e-05,
+            0.0001
+          ],
+          [
+            0.00017999999999999998,
+            0.00023999999999999998,
+            0.0003,
+            0.0012,
+            7.5e-05,
+            0.0001
+          ]
+        ],
+        [
+          "tube and annulus, 1 mm pitch",
+          [
+            0,
+            0,
+            0,
+            0.0016,
+            0.00015,
+            0.00015
+          ],
+          [
+            0.001,
+            0,
+            0,
+            0.0016,
+            0.0001,
+            0.000125
+          ]
+        ],
+        [
+          "barrels, 3 mm apart, stacked spans",
+          [
+            0,
+            0,
+            0,
+            0.0008,
+            7.5e-05,
+            0.0001
+          ],
+          [
+            0,
+            0.003,
+            0.0008,
+            0.0016,
+            7.5e-05,
+            0.0001
+          ]
+        ],
+        [
+          "vertical filament beside a solid wire",
+          [
+            0,
+            0,
+            0,
+            0.001,
+            0,
+            0.0001
+          ],
+          [
+            0.00015,
+            0,
+            -0.0002,
+            0.0007,
+            0,
+            0
+          ]
+        ]
+      ],
+      "unit": "m"
+    }
+  },
+  "columns": [
+    {
+      "name": "a_cx",
+      "unit": "m"
+    },
+    {
+      "name": "a_cy",
+      "unit": "m"
+    },
+    {
+      "name": "a_z0",
+      "unit": "m"
+    },
+    {
+      "name": "a_z1",
+      "unit": "m"
+    },
+    {
+      "name": "a_ri",
+      "unit": "m"
+    },
+    {
+      "name": "a_ro",
+      "unit": "m"
+    },
+    {
+      "name": "b_cx",
+      "unit": "m"
+    },
+    {
+      "name": "b_cy",
+      "unit": "m"
+    },
+    {
+      "name": "b_z0",
+      "unit": "m"
+    },
+    {
+      "name": "b_z1",
+      "unit": "m"
+    },
+    {
+      "name": "b_ri",
+      "unit": "m"
+    },
+    {
+      "name": "b_ro",
+      "unit": "m"
+    },
+    {
+      "name": "mutual_h",
+      "unit": "H"
+    }
+  ],
+  "generator": {
+    "name": "pi_oracles",
+    "version": "0.1.0",
+    "python": "3.13.14",
+    "numpy": "2.5.4",
+    "scipy": "1.18.1"
+  },
+  "date": "2026-12-24",
+  "input_hash": "213ad31d4c4af65228e2473364ed50255d339d648ab8ae26bf115283adaee845",
+  "csv_sha256": "241c3d9d7737bd4b36e48bfaa425e4dda08738ffefe8b5d280176c82850b5783",
+  "convergence": {
+    "method": "coaxial: adaptive quadrature 1e-12 per level; disjoint: tensor rule (Gauss-Legendre x trapezoid) refined",
+    "rules": [
+      [
+        24,
+        96
+      ],
+      [
+        32,
+        128
+      ]
+    ],
+    "disjoint_max_relative_change": 4.440892098500626e-16
+  },
+  "notes": [
+    "Row labels are in parameters.cases, in row order."
+  ]
+}

@@ -1,0 +1,710 @@
+{
+ "about": "ac-cell regression goldens: every case is run at the frequencies below and compared with <case>.json (model counts exactly, |dZ|/|Z| <= 1e-6). Run: cargo test --release -p ac-cell --test golden (CI). 'oracle' terms are loop inductances at 1 MHz from FastHenry on the same copper; 'band_pct' is the accepted error band (the engine's error when the goldens were frozen, plus 2 points), to be tightened as accuracy improves. Regenerate after an intended change: UPDATE_GOLDENS=1 with the same command, in its own commit with a dB table.",
+ "freqs": {
+  "from_hz": 1000000.0,
+  "to_hz": 2000000000.0,
+  "points": 40
+ },
+ "cases": {
+  "cmp-bga-field": {
+   "bundle": "fixtures/compare/cmp-bga-field/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U1",
+     "rail": "VDD"
+    },
+    {
+     "part": "C1",
+     "rail": "VDD"
+    },
+    {
+     "part": "C2",
+     "rail": "VDD"
+    },
+    {
+     "part": "C3",
+     "rail": "VDD"
+    },
+    {
+     "part": "C4",
+     "rail": "VDD"
+    },
+    {
+     "part": "U2",
+     "rail": "VDD"
+    }
+   ]
+  },
+  "cmp-cavity-coupling": {
+   "bundle": "fixtures/compare/cmp-cavity-coupling/board.prism",
+   "rails": [
+    "VA",
+    "VB"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U1",
+     "rail": "VA"
+    },
+    {
+     "part": "U2",
+     "rail": "VB"
+    }
+   ]
+  },
+  "cmp-coplanar-2l": {
+   "bundle": "fixtures/compare/cmp-coplanar-2l/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U1",
+     "rail": "VDD"
+    }
+   ]
+  },
+  "cmp-deep-stack": {
+   "bundle": "fixtures/compare/cmp-deep-stack/board.prism",
+   "rails": [
+    "VDD",
+    "VIO"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U1",
+     "rail": "VDD"
+    },
+    {
+     "part": "U4",
+     "rail": "VDD"
+    },
+    {
+     "part": "C1",
+     "rail": "VDD"
+    },
+    {
+     "part": "U2",
+     "rail": "VDD"
+    },
+    {
+     "part": "C2",
+     "rail": "VIO"
+    },
+    {
+     "part": "U3",
+     "rail": "VIO"
+    }
+   ]
+  },
+  "cmp-extreme-stack": {
+   "bundle": "fixtures/compare/cmp-extreme-stack/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U1",
+     "rail": "VDD"
+    },
+    {
+     "part": "C1",
+     "rail": "VDD"
+    },
+    {
+     "part": "C2",
+     "rail": "VDD"
+    },
+    {
+     "part": "U2",
+     "rail": "VDD"
+    }
+   ]
+  },
+  "cmp-hdi": {
+   "bundle": "fixtures/compare/cmp-hdi/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U1",
+     "rail": "VDD"
+    },
+    {
+     "part": "U2",
+     "rail": "VDD"
+    },
+    {
+     "part": "C1",
+     "rail": "VDD"
+    }
+   ]
+  },
+  "cmp-islands": {
+   "bundle": "fixtures/compare/cmp-islands/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U1",
+     "rail": "VDD"
+    },
+    {
+     "part": "U2",
+     "rail": "VDD"
+    }
+   ]
+  },
+  "cmp-kicad-pours": {
+   "bundle": "fixtures/compare/cmp-kicad-pours/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "C1",
+     "rail": "VDD"
+    },
+    {
+     "part": "U1",
+     "rail": "VDD"
+    },
+    {
+     "part": "U2",
+     "rail": "VDD"
+    }
+   ]
+  },
+  "cmp-odd-outline": {
+   "bundle": "fixtures/compare/cmp-odd-outline/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U1",
+     "rail": "VDD"
+    },
+    {
+     "part": "U2",
+     "rail": "VDD"
+    },
+    {
+     "part": "U3",
+     "rail": "VDD"
+    },
+    {
+     "part": "U4",
+     "rail": "VDD"
+    }
+   ]
+  },
+  "cmp-outer-pours": {
+   "bundle": "fixtures/compare/cmp-outer-pours/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U1",
+     "rail": "VDD"
+    },
+    {
+     "part": "C1",
+     "rail": "VDD"
+    },
+    {
+     "part": "U2",
+     "rail": "VDD"
+    }
+   ]
+  },
+  "cmp-plane-pair": {
+   "bundle": "fixtures/compare/cmp-plane-pair/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U1",
+     "rail": "VDD"
+    },
+    {
+     "part": "U2",
+     "rail": "VDD"
+    }
+   ]
+  },
+  "cmp-serpentine": {
+   "bundle": "fixtures/compare/cmp-serpentine/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U1",
+     "rail": "VDD"
+    },
+    {
+     "part": "U3",
+     "rail": "VDD"
+    },
+    {
+     "part": "U2",
+     "rail": "VDD"
+    }
+   ]
+  },
+  "cmp-split-plane": {
+   "bundle": "fixtures/compare/cmp-split-plane/board.prism",
+   "rails": [
+    "VDD1",
+    "VDD2"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U1",
+     "rail": "VDD1"
+    },
+    {
+     "part": "U2",
+     "rail": "VDD1"
+    },
+    {
+     "part": "U4",
+     "rail": "VDD2"
+    },
+    {
+     "part": "U3",
+     "rail": "VDD2"
+    }
+   ]
+  },
+  "cmp-stitched-stack": {
+   "bundle": "fixtures/compare/cmp-stitched-stack/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U1",
+     "rail": "VDD"
+    },
+    {
+     "part": "U4",
+     "rail": "VDD"
+    },
+    {
+     "part": "U2",
+     "rail": "VDD"
+    },
+    {
+     "part": "U3",
+     "rail": "VDD"
+    }
+   ]
+  },
+  "cmp-swiss-cheese": {
+   "bundle": "fixtures/compare/cmp-swiss-cheese/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U1",
+     "rail": "VDD"
+    },
+    {
+     "part": "U2",
+     "rail": "VDD"
+    },
+    {
+     "part": "U3",
+     "rail": "VDD"
+    }
+   ]
+  },
+  "cmp-u4-a": {
+   "bundle": "fixtures/compare/cmp-u4-a/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U4",
+     "rail": "VDD"
+    }
+   ],
+   "shorts": [
+    "R1"
+   ],
+   "oracle": [
+    {
+     "term": [
+      "U4",
+      "U4"
+     ],
+     "fasthenry_ph": 373.6,
+     "band_pct": [
+      -14.1,
+      14.1
+     ]
+    }
+   ]
+  },
+  "cmp-u4-b": {
+   "bundle": "fixtures/compare/cmp-u4-b/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U4",
+     "rail": "VDD"
+    }
+   ],
+   "shorts": [
+    "R1"
+   ],
+   "oracle": [
+    {
+     "term": [
+      "U4",
+      "U4"
+     ],
+     "fasthenry_ph": 372.1,
+     "band_pct": [
+      -4.6,
+      4.6
+     ]
+    }
+   ]
+  },
+  "cmp-u4-c": {
+   "bundle": "fixtures/compare/cmp-u4-c/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U4",
+     "rail": "VDD"
+    }
+   ],
+   "shorts": [
+    "R1"
+   ],
+   "oracle": [
+    {
+     "term": [
+      "U4",
+      "U4"
+     ],
+     "fasthenry_ph": 361.7,
+     "band_pct": [
+      -7.9,
+      7.9
+     ]
+    }
+   ]
+  },
+  "cmp-u4-d": {
+   "bundle": "fixtures/compare/cmp-u4-d/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U4",
+     "rail": "VDD"
+    }
+   ],
+   "shorts": [
+    "R1"
+   ],
+   "oracle": [
+    {
+     "term": [
+      "U4",
+      "U4"
+     ],
+     "fasthenry_ph": 373.5,
+     "band_pct": [
+      -24.7,
+      24.7
+     ]
+    }
+   ]
+  },
+  "cmp-u4-e": {
+   "bundle": "fixtures/compare/cmp-u4-e/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U4",
+     "rail": "VDD"
+    }
+   ],
+   "shorts": [
+    "R1"
+   ],
+   "oracle": [
+    {
+     "term": [
+      "U4",
+      "U4"
+     ],
+     "fasthenry_ph": 368.2,
+     "band_pct": [
+      -2.7,
+      2.7
+     ]
+    }
+   ]
+  },
+  "cmp-u4-f": {
+   "bundle": "fixtures/compare/cmp-u4-f/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U1",
+     "rail": "VDD"
+    },
+    {
+     "part": "U4",
+     "rail": "VDD"
+    }
+   ],
+   "shorts": [
+    "R1"
+   ],
+   "oracle": [
+    {
+     "term": [
+      "U1",
+      "U1"
+     ],
+     "fasthenry_ph": 375.3,
+     "band_pct": [
+      -24.0,
+      24.0
+     ]
+    },
+    {
+     "term": [
+      "U4",
+      "U4"
+     ],
+     "fasthenry_ph": 374.4,
+     "band_pct": [
+      -15.7,
+      15.7
+     ]
+    },
+    {
+     "term": [
+      "U1",
+      "U4"
+     ],
+     "fasthenry_ph": 210.8,
+     "band_pct": [
+      -3.6,
+      3.6
+     ]
+    }
+   ]
+  },
+  "cmp-usb-pd": {
+   "bundle": "fixtures/compare/cmp-usb-pd/board.prism",
+   "rails": [
+    "VBUS"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U1",
+     "rail": "VBUS"
+    },
+    {
+     "part": "U2",
+     "rail": "VBUS"
+    }
+   ]
+  },
+  "cmp-vip-a": {
+   "bundle": "fixtures/compare/cmp-vip-a/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U1",
+     "rail": "VDD"
+    }
+   ],
+   "shorts": [
+    "R1"
+   ],
+   "oracle": [
+    {
+     "term": [
+      "U1",
+      "U1"
+     ],
+     "fasthenry_ph": 707.6,
+     "band_pct": [
+      -15.6,
+      15.6
+     ]
+    }
+   ]
+  },
+  "cmp-vip-b": {
+   "bundle": "fixtures/compare/cmp-vip-b/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U1",
+     "rail": "VDD"
+    }
+   ],
+   "shorts": [
+    "R1"
+   ],
+   "oracle": [
+    {
+     "term": [
+      "U1",
+      "U1"
+     ],
+     "fasthenry_ph": 684.0,
+     "band_pct": [
+      -3.3,
+      3.3
+     ]
+    }
+   ]
+  },
+  "cmp-vip-c": {
+   "bundle": "fixtures/compare/cmp-vip-c/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U1",
+     "rail": "VDD"
+    }
+   ],
+   "shorts": [
+    "R1"
+   ],
+   "oracle": [
+    {
+     "term": [
+      "U1",
+      "U1"
+     ],
+     "fasthenry_ph": 672.8,
+     "band_pct": [
+      -7.0,
+      7.0
+     ]
+    }
+   ]
+  },
+  "cmp-vip-d": {
+   "bundle": "fixtures/compare/cmp-vip-d/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U1",
+     "rail": "VDD"
+    }
+   ],
+   "shorts": [
+    "R1"
+   ],
+   "oracle": [
+    {
+     "term": [
+      "U1",
+      "U1"
+     ],
+     "fasthenry_ph": 697.3,
+     "band_pct": [
+      -14.4,
+      14.4
+     ]
+    }
+   ]
+  },
+  "cmp-loop-2l": {
+   "bundle": "fixtures/compare/cmp-loop-2l/board.prism",
+   "rails": [
+    "VDD"
+   ],
+   "reference": "GND",
+   "ports": [
+    {
+     "part": "U1",
+     "rail": "VDD"
+    }
+   ],
+   "shorts": [
+    "R1"
+   ],
+   "oracle": [
+    {
+     "term": [
+      "U1",
+      "U1"
+     ],
+     "fasthenry_ph": 14487.0,
+     "band_pct": [
+      -16.5,
+      16.5
+     ]
+    }
+   ]
+  }
+ }
+}

@@ -1,0 +1,710 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Board Model And Simulation Setup</title>
+</head>
+<body data-design="board-model" data-doc-status="draft">
+  <h1>Board Model And Simulation Setup</h1>
+  <p>
+    This page specifies the data that simulation engines consume. It covers
+    the simulation-independent board bundle extracted from KiCad, the
+    material library, device models, the per-scenario setup file, solver
+    settings, and results. It covers the power integrity analyses, and the
+    data that signal integrity (SI) will need later, so SI can be added
+    without breaking the contracts.
+  </p>
+  <p>
+    Decisions behind this page:
+    <code>sim-adr-0007</code>
+    to
+    <code>sim-adr-0016</code>, <code>sim-adr-0018</code> for results, and
+    <code>sim-adr-0020</code> for the bundle as the project asset.
+  </p>
+
+  <h2>Scope</h2>
+  <h3>In version 1</h3>
+  <ul>
+    <li>One board for each bundle. Every reference names its board, so
+      systems of boards can be added as an extension.</li>
+    <li>Analyses: <code>dc-drop</code>, <code>pi-ac</code>,
+      <code>decoupling</code>, <code>pdn-transient</code>,
+      <code>loop-inductance</code>, and <code>thermal</code>, which can
+      couple to the copper loss of a <code>dc-drop</code>.</li>
+    <li>A thermal environment in air or vacuum, with convection, radiation,
+      conductive mounts, and component attachments.</li>
+    <li>SI groundwork: one port definition shared by all analyses,
+      differential pairs and net-class rules, finished copper
+      cross-sections, via protection and back-drill data, and mask over
+      copper.</li>
+  </ul>
+  <h3>Deferred</h3>
+  <ul>
+    <li>Solving several boards together, with connectors and harnesses
+      between them. <code>interconnects</code> stays reserved for this.</li>
+    <li>Airflow and CFD,
+      enclosure models, and orbital heat-load cycles.</li>
+    <li>IBIS and buffer models, chip power models, DELPHI compact thermal
+      models, crosstalk setup, and channel or eye analysis.</li>
+    <li>Engines that solve boards with more than one stack region
+      (rigid-flex). The contract carries the regions now.</li>
+  </ul>
+
+  <h2>Pipeline</h2>
+  <pre><code>.kicad_pro + .kicad_pcb + .kicad_sch
+  -&gt; kicad-cli zone refill (fallback: saved fills)
+  -&gt; kicad_monkey materializer   resolve physical intent, analytic materialization
+  -&gt; .prism bundle               sources, materialization, design JSON, viewer assets, manifest
+  -&gt; Simulation Studio           setup file per scenario (+ prism.materials, device models)
+  -&gt; sim-worker + engine         prism-geometry lowers analytic shapes at engine tolerance
+  -&gt; prism.sim.result            realized settings, materials, models, artifacts</code></pre>
+  <p>
+    Engines never parse KiCad files, and they never read the Component
+    Database or the material library directly. They read only the bundle
+    and a setup file. The setup file holds snapshots of everything it
+    resolved.
+  </p>
+
+  <h2>Sources And Bundle Build</h2>
+  <ul>
+    <li><strong>Required sources:</strong> <code>.kicad_pro</code>,
+      <code>.kicad_pcb</code>, and the root <code>.kicad_sch</code> with all
+      its sub-sheets. A project
+      with no root schematic still gets a bundle, with no
+      <code>design.json</code> and the cross-check <code>skipped</code>;
+      only simulation refuses it (<code>sim-adr-0020</code>). A missing sub-sheet still fails the
+      build.</li>
+    <li><strong>Zone fills:</strong> by default, the bundle builder refills
+      zones with <code>kicad-cli</code> and materializes the refilled board.
+      If <code>kicad-cli</code> is not available, it uses the fills saved in
+      the file. The manifest records
+      <code>fill_provenance: "refilled" | "saved"</code> and the
+      <code>kicad-cli</code> version. When both are available and the saved
+      fills differ from the refilled ones, the build warns that the saved
+      fills are stale. A host that already refilled the board for its own
+      artifacts passes it in with <code>--refilled-board</code> and
+      <code>--refill-tool</code>; it counts as the refill, so the host's
+      views and the bundle show the same copper.</li>
+    <li><strong>Cross-checks:</strong> reference designators, pad numbers,
+      and net names must agree between the materialized binding table and
+      the design JSON. Renames that the tools generate are recorded as
+      known mappings. Any other mismatch is a reported, typed error,
+      recorded in the manifest (<code>sim-adr-0020</code>).</li>
+  </ul>
+  <p>
+    The bundle builder (<code>prism-bundle build &lt;project.kicad_pro&gt; -o
+    &lt;out.prism&gt; [--viewer-dir &lt;dir&gt;]</code>) implements this as
+    follows.
+  </p>
+  <ul>
+    <li><strong>Sources:</strong> the <code>.kicad_pcb</code> and the root
+      <code>.kicad_sch</code> share the project's stem. Sub-sheets are found
+      through each sheet symbol's <code>Sheetfile</code> property, resolved
+      relative to the sheet that holds it, as kicad_monkey resolves them.
+      A sheet outside the project directory is rejected. The project's
+      custom rules (<code>.kicad_dru</code>) are bundled when present,
+      because the refill reads them.</li>
+    <li><strong>Refill:</strong> the board, project, and rules are copied
+      to a scratch directory and refilled with <code>kicad-cli pcb drc
+      --refill-zones --save-board</code>; the user's files are never
+      written. <code>kicad-cli</code> is taken from <code>--kicad-cli</code>,
+      then <code>PATH</code>, then the macOS application bundle;
+      <code>--no-refill</code> uses the saved fills.</li>
+    <li><strong>Stale fills:</strong> the saved and refilled boards are both
+      materialized for copper, and their zone-fill operations are compared
+      as a multiset after materialization, so file formatting and format
+      upgrades do not count as differences.</li>
+    <li><strong>Cross-check errors</strong> set the manifest's
+      <code>cross_check.status</code> to <code>failed</code> and are listed,
+      with code and message, in <code>cross_check.errors</code>. The bundle
+      is still written and the CLI exits 0; <code>sim-worker</code> refuses
+      it (<code>sim-adr-0020</code>). The errors are: a footprint with netted
+      pads and no symbol whose pins the design's nets still name, a placed symbol (not excluded from the board)
+      with no footprint, a netted pad with no pin, and a pad whose net
+      differs from its pin's net in connectivity, not only in name.</li>
+    <li><strong>Cross-check warnings</strong> are recorded in the manifest,
+      because they cannot change any pin-to-pad join: a footprint the design
+      never names, by symbol or by pin (logos, fiducials, mounting holes,
+      including holes tied to a net), a pin of a placed symbol with no pad
+      (shield and cage pins a footprint merges), a board net that no pad
+      joins and the schematic does not name, and a design net with no pin on
+      the board. Pads without a net are not compared.</li>
+    <li><strong>Known mappings:</strong> <code>single-pin-net-name</code>.
+      KiCad names a one-pin net <code>unconnected-(...)</code> on the board,
+      while the schematic netlister may name the same net
+      <code>Net-(...)</code>; the names are accepted as equal only when both
+      sides hold exactly that one pin. <code>same-pins-net-name</code>: the
+      board and the netlister name a net differently (hierarchical names on
+      boards from older KiCad versions) but it joins exactly the same pins on
+      both sides; the board's name is used.</li>
+    <li><strong>No schematic:</strong> no design JSON is built and nothing
+      is compared; <code>cross_check.status</code> is <code>skipped</code>,
+      and <code>sim-worker</code> refuses the bundle.</li>
+    <li><strong>Viewer assets:</strong> every regular file under
+      <code>--viewer-dir</code> becomes a <code>viewer/</code> member under
+      its <code>/</code>-separated relative path, in path order. Symbolic
+      links, and paths that are not UTF-8 or hold a backslash or colon, are
+      rejected.</li>
+    <li><strong>Implicit stackup:</strong> a board whose file has no
+      <code>(stackup ...)</code> block is materialized with the stackup KiCad
+      itself uses and shows in Board Setup (35 µm copper, 10 µm mask,
+      dielectrics sharing the stated board thickness), and the manifest
+      records a <code>kicad-default-stackup</code> warning.</li>
+  </ul>
+
+  <h2>Bundle Composition</h2>
+  <p>A <code>.prism</code> bundle is a zip archive with these members:</p>
+  <table>
+    <thead><tr><th>Member</th><th>Content</th><th>Contract owner</th></tr></thead>
+    <tbody>
+      <tr><td><code>sources/</code>, <code>refilled/</code></td>
+        <td>The original <code>.kicad_pro</code>, <code>.kicad_pcb</code>,
+          schematic sheets, and <code>.kicad_dru</code> when present, under
+          their project-relative paths, plus
+          <code>refilled/&lt;stem&gt;.kicad_pcb</code> after the zone
+          refill when one ran.</td><td>KiCad</td></tr>
+      <tr><td><code>materialization/board.kmpack</code></td>
+        <td>The complete analytic materialization in the packed columnar
+          encoding, chunked by (stack slice, tile), with a chunk
+          index.</td><td>materializer crates</td></tr>
+      <tr><td><code>design.json</code></td>
+        <td><code>kicad_monkey.design.a0</code>: the logical components,
+          pins, pin electrical types, parameters, and net classes. Absent
+          when the project has no schematic.</td><td>kicad_monkey</td></tr>
+      <tr><td><code>viewer/</code></td>
+        <td>The 3D viewer's assets (role <code>viewer-asset</code>), when
+          the build was given <code>--viewer-dir</code>. The viewer unpacks
+          them into a cache keyed by the bundle's SHA-256 on first
+          use.</td><td>KiCAD-Prism web app</td></tr>
+      <tr><td><code>bundle.json</code></td>
+        <td><code>prism.bundle.manifest</code> a1: SHA-256 and schema for every
+          member, the materializer schema and crate versions, the
+          <code>kicad-cli</code> version, fill provenance, and the hashes of
+          the source board and the refilled board, plus the fill comparison
+          and the cross-check result.</td><td>prism-sim-studio</td></tr>
+    </tbody>
+  </table>
+  <p>
+    The binding table, nets, differential pairs, net-class rules,
+    components, stack, and chunk directory are the pack header, which
+    engines read through <code>prism-geometry</code>. The separate
+    <code>binding/binding.json</code> member that duplicated it is dropped
+    (<code>sim-adr-0020</code>).
+  </p>
+  <p>
+    The archive is a zip. Each member is deflated when that makes it
+    smaller and stored otherwise. <code>bundle.json</code> is the first
+    member and the rest follow in path order, with fixed timestamps and no
+    build time in the manifest by default, so identical inputs give
+    byte-identical bundles. Readers check every member's size and SHA-256
+    against the manifest and reject unlisted members.
+  </p>
+  <p>
+    The bundle does not depend on any simulation. It is the one asset the
+    web app stores for each project revision, built on import and after
+    every sync. One bundle serves any number of setup files, and the 3D
+    viewer reads the same bundle (<code>sim-adr-0020</code>).
+  </p>
+
+  <h2>Coordinates And Units</h2>
+  <ul>
+    <li>Geometry is in integer nanometres, in KiCad's board frame: X points
+      right and Y points down. A <code>coordinate_system</code> block states
+      this explicitly. Nothing in the pipeline flips Y.</li>
+    <li>In the packed encoding, coordinates are 32-bit signed integers,
+      which covers about &plusmn;2.14&nbsp;m, the same limit KiCad has.</li>
+    <li>Z is not stored. The stack is an ordered list of slices, each with
+      an integer thickness in nanometres, and Z positions are derived from
+      it.</li>
+    <li>Physical properties are SI floats, and the unit is part of the field
+      name (<code>conductivity_s_per_m</code>,
+      <code>thermal_conductivity_w_per_m_k</code>).</li>
+    <li>Engines convert to <code>f64</code> SI metres once, when
+      <code>prism-geometry</code> loads the bundle. Renderers convert to
+      <code>f32</code> relative to a tile or camera origin.</li>
+  </ul>
+
+  <h2>Analytic Materialization</h2>
+  <p>
+    The materialization describes what physical material exists, where it
+    is, which stack slice it belongs to, and which net owns it. After
+    materialization, it does not matter whether a shape came from a KiCad
+    track, pad, via, zone, or filled polygon. The shape vocabulary follows
+    kicad_monkey issue #20:
+  </p>
+  <ul>
+    <li><strong>Shapes:</strong> <code>disk_2d</code>, <code>rect_2d</code>,
+      <code>rounded_rect_2d</code>, <code>chamfered_rect_2d</code>,
+      <code>trapezoid_2d</code>, <code>capsule_2d</code>,
+      <code>annulus_2d</code>, <code>swept_path_2d</code> (line, circular
+      arc, and cubic B&eacute;zier centreline segments with width, cap, and
+      join), and <code>planar_region_2d</code> (one outer ring and optional
+      hole rings, built from the same segment kinds). KiCad
+      <code>gr_curve</code> and B&eacute;zier pad primitives stay exact cubic
+      segments; nothing is lowered at materialization time.</li>
+    <li><strong>Offsets:</strong> a surface operation may carry a signed
+      <code>offset_nm</code>: the shape grown or eroded by a disk with round
+      corners, in its local frame. It is used only where the result has no
+      closed form, such as KiCad's polygonal mask inflation of trapezoid and
+      custom pads.</li>
+    <li><strong>Combination:</strong> operations combine without regard to
+      order. Per slice and material, and per net for copper, material is the
+      union of the adds minus the union of the subtracts.</li>
+    <li><strong>Placement:</strong> every operation carries one fully
+      composed local-to-board <code>Affine2D</code>.</li>
+    <li><strong>Surface operations:</strong> each one adds or subtracts
+      material and carries a material role (copper, dielectric, solder
+      mask, paste, silkscreen), a target slice, a shape, an affine, and, for
+      conductive material, the resolved <code>net_key</code>. Boolean work
+      is partitioned at least by slice, material, and net. Different nets
+      are never merged.</li>
+    <li><strong>Hole operations:</strong> each one carries a disk, capsule,
+      swept-path, or planar-region shape; plating; start and end slices;
+      <code>net_key</code> when plated; plating thickness; via protection
+      (tented, plugged, filled, capped, per side); and back-drill depth or
+      target slice when KiCad provides one.</li>
+    <li><strong>Stack:</strong> an ordered list of slices, and one or more
+      stack regions (see <a href="#stack-regions">Stack Regions</a>). A
+      rigid board has a single region covering the whole board.
+      Conductor, dielectric, mask, paste, and silkscreen slices each have a
+      canonical key, a role, an order, an optional thickness, and the
+      material facts that KiCad provides (material name, &epsilon;r,
+      tan&delta;, mask thickness). A thickness that KiCad does not give
+      stays explicitly unknown. The stack also records the surface finish
+      (KiCad <code>copper_finish</code>), whether the board edge is plated,
+      and the board-level impedance-control flag (KiCad
+      <code>dielectric_constraints</code>; KiCad has no per-layer
+      flag).</li>
+    <li><strong>Profile and dielectric:</strong> the board profile and its
+      cutouts are materialized. Each dielectric slice is a region: the
+      profile minus cutouts and minus drills that pass through that
+      slice.</li>
+    <li><strong>Components:</strong> reference, footprint, position,
+      rotation, side, a body footprint box, and a body height.</li>
+  </ul>
+  <p>
+    Analytic shapes are lowered to polygons or meshes only by the consumer
+    that needs them, at that consumer's tolerance. Zone fills and custom pad
+    shapes are the only geometry stored as points.
+  </p>
+  <h3>Physical Coverage</h3>
+  <p>
+    The materializer emits every piece of material that conducts, insulates,
+    or carries heat, not only tracks, pads, and zones. Each row states the
+    rule and its status in the materializer (slices 0&ndash;5 are done; the
+    rest are scheduled). Nothing is dropped silently: whatever the
+    materializer cannot represent yet is reported as a diagnostic.
+  </p>
+  <table>
+    <thead><tr><th>Item</th><th>Rule</th><th>Status</th></tr></thead>
+    <tbody>
+      <tr><td>Net ties</td><td>The copper bridge of a net-tie footprint
+        (KiCad <code>net_tie_pad_groups</code>) is materialized as copper.
+        As in KiCad, footprint copper has no net of its own. The bridge's
+        binding entry lists the nets of the net-tie pads it touches
+        (<code>tied_net_keys</code>), so DC can join them; the nets are never
+        merged anywhere else. Components record their net-tie groups and
+        KiCad's jumper pad groups (<code>jumper_pad_groups</code>,
+        <code>duplicate_pad_numbers_are_jumpers</code>).</td><td>Done (slice
+        4).</td></tr>
+      <tr><td>Unused inner-layer pads</td><td>Pads and vias honour
+        <code>remove_unused_layers</code>, <code>keep_end_layers</code>, and
+        per-zone layer connections: a pad is emitted only on the layers
+        where KiCad actually flashes it, never from the padstack definition
+        alone.</td><td>Done (slice 1).</td></tr>
+      <tr><td>Per-layer padstacks</td><td>Front, inner, and back pad shapes
+        each produce their own operation on their own slice.</td><td>Done
+        (slice 1).</td></tr>
+      <tr><td>Other copper</td><td>Board and footprint graphics on copper
+        layers, custom pads built from graphics, copper text, and logos are
+        copper. Most are <code>planar_region_2d</code> or swept paths. Each
+        carries the net authored on the graphic; free copper and footprint
+        copper use the empty net, since KiCad never gives footprint copper
+        a pad's net.</td><td>Done (slices 3 and 4).</td></tr>
+      <tr><td>Plated edges and castellations</td><td>KiCad stores a plated
+        board edge only as a board-level flag (<code>edge_plating</code>),
+        which is recorded on the stack; it has no geometry to materialize.
+        A castellated pad's hole is flagged <code>castellated</code>. As in
+        KiCad's drill output, it is a full plated hole that fabrication cuts
+        at the edge.</td><td>Done (slice 4).</td></tr>
+      <tr><td>Surface finish</td><td>KiCad <code>copper_finish</code> is
+        recorded on the stack. Its physical properties (emissivity,
+        high-frequency loss) come from <code>prism.materials</code>.</td>
+        <td>Recorded (slice 2); library entries planned.</td></tr>
+      <tr><td>Mask and paste margins</td><td>Per-pad and per-footprint
+        overrides resolve before the board defaults, exactly as KiCad plots
+        them, including per-axis paste ratios.</td><td>Done (slice
+        3).</td></tr>
+      <tr><td>B&eacute;zier curves</td><td>Kept as exact cubic segments in
+        swept paths and region rings (see Shapes above).</td><td>Done
+        (slice 1).</td></tr>
+      <tr><td>Counterbores and countersinks</td><td>KiCad 10.0 (board
+        format 20251101) adds front and back post-machining to pads and
+        vias, alongside back-drill. Hole operations carry the mode, diameter,
+        depth, and countersink angle. Copper loses KiCad's per-layer
+        knockout disk and the dielectric the diameter at each slice's nearer
+        surface.</td><td>Done (slice 4); back-drill done (slice
+        2).</td></tr>
+      <tr><td>Pin-to-die</td><td>Per-pad pin-to-die length (KiCad
+        <code>die_length</code>) and delay (<code>die_delay</code>, in
+        picoseconds in every format) are recorded on the pad's binding
+        entries for SI.</td><td>Done (slice 4).</td></tr>
+      <tr><td>Mechanical heat paths</td><td>Shields, heatsinks, standoffs,
+        and stiffeners are not board copper. They come from System Builder
+        parts or 3D models and enter the thermal model through conductive
+        mounts and component attachments (see Thermal Environment).</td>
+        <td>Setup-side; not a materializer product.</td></tr>
+    </tbody>
+  </table>
+  <p>
+    KiCad 11 development formats add facts the simulator should read when
+    they ship: frequency-dependent dielectric models in the stackup
+    (20260511), pad simulation electrical types (20260521), an
+    exclude-from-simulation footprint attribute (20260828), and microvia
+    stacks (20260830). The materializer gates each on the file format
+    version.
+  </p>
+
+  <h3 id="stack-regions">Stack Regions</h3>
+  <p>
+    Rigid-flex boards have different stacks in different areas. The
+    materializer contract carries this from the start, so supporting it
+    later is an engine change, not a contract change.
+  </p>
+  <ul>
+    <li><strong>Contract:</strong> the stack has <code>regions</code>.
+      Each region has a key, a kind (rigid or flex), the slices present in
+      it in stack order, an optional boundary (absent means the whole
+      board), and bend lines. A slice listed by only one region exists only
+      there. A rigid board has exactly one region holding every slice; the
+      materializer emits that today.</li>
+    <li><strong>Material roles:</strong> coverlay, adhesive, and stiffener
+      join conductor, dielectric, solder mask, paste, and silkscreen.
+      <code>prism.materials</code> gains polyimide, coverlay, adhesive, and
+      stiffener entries.</li>
+    <li><strong>Source convention:</strong> KiCad has no per-region stackup;
+      rigid-flex appears only in its IPC-2581 and ODB++ export types. Extra
+      regions therefore come from a declared KiCad convention, based on
+      layer names and attributes, that the bundle build documents and
+      checks. Anything ambiguous is rejected, never guessed.</li>
+    <li><strong>Bend lines:</strong> each flex region may carry bend lines
+      with a radius and an angle, for 3D views and System Builder. Flat
+      simulation ignores them for now.</li>
+    <li><strong>Engines:</strong> version 1 engines may reject a board with
+      more than one stack region, with a clear message.</li>
+    <li><strong>Impedance caution:</strong> a plane cavity that crosses from a
+      rigid region into a flex region changes height and dielectric at the
+      boundary. The engine must model that transition explicitly;
+      treating the cavity as uniform is wrong.</li>
+  </ul>
+
+  <h3>Selective Reads</h3>
+  <p>
+    The bundle always stores the complete materialization. Engines and
+    viewers read only the subset they need, selected by product, slice, net,
+    or region, through the chunk index. A selective result must equal the
+    same subset filtered from the complete result. Caches and tests rely on
+    this rule.
+  </p>
+
+  <h2>Packed Encoding</h2>
+  <ul>
+    <li>The canonical form is columnar: one set of arrays for each shape kind
+      (for example, the centre, half-length, radius, and affine of every
+      <code>capsule_2d</code>), with 32-bit integer nanometre
+      coordinates.</li>
+    <li>It is chunked by (slice, tile). Each chunk lists its bounds, its
+      <code>net_keys</code>, its byte size, and the operation-index range it
+      contains. The chunk layout supports loading by layer, deferring inner
+      layers, loading by lit net, eviction, and GPU budget accounting, both
+      in engines and in the 3D viewer.</li>
+    <li>Operation indices are stable across the materialization, the binding
+      table, and render instance IDs.</li>
+    <li>The JSON and S-expression forms are debug views only. They are
+      generated from the canonical form.</li>
+  </ul>
+
+  <h2>Identity</h2>
+  <p>Identity has three parts, and each part answers one question:</p>
+  <table>
+    <thead><tr><th>Part</th><th>Answers</th></tr></thead>
+    <tbody>
+      <tr><td>Materialization</td><td>Which physical shape is where, on which slice, on which net.</td></tr>
+      <tr><td>Binding table</td><td>Which component and pad each operation came from.</td></tr>
+      <tr><td>Design JSON</td><td>What that component and pin are: pin name, electrical type, value, and parameters.</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li><strong>Binding table (required):</strong> for each operation index,
+      <code>source_uid</code> (the KiCad UUID), <code>refdes</code>,
+      <code>pad_number</code>, <code>net_key</code>, and slice span. Geometry
+      consumers do not need the binding table. Simulation setup and picking
+      in the viewer do.</li>
+    <li><strong>Join:</strong> the binding table and the design JSON join on
+      <code>refdes</code> plus <code>pad_number</code>.</li>
+    <li><strong>Nets:</strong> a deterministic table of net keys and names,
+      with the net class of each net.</li>
+    <li><strong>Differential pairs:</strong> a positive net and a negative
+      net, resolved with KiCad's pairing rules.</li>
+    <li><strong>Net-class rules:</strong> width, gap, clearance, and
+      impedance target.</li>
+  </ul>
+
+  <h2>References</h2>
+  <p>
+    Setup files and results always name a board in their references, even
+    though version 1 has only one board:
+  </p>
+  <pre><code>pin      board_id:refdes.pad_number       main:U1.5
+net      board_id:net_key                 main:+3V3
+slice    board_id:slice_key               main:copper.in2
+op       board_id:#operation_index        main:#4812</code></pre>
+
+  <h2>Material Library (prism.materials)</h2>
+  <p>
+    Material properties have three layers. The bundle holds only what
+    KiCad states. <code>prism.materials</code> is a library of named
+    materials, it has versions, and it is scoped to Simulation Studio. The
+    setup file maps each stack slice to a library material and can override
+    individual properties for that slice.
+  </p>
+  <table>
+    <thead><tr><th>Group</th><th>Properties</th></tr></thead>
+    <tbody>
+      <tr><td>Conductor</td><td><code>conductivity_s_per_m</code> at a
+        reference temperature, its temperature coefficient, roughness model
+        and parameters, etch factor, and plating added on outer
+        layers.</td></tr>
+      <tr><td>Dielectric</td><td>&epsilon;r and tan&delta; at a stated
+        reference frequency, a frequency model (constant or
+        Djordjevic&ndash;Sarkar) with fit parameters, and anisotropy where
+        known.</td></tr>
+      <tr><td>Mask</td><td>&epsilon;r and tan&delta;, thickness over copper,
+        and thickness over bare dielectric.</td></tr>
+      <tr><td>Thermal</td><td>In-plane and through-plane
+        <code>thermal_conductivity_w_per_m_k</code>, density, specific heat,
+        and surface emissivity.</td></tr>
+      <tr><td>Surface finish</td><td>One entry per KiCad
+        <code>copper_finish</code> value (for example ENIG, HASL, OSP,
+        immersion silver): thickness, surface emissivity, and a
+        high-frequency loss model for the finish layer.</td></tr>
+      <tr><td>Flex</td><td>Polyimide core, coverlay, adhesive, and stiffener
+        materials, with the dielectric and thermal properties
+        above.</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li>Every property records its source: <code>kicad</code>,
+      <code>datasheet</code>, <code>measurement</code>, or
+      <code>assumed</code>.</li>
+    <li>If an engine needs a property that is still unknown after the
+      mapping, the engine refuses to run. There are no silent
+      defaults.</li>
+    <li>The result manifest records the material values that were actually
+      used.</li>
+  </ul>
+
+  <h2>Device Models</h2>
+  <p>
+    Device models live in Prism's Component Database, on component
+    revisions, under the same release and approval flow as symbols and
+    footprints. The database gets two additions: a <code>touchstone</code>
+    asset type and a typed block of simulation parameters for each
+    revision.
+  </p>
+  <table>
+    <thead><tr><th>Kind</th><th>DC</th><th>AC PDN</th><th>Thermal</th></tr></thead>
+    <tbody>
+      <tr><td>Capacitor</td><td>Open circuit</td><td>Series C, ESR, and ESL,
+        or Touchstone; optional derating tables for DC bias and
+        temperature</td><td>None</td></tr>
+      <tr><td>Resistor, jumper, connector pin, shunt</td><td>R</td><td>R, with
+        optional L</td><td>Joule heat</td></tr>
+      <tr><td>Inductor, ferrite bead</td><td>DCR</td><td>RL or
+        Touchstone</td><td>Joule heat</td></tr>
+      <tr><td>Regulator (VRM)</td><td>Ideal source with optional remote
+        sense; converter efficiency</td><td>R and L output model, starting
+        with the published four-element form</td><td>Dissipation from
+        efficiency or dropout</td></tr>
+      <tr><td>Load (IC power pins)</td><td>Current sink, uniform or per
+        pin</td><td>Current-source port, target-impedance mask, optional die
+        and package RLC</td><td>Power for each component</td></tr>
+      <tr><td>Package thermal</td><td>None</td><td>None</td><td>Two-resistor
+        model (&theta;JC, &theta;JB) following JESD15-3</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li><strong>Binding:</strong> by MPN from the design JSON parameters by
+      default. The setup file can override a model for a single
+      component.</li>
+    <li><strong>Mounting:</strong> mounting and via inductance come from the
+      board geometry. A model's ESL is the part's own ESL.</li>
+    <li><strong>Snapshot:</strong> for each component, the setup file
+      records the model values used, the Component Database revision ID, and
+      the hashes of any model files. <code>sim-worker</code> never queries
+      the database.</li>
+    <li><strong>Assumed models:</strong> the Studio may suggest a generic
+      model, for example from package and value. It is labelled
+      <code>assumed</code>, and results list every
+      assumed model.</li>
+    <li><strong>Coverage:</strong> a component on an analysed net with no
+      model fails setup validation, unless it is marked
+      <code>ignored</code>.</li>
+  </ul>
+
+  <h2>Setup File</h2>
+  <p>
+    Each scenario has one setup file, for example maximum load or idle. The
+    file pins its bundle by hash.
+  </p>
+  <pre><code>{
+  "schema": "prism.sim.setup", "version": "a0",
+  "bundle": { "sha256": "...", "boards": ["main"] },
+  "materials": { "library": { "id": "...", "version": "...", "sha256": "..." },
+                 "slices": { "main:dielectric.core1": { "material": "fr4-generic", "overrides": {} } } },
+  "components": { "main:C47": { "model": { ...snapshot... }, "source": "component-db" | "override" | "assumed" | "ignored" } },
+  "rails":      [ { "id": "3v3", "net": "main:+3V3", "voltage_v": 3.3, "tolerance_pct": 3 } ],
+  "terminals":  [ { "id": "u1-vdd", "positive": ["main:U1.5", "main:U1.12"], "reference": ["main:U1.6"] } ],
+  "ports":      [ { "id": "p-u1", "terminal": "u1-vdd", "reference_impedance_ohm": 1.0 } ],
+  "sources":    [ { "id": "vrm1", "rail": "3v3", "terminal": "...", "sense_terminal": "...", "component": "main:U7" } ],
+  "loads":      [ { "id": "u1", "rail": "3v3", "terminal": "u1-vdd", "current_a": 1.2,
+                    "distribution": "uniform", "target_impedance": { ... } } ],
+  "converters": [ { "id": "buck1", "component": "main:U7", "input_rail": "5v", "output_source": "vrm1",
+                    "efficiency": 0.9 } ],
+  "thermal_environment": { ... },
+  "analyses":   [ { "id": "dc", "kind": "dc-drop", "settings": { ... } },
+                  { "id": "pdn", "kind": "pi-ac", "rails": ["3v3"],
+                    "loads": [ { "id": "u1", "part": "U1", "rail": "3v3" } ], "settings": { ... } },
+                  { "id": "heat", "kind": "thermal", "electrical": "dc", "settings": { ... } } ]
+}</code></pre>
+  <ul>
+    <li><strong>Terminals:</strong> each terminal is a set of positive
+      references and a set of reference references (pins, or regions of a
+      net). DC sources, sinks, and probes are built from terminals, and so
+      are AC ports. SI drivers and receivers will use them too.</li>
+    <li><strong>Ports:</strong> each port has one definition for every
+      analysis: a terminal plus a reference impedance.</li>
+    <li><strong>Analyses:</strong> analyses refer to the shared definitions
+      by ID. A job runs one analysis. Its result records the setup file's
+      hash and the analysis ID.</li>
+  </ul>
+
+  <h2>Solver Settings</h2>
+  <p>
+    Each analysis has its own <code>settings</code>, defined with their
+    defaults in <code>contracts/contracts/setup.tsp</code> and
+    <code>pi_setup.tsp</code>. Every field is optional. When one is left out
+    the engine chooses the value, and the result's <code>realization</code>
+    lists it. Engine defaults come from our own convergence studies.
+  </p>
+
+  <h2>Thermal Environment</h2>
+  <ul>
+    <li><strong>Environment:</strong> ambient temperature, and
+      <code>medium</code> set to <code>air</code> or <code>vacuum</code>.
+      Vacuum disables convection, and refuses a heatsink that is cooled by
+      air. The radiation sink temperature is the ambient unless given.</li>
+    <li><strong>Convection (air only):</strong> a heat transfer coefficient
+      for the top face, the bottom face, and the edges.</li>
+    <li><strong>Radiation:</strong> surface emissivity, taken by default from
+      the mask or finish material, radiating to a sink temperature. It is
+      solved at the surface's own temperature. A part's case can have its
+      own, a bare metal lid for one.</li>
+    <li><strong>Conductive mounts:</strong> a board region held at a fixed
+      temperature through a resistance of the whole, a contact resistance by
+      area, or both in series. The region is given as holes with the width of
+      the screw head or standoff on them (plated or not), a polygon on a face
+      (for example, a wedge-lock strip), pads, or the area under a component
+      on either face. What a mount covers does not radiate or convect.</li>
+    <li><strong>Component attachments:</strong> a heatsink, thermal pad, or
+      strap from the top of a component to a sink temperature, through a
+      thermal resistance.</li>
+    <li><strong>Mechanical heat paths:</strong> shields, heatsinks,
+      standoffs, and stiffeners come from System Builder parts or their 3D
+      models, not from board copper. Each one enters the model as a
+      conductive mount or a component attachment with a stated contact
+      conductance.</li>
+    <li><strong>Validation:</strong> the model must have at least one path
+      for heat to leave the board. Without one, the steady state is
+      undefined and the setup is rejected.</li>
+  </ul>
+
+  <h2>Results</h2>
+  <ul>
+    <li><code>prism.sim.result</code> records the engine identity and
+      version, the bundle hash, the setup file hash and analysis ID, the
+      settings actually used, the material values actually used, and the
+      list of assumed models.</li>
+    <li><strong>Summary:</strong> each analysis has its own, with its
+      findings: what is wrong, by how much, and on which parts.</li>
+    <li><strong>Spatial and series results are fields</strong>
+      (<code>sim-adr-0018</code>). Each field has a support (bundle, slices,
+      region or volume, optionally nets), one discretization kind, values
+      with a quantity and unit and optional axes such as frequency or time,
+      and storage chunked on the materialization's tile grid. The kinds are a
+      closed set:
+      <ul>
+        <li><code>items</code>: one value per entity: operation, pad,
+          component, net, net pair, or setup definition. Per-operation
+          values are this kind.</li>
+        <li><code>points</code>: values at positions (probes, hot spots,
+          violations, suggested placements).</li>
+        <li><code>grid</code>: structured grids in one to three dimensions,
+          rectilinear or curvilinear. Board rasters are a grid.</li>
+        <li><code>series</code>: arrays with named axes and no geometry
+          (Z(f), S-parameters, eye diagrams, convergence).</li>
+      </ul>
+      Prism's WebGPU viewer draws every kind inside the analytic board,
+      clipped to the exact shapes by its stencil. A mesh an engine solved on
+      is a <code>mesh-pack</code> artifact.</li>
+  </ul>
+
+  <h2>SI Groundwork</h2>
+  <ul>
+    <li><strong>Tracks:</strong> stay as centrelines with a width.
+      <code>swept_path_2d</code> preserves them.</li>
+    <li><strong>Ports and terminals:</strong> one definition is shared by
+      all analyses.</li>
+    <li><strong>Differential pairs and net-class rules:</strong> recorded with
+      the nets, resolved as KiCad resolves them from the project
+      file.</li>
+    <li><strong>Finished copper cross-section:</strong> etch factor and
+      outer-layer plating come from <code>prism.materials</code>.</li>
+    <li><strong>Via data:</strong> via protection, back-drill depth, and
+      counterbore or countersink machining are recorded on hole
+      operations.</li>
+    <li><strong>Pin-to-die:</strong> per-pad pin-to-die length and delay are
+      recorded in the binding data.</li>
+    <li><strong>Impedance control:</strong> the board-level
+      impedance-control flag is recorded on the stack. Per-layer or per-net
+      impedance targets, which KiCad does not store, belong in the setup
+      file.</li>
+    <li><strong>Mask over copper:</strong> the mask's thickness and
+      &epsilon;r over copper and over bare dielectric.</li>
+    <li><strong>Dielectric frequency models and roughness:</strong> come from
+      <code>prism.materials</code>.</li>
+  </ul>
+
+  <h2>Contract Ownership</h2>
+  <ul>
+    <li><strong>Materializer crates</strong> on the kicad_monkey fork
+      (<code>board_materialization</code> in <code>kicad-monkey-core</code>,
+      <code>kicad-monkey-contracts</code>, and
+      <code>kicad-monkey-materialization-pack</code>, pinned to one git
+      revision): own the geometry, stack, binding, and
+      packed-encoding contract (<code>kicad_monkey.materialization.a0</code>)
+      and the list of schema versions it accepts. When upstream closes
+      issue #20, the schema ID moves to upstream.</li>
+    <li><strong>prism-sim-studio TypeSpec:</strong> owns the bundle manifest,
+      setup file, <code>prism.materials</code>, job, progress, result, and
+      engine descriptor contracts.</li>
+    <li><strong>Pinning:</strong> the bundle manifest pins the materializer
+      schema and crate versions. <code>prism-geometry</code> rejects any
+      version it does not accept.</li>
+    <li><strong>Versioning:</strong> the existing a0 contracts are rewritten
+      in place, because nothing outside this repository consumes them yet.
+      a0 freezes when the first external consumer, Prism's
+      <code>sim</code> handler or the viewer, reads it.</li>
+  </ul>
+</body>
+</html>

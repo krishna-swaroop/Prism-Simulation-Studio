@@ -1,0 +1,81 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://kicad-prism.local/schemas/sim/catalog/a0.json",
+    "type": "object",
+    "properties": {
+        "schema": {
+            "type": "string",
+            "const": "prism.sim.catalog"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "entries": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CatalogEntry"
+            }
+        }
+    },
+    "required": [
+        "schema",
+        "version",
+        "entries"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "The simulations the Studio lists, in display order.",
+    "title": "Simulation catalog a0",
+    "$defs": {
+        "CatalogEntry": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "display_name": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "summary": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "status": {
+                    "$ref": "#/$defs/CatalogStatus"
+                }
+            },
+            "required": [
+                "kind",
+                "display_name",
+                "summary",
+                "status"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One simulation type the Studio offers. Each has its own setup flow."
+        },
+        "Slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,79}$",
+            "description": "Stable identifier: lowercase letters, digits, '.', '_' and '-'."
+        },
+        "CatalogStatus": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "available",
+                    "description": "An engine runs it; users can set it up and submit it."
+                },
+                {
+                    "type": "string",
+                    "const": "planned",
+                    "description": "Listed so users see what is coming; it cannot be set up yet."
+                }
+            ]
+        }
+    }
+}

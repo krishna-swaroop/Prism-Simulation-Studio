@@ -1,0 +1,52 @@
+{
+  "schema": "prism.sim.oracle-fixture",
+  "version": 1,
+  "case": "circular-resonances",
+  "description": "Lossless resonances of a circular plane pair from the zeros of J_n'.",
+  "oracle": "pi_oracles.cavity.circular_cavity_resonances",
+  "parameters": {
+    "radius": {
+      "value": 0.04,
+      "unit": "m"
+    },
+    "eps_r": {
+      "value": 4.3,
+      "unit": "-"
+    },
+    "count": {
+      "value": 10,
+      "unit": "-"
+    }
+  },
+  "columns": [
+    {
+      "name": "freq_hz",
+      "unit": "Hz"
+    },
+    {
+      "name": "n",
+      "unit": "-"
+    },
+    {
+      "name": "m",
+      "unit": "-"
+    }
+  ],
+  "generator": {
+    "name": "pi_oracles",
+    "version": "0.1.0",
+    "python": "3.13.14",
+    "numpy": "2.5.4",
+    "scipy": "1.18.1"
+  },
+  "date": "2026-12-24",
+  "input_hash": "55cbaede36853778091ecf1eb4e9779517325fc08633448f6b5c1d7d56127a03",
+  "csv_sha256": "1fa01936155c6d1ed7f5695f1242236b2e41dedac0cd46c7342c8c589f621bf1",
+  "convergence": {
+    "method": "closed form (scipy.special.jnp_zeros)",
+    "exact": true
+  },
+  "notes": [
+    "Modes with n >= 1 are doubly degenerate (cos and sin) and listed once."
+  ]
+}

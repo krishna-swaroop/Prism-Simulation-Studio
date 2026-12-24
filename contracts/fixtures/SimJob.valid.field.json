@@ -1,0 +1,21 @@
+{
+ "schema": "prism.sim.job",
+ "version": "a0",
+ "job_id": "job-0001",
+ "engine": {
+  "id": "ac-cell"
+ },
+ "bundle": {
+  "path": "input/board.prism",
+  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ },
+ "setup": {
+  "path": "input/setup.json",
+  "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+ },
+ "analysis_id": "z",
+ "field": {
+  "f_hz": 1000000.0,
+  "drive": "mcu"
+ }
+}

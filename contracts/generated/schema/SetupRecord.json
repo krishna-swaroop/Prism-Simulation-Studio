@@ -1,0 +1,99 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://kicad-prism.local/schemas/sim/setup-record/a0.json",
+    "type": "object",
+    "properties": {
+        "schema": {
+            "type": "string",
+            "const": "prism.sim.setup-record"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "setup_id": {
+            "type": "string"
+        },
+        "project_id": {
+            "type": "string"
+        },
+        "etag": {
+            "type": "string",
+            "description": "Strong entity tag of the current revision; send it as If-Match."
+        },
+        "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+        },
+        "kind": {
+            "$ref": "#/$defs/Slug",
+            "description": "Analysis kind the setup was drafted for; it selects the setup flow."
+        },
+        "source": {
+            "$ref": "#/$defs/SetupSource"
+        },
+        "created_by": {
+            "type": "string"
+        },
+        "created_at": {
+            "type": "string",
+            "format": "date-time"
+        },
+        "updated_at": {
+            "type": "string",
+            "format": "date-time"
+        },
+        "setup": {
+            "$ref": "https://kicad-prism.local/schemas/sim/setup/a0.json"
+        }
+    },
+    "required": [
+        "schema",
+        "version",
+        "setup_id",
+        "project_id",
+        "etag",
+        "revision",
+        "kind",
+        "source",
+        "created_by",
+        "created_at",
+        "updated_at",
+        "setup"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "A stored setup. Writes are guarded with If-Match on its etag.",
+    "title": "Setup record a0",
+    "$defs": {
+        "Slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,79}$",
+            "description": "Stable identifier: lowercase letters, digits, '.', '_' and '-'."
+        },
+        "SetupSource": {
+            "type": "object",
+            "properties": {
+                "commit": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40}$",
+                    "description": "Full commit SHA; absent for the working copy."
+                },
+                "project_path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Project file, relative to the repository root."
+                }
+            },
+            "required": [
+                "project_path"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "The project revision a setup was drafted against."
+        }
+    }
+}

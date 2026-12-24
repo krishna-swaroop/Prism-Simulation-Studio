@@ -1,0 +1,62 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "cmp-islands",
+  "kind": "ac",
+  "description": "50 x 40 mm four-layer board: GND on In1.Cu and VDD on In2.Cu over the left part, a rounded VDD island on In2.Cu and a GND island on In1.Cu on the right with no via to anything, a VAUX pour on B.Cu and an AGND pour on F.Cu (other nets, left floating); ports U1 and U2. Analyse with every net's pours",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.edge_cases.cmp_islands"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "cmp-islands.kicad_pcb",
+      "sha256": "fccfa5fd3e05fff15f5e280650e418deda51f3f823aec10eb8f5bb73169fa443"
+    },
+    "kicad_pro": {
+      "path": "cmp-islands.kicad_pro",
+      "sha256": "2ee007e872ef641daeff2c3a284beddf4ea10472d7e1d691ad736138b5014675"
+    },
+    "kicad_sch": {
+      "path": "cmp-islands.kicad_sch",
+      "sha256": "52f06352dbbfc38ffa81efc962e2724b36ae14ebe639ef1fa262fed81682b05e"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "3a9ae77c01c85607d258eb6341b91181b33bdbf60d2d24d6a7faf717ebb8db05",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build cmp-islands.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "oracle": null,
+    "parameters": {
+      "board_mm": [
+        50.0,
+        40.0
+      ],
+      "dielectrics_mm": [
+        0.2,
+        0.8,
+        0.2
+      ],
+      "floating": true
+    },
+    "notes": [
+      "Each port is a part: pin 1 on the rail, pin 2 on GND, a 0.6 mm via (0.3 mm drill) in each 0.8 mm pad, pins 1 mm apart; the part is the port, with its rail and ground pins.",
+      "Planes clear other nets by 0.2 mm, so every through via leaves an antipad in the planes it passes.",
+      "Include the other nets (VAUX, AGND) as floating metal; the islands have no via."
+    ]
+  },
+  "tolerance": {
+    "relative": 0.0,
+    "basis": "no closed form: regression golden (fixtures/golden/ac-cell)"
+  }
+}

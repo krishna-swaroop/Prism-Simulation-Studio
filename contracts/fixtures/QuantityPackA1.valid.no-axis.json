@@ -1,0 +1,62 @@
+{
+  "schema": "prism.sim.quantity-pack",
+  "version": "a1",
+  "geometry": {
+    "bundle_sha256": "8494f48ca8d516a0256a323a1b1a387d182c5a2163636a4e2cac6cd46bbdc31c",
+    "board_id": "main",
+    "materialization_schema": "kicad_monkey.materialization.a0"
+  },
+  "quantity": {
+    "name": "via_current_density_a_per_m2",
+    "unit": "A/m^2"
+  },
+  "value_range": {
+    "min": 0.0,
+    "max": 41000000.0
+  },
+  "grid": {
+    "origin_x_m": 0.1002705,
+    "origin_y_m": 0.0656805,
+    "dx_m": 0.000183639405204461,
+    "dy_m": 0.00018363940520446095,
+    "nets": [
+      {
+        "net": "GND",
+        "value_range": {
+          "min": 0.0,
+          "max": 2500000.0
+        },
+        "rasters": [
+          {
+            "slice_key": "copper.front",
+            "ix0": 5,
+            "iy0": 1,
+            "nx": 263,
+            "ny": 247,
+            "offset": 0,
+            "value_range": {
+              "min": 0.0,
+              "max": 2500000.0
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "items": {
+    "count": 2,
+    "indices_offset": 259848,
+    "values_offset": 259856,
+    "value_range": {
+      "min": 120.0,
+      "max": 41000000.0
+    },
+    "spans": {
+      "slices": [
+        "copper.front",
+        "copper.in1"
+      ],
+      "offset": 259864
+    }
+  }
+}

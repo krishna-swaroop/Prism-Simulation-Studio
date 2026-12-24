@@ -1,0 +1,105 @@
+{
+  "schema": "prism.sim.oracle-fixture",
+  "version": 1,
+  "case": "parallel-filaments",
+  "description": "Mutual inductance of two parallel filaments: Grover's aligned form (first rows), Campbell's general spans (last rows).",
+  "oracle": "pi_oracles.inductance.grover_aligned_filaments; pi_oracles.inductance.filament_mutual_inductance",
+  "parameters": {
+    "aligned": {
+      "value": [
+        [
+          0.001,
+          1e-05
+        ],
+        [
+          0.001,
+          0.0001
+        ],
+        [
+          0.001,
+          0.001
+        ],
+        [
+          0.001,
+          0.01
+        ],
+        [
+          0.01,
+          3.5000000000000004e-05
+        ],
+        [
+          0.0001,
+          0.002
+        ]
+      ],
+      "unit": "m"
+    },
+    "general": {
+      "value": [
+        [
+          0.0,
+          0.001,
+          0.0005,
+          0.003,
+          0.0002
+        ],
+        [
+          0.0,
+          0.001,
+          0.002,
+          0.005,
+          0.0005
+        ],
+        [
+          0.0,
+          0.004,
+          0.001,
+          0.002,
+          5e-05
+        ]
+      ],
+      "unit": "m"
+    }
+  },
+  "columns": [
+    {
+      "name": "a0",
+      "unit": "m"
+    },
+    {
+      "name": "a1",
+      "unit": "m"
+    },
+    {
+      "name": "b0",
+      "unit": "m"
+    },
+    {
+      "name": "b1",
+      "unit": "m"
+    },
+    {
+      "name": "distance",
+      "unit": "m"
+    },
+    {
+      "name": "mutual_h",
+      "unit": "H"
+    }
+  ],
+  "generator": {
+    "name": "pi_oracles",
+    "version": "0.1.0",
+    "python": "3.13.14",
+    "numpy": "2.5.4",
+    "scipy": "1.18.1"
+  },
+  "date": "2026-12-24",
+  "input_hash": "523acbd1f6a0a93369faa8ae167e05f35f024ea5accbd78bc453ad27912fa467",
+  "csv_sha256": "39209e68865035a4e8e4697cc031bbb844b6e6ec7ce7aa0a43a1aee22cbb0342",
+  "convergence": {
+    "method": "closed form",
+    "exact": true
+  },
+  "notes": []
+}

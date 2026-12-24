@@ -1,0 +1,36 @@
+[package]
+name = "sim-worker"
+description = "Runs one simulation engine on a workspace staged by Prism's sim job handler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["pcb", "simulation"]
+categories = ["science"]
+
+[dependencies]
+ac-cell = { path = "../ac-cell" }
+board-model = { path = "../board-model" }
+board-thermal = { path = "../board-thermal" }
+dc-grid = { path = "../dc-grid" }
+mimalloc = "0.1.52"
+miniz_oxide.workspace = true
+pdn = { path = "../pdn" }
+peec-loop = { path = "../peec-loop" }
+prism-bundle = { path = "../prism-bundle" }
+prism-geometry.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sim-contracts = { path = "../sim-contracts" }
+sim-numerics = { path = "../sim-numerics" }
+thiserror.workspace = true
+
+[dev-dependencies]
+mesh-pack = { path = "../mesh-pack" }
+
+[lints]
+workspace = true

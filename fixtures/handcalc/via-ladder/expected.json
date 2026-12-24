@@ -1,0 +1,72 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "via-ladder",
+  "kind": "dc",
+  "description": "Layer change through a row of four vias (0.3 mm drill, 5 mm pitch) between two overlapping 3 mm tracks: source on the top track, load on the bottom one",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.dc_cases.via_ladder"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "via-ladder.kicad_pcb",
+      "sha256": "32ecd945447f4d7d15b0412e15b02b1b89d317325fed88289cb8e5fb3f29a376"
+    },
+    "kicad_pro": {
+      "path": "via-ladder.kicad_pro",
+      "sha256": "e14783b5d3d61a5ceacddff4314c14c5ebd75fe8240336e08b1c8b692375acd4"
+    },
+    "kicad_sch": {
+      "path": "via-ladder.kicad_sch",
+      "sha256": "c20fa3883ec5fd2d2ed9b3a07e7774b80ce13539a99f883a8c056bbe9a0739a2"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "41830edd9e98c6b9c3f4a79916fda0247c5101ea4e4bf122067bbda2d6700d99",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build via-ladder.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "resistance_ohm": 0.004696646015197834,
+    "load_drop_v": 0.004697646015197834,
+    "formula": "two-rail resistive ladder: rails R_s p / w, leads R_s L / w, rungs R_barrel + 2 (R_s / 2 pi) ln(w / (2 pi a)); R_barrel = rho h / (pi ((r + t_p)^2 - r^2))",
+    "source": "hand calculation; via contact term from the strip's point-source Green's function (method of images)",
+    "oracle": "pi_handcalc.dc_cases.ladder",
+    "oracle_status": "derived",
+    "parameters": {
+      "width_mm": 3.0,
+      "drill_mm": 0.3,
+      "pitch_mm": 5.0,
+      "vias": 4,
+      "plating_um": 20.0,
+      "barrel_length_mm": 1.545,
+      "thickness_um": 35.0,
+      "rho_ohm_m": 1.724137931034483e-08,
+      "barrel_ohm": 0.001324861999337168,
+      "via_local_ohm_per_layer": 9.077752689741909e-05
+    },
+    "via_currents_a": [
+      0.338189146167737,
+      0.16181085383226357,
+      0.16181085383226357,
+      0.33818914616773643
+    ]
+  },
+  "tolerance": {
+    "relative": 0.02,
+    "basis": "ladder model neglects O((a/w)^2) terms and the equipotential via circle's distortion of the through-current (about 2 pi (a/w)^2 = 1.6 % of a square per crossing, < 0.6 % of the total); barrel length is the copper mid-plane separation (engine convention, sim-adr-0019); engine part: adaptive cut-cell mesh run to a 0.1 % drop-change stop (sim-adr-0019 reports 0.02-0.3 % on its exact yardstick cases at that level)"
+  },
+  "setup": {
+    "path": "setup.json",
+    "sha256": "dba68261fc219fe770963bebc1b7d5f50fce811922e880fbc6b51c3062071a32"
+  }
+}

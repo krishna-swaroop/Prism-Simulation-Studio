@@ -1,0 +1,84 @@
+[rack]
+name = "prism-sim-studio"
+version = "1.0"
+description = "Rack suite for the Prism simulation studio workspace"
+default_lane = "fast"
+
+[strata]
+order = ["L0_foundation", "L1_oracles", "L2_handcalc", "L99_signoff"]
+default_enabled = ["L0_foundation", "L1_oracles", "L2_handcalc", "L99_signoff"]
+
+[concerns.build]
+description = "Workspace compiles for the host toolchain"
+
+[concerns.behavior]
+description = "Unit, integration, fixture, and doctest behavior"
+
+[concerns.contracts]
+description = "TypeSpec contract authority and generated projections"
+
+[concerns.signoff]
+description = "Strict final quality gates"
+
+[lanes.fast]
+description = "Default fast lane for routine development"
+
+[lanes.full]
+description = "Full local validation lane"
+
+[lanes.strict]
+description = "Release signoff lane"
+
+[[subtests]]
+id = "cargo-check"
+stratum = "L0_foundation"
+concerns = ["build"]
+command = "cargo check --locked --workspace --all-targets"
+
+[[subtests]]
+id = "cargo-test"
+stratum = "L0_foundation"
+concerns = ["behavior"]
+command = "cargo test --locked --workspace"
+
+[[subtests]]
+id = "cargo-doctest"
+stratum = "L0_foundation"
+concerns = ["behavior"]
+command = "cargo test --doc --locked --workspace"
+
+[[subtests]]
+id = "cargo-fmt"
+stratum = "L99_signoff"
+concerns = ["signoff"]
+command = "cargo fmt --all -- --check"
+
+[[subtests]]
+id = "cargo-clippy"
+stratum = "L99_signoff"
+concerns = ["signoff"]
+command = "cargo clippy --locked --workspace --all-targets -- -D warnings"
+
+[[subtests]]
+id = "cargo-doc"
+stratum = "L99_signoff"
+concerns = ["signoff"]
+command = "RUSTDOCFLAGS=\"-D warnings\" cargo doc --locked --workspace --no-deps"
+
+[[subtests]]
+id = "contracts-signoff"
+stratum = "L99_signoff"
+concerns = ["contracts"]
+command = "npm --prefix contracts run signoff"
+
+[[subtests]]
+id = "rust-structural-hygiene"
+stratum = "L99_signoff"
+concerns = ["signoff"]
+command = "dev-std audit . --scope language"
+
+[[subtests]]
+id = "dev-std-audit"
+stratum = "L99_signoff"
+concerns = ["signoff"]
+command = "dev-std audit ."

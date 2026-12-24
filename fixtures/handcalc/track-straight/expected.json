@@ -1,0 +1,60 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "track-straight",
+  "kind": "dc",
+  "description": "0.25 mm track, 20 mm between pads as wide as the track (the round track ends lie inside the pads)",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.dc_cases.track_straight"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "track-straight.kicad_pcb",
+      "sha256": "972ad70feb91516350286fa2ed99e1db13af96715e87fcefba5c134bace9f80e"
+    },
+    "kicad_pro": {
+      "path": "track-straight.kicad_pro",
+      "sha256": "d4e7cc154f9ef4ff46af0417fe71d6f146867698818e211ad2d10f4b51886594"
+    },
+    "kicad_sch": {
+      "path": "track-straight.kicad_sch",
+      "sha256": "3b14ac452e619863cc4c5aff9b977bac2cacd8ccd04fdd5565f4dd4e0500488d"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "1a80a01af87f5c998eb9e376dddda61c6cde56c66d871a26c49b4727563667ce",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build track-straight.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "resistance_ohm": 0.03940886699507389,
+    "load_drop_v": 0.03940986699507389,
+    "formula": "R = rho L / (w t)",
+    "source": "Ohm's law",
+    "oracle": "pi_oracles.resistance.strip_resistance",
+    "oracle_status": "verified",
+    "parameters": {
+      "length_mm": 20.0,
+      "width_mm": 0.25,
+      "thickness_um": 35.0,
+      "rho_ohm_m": 1.724137931034483e-08
+    }
+  },
+  "tolerance": {
+    "relative": 0.01,
+    "basis": "closed form exact for this geometry (the copper between the pad edges is a w x L rectangle); engine part: adaptive cut-cell mesh run to a 0.1 % drop-change stop (sim-adr-0019 reports 0.02-0.3 % on its exact yardstick cases at that level)"
+  },
+  "setup": {
+    "path": "setup.json",
+    "sha256": "93fcbbeee90b0268361ce2297e11294f9d27db947e65e30036695be69e9c67e4"
+  }
+}

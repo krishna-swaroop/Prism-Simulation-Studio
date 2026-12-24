@@ -1,0 +1,79 @@
+{
+  "schema": "prism.sim.oracle-fixture",
+  "version": 1,
+  "case": "parallel-traces",
+  "description": "Effective in-plane conductivity of a row of parallel traces along and across them.",
+  "oracle": "pi_oracles.thermal.parallel_trace_conductivity",
+  "parameters": {
+    "cell": {
+      "value": 0.001,
+      "unit": "m"
+    },
+    "grid": {
+      "value": [
+        4,
+        3
+      ],
+      "unit": "-"
+    },
+    "trace_offset": {
+      "value": [
+        0.0001,
+        0.00055
+      ],
+      "unit": "m"
+    },
+    "trace_width": {
+      "value": [
+        0.00012,
+        0.00018
+      ],
+      "unit": "m"
+    },
+    "thickness": {
+      "value": 3.5e-05,
+      "unit": "m"
+    },
+    "k_copper": {
+      "value": 390.0,
+      "unit": "W/mK"
+    },
+    "k_dielectric": {
+      "value": 0.8,
+      "unit": "W/mK"
+    }
+  },
+  "columns": [
+    {
+      "name": "coverage",
+      "unit": "-"
+    },
+    {
+      "name": "k_along_w_per_mk",
+      "unit": "W/mK"
+    },
+    {
+      "name": "k_across_w_per_mk",
+      "unit": "W/mK"
+    }
+  ],
+  "generator": {
+    "name": "pi_oracles",
+    "version": "0.1.0",
+    "python": "3.13.14",
+    "numpy": "2.5.4",
+    "scipy": "1.18.1"
+  },
+  "date": "2026-12-24",
+  "input_hash": "926360f6f355deb2ca04e456a41de660755086ba47b99c2aae52c4e7145daaa0",
+  "csv_sha256": "eeb05f9bc63756ba46a776683e4e36a434d1cee05da7746f40b25df7032903f7",
+  "convergence": {
+    "method": "closed form",
+    "exact": true
+  },
+  "notes": [
+    "Along the traces: c k_cu + (1 - c) k_diel, with c the coverage.",
+    "Traces run the full board length along x and touch no y face of their cells.",
+    "Materials and dimensions are test inputs, not engine defaults."
+  ]
+}

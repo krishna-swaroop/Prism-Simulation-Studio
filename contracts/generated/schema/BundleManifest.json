@@ -1,0 +1,433 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://kicad-prism.local/schemas/sim/bundle-manifest/a1.json",
+    "type": "object",
+    "properties": {
+        "schema": {
+            "type": "string",
+            "const": "prism.bundle.manifest"
+        },
+        "version": {
+            "type": "string",
+            "const": "a1"
+        },
+        "board_id": {
+            "$ref": "#/$defs/Slug",
+            "description": "Board id used in every reference (board_id:refdes.pad, ...). Version 1 bundles hold one board."
+        },
+        "created_by": {
+            "$ref": "#/$defs/ProducerVersion"
+        },
+        "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Optional build time. Builders omit it by default so identical inputs give identical bundles."
+        },
+        "members": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/BundleMember"
+            },
+            "minItems": 3,
+            "description": "Every member except bundle.json, sorted by path: at least the project, the board, and the materialization."
+        },
+        "materializer": {
+            "$ref": "#/$defs/MaterializerPin"
+        },
+        "design": {
+            "$ref": "#/$defs/ProducerVersion",
+            "description": "Design JSON producer (kicad_monkey) and its schema."
+        },
+        "fill_provenance": {
+            "$ref": "#/$defs/FillProvenance"
+        },
+        "kicad_cli_version": {
+            "type": "string",
+            "description": "kicad-cli version, when kicad-cli ran."
+        },
+        "source_board": {
+            "$ref": "#/$defs/SourceBoardHash"
+        },
+        "refilled_board": {
+            "$ref": "#/$defs/SourceBoardHash",
+            "description": "Present exactly when fill_provenance is refilled."
+        },
+        "fill_check": {
+            "$ref": "#/$defs/FillCheck",
+            "description": "Present when fills were refilled and compared."
+        },
+        "cross_check": {
+            "$ref": "#/$defs/CrossCheck"
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/BundleWarning"
+            },
+            "description": "Every warning of the build, including the cross-check's."
+        }
+    },
+    "required": [
+        "schema",
+        "version",
+        "board_id",
+        "created_by",
+        "members",
+        "materializer",
+        "design",
+        "fill_provenance",
+        "source_board",
+        "cross_check",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Manifest stored as bundle.json, the first member of a .prism archive. It covers every other member; it does not hash itself.",
+    "title": "Bundle manifest a1",
+    "$defs": {
+        "Slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,79}$",
+            "description": "Stable identifier: lowercase letters, digits, '.', '_' and '-'."
+        },
+        "ProducerVersion": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "version": {
+                    "type": "string",
+                    "minLength": 1
+                }
+            },
+            "required": [
+                "name",
+                "version"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "BundleMember": {
+            "type": "object",
+            "properties": {
+                "role": {
+                    "$ref": "#/$defs/BundleMemberRole"
+                },
+                "path": {
+                    "$ref": "#/$defs/ArchivePath"
+                },
+                "sha256": {
+                    "$ref": "#/$defs/Sha256"
+                },
+                "bytes": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "member_schema": {
+                    "type": "string",
+                    "description": "Schema id of a structured member, e.g. kicad_monkey.design.a0."
+                }
+            },
+            "required": [
+                "role",
+                "path",
+                "sha256",
+                "bytes"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "MaterializerPin": {
+            "type": "object",
+            "properties": {
+                "schema": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Schema id of the materialization, e.g. kicad_monkey.materialization.a0."
+                },
+                "pack_format_version": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Version of the packed encoding (the pack preamble's format version)."
+                },
+                "producer": {
+                    "$ref": "#/$defs/ProducerVersion",
+                    "description": "Producer name and version recorded inside the materialization."
+                },
+                "repository": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Source repository of the materializer crates."
+                },
+                "revision": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40}$",
+                    "description": "Git revision of the materializer crates, full SHA-1."
+                },
+                "tile_size_nm": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Edge of the square (slice, tile) chunk grid, in nanometres."
+                }
+            },
+            "required": [
+                "schema",
+                "pack_format_version",
+                "producer",
+                "repository",
+                "revision",
+                "tile_size_nm"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "The materializer that produced the materialization member, pinned exactly."
+        },
+        "FillProvenance": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "refilled",
+                    "description": "kicad-cli refilled every zone before materialization."
+                },
+                {
+                    "type": "string",
+                    "const": "saved",
+                    "description": "kicad-cli was not available or refill was disabled; the fills saved in the board were used."
+                }
+            ],
+            "description": "Where the copper zone fills that were materialized came from."
+        },
+        "SourceBoardHash": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "$ref": "#/$defs/ArchivePath"
+                },
+                "sha256": {
+                    "$ref": "#/$defs/Sha256"
+                }
+            },
+            "required": [
+                "path",
+                "sha256"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "FillCheck": {
+            "type": "object",
+            "properties": {
+                "saved_operations": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "refilled_operations": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "differing_operations": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Zone-fill operations present in one board and not the other."
+                },
+                "stale": {
+                    "type": "boolean",
+                    "description": "True when the saved fills differ from the refill; the build also warns."
+                }
+            },
+            "required": [
+                "saved_operations",
+                "refilled_operations",
+                "differing_operations",
+                "stale"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Saved zone fills compared with a fresh refill, after materialization."
+        },
+        "CrossCheck": {
+            "type": "object",
+            "properties": {
+                "status": {
+                    "$ref": "#/$defs/CrossCheckStatus"
+                },
+                "components_compared": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "pads_compared": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "nets_compared": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "mappings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/CrossCheckMapping"
+                    }
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/BundleWarning"
+                    }
+                },
+                "errors": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/BundleWarning"
+                    },
+                    "description": "Cross-check errors; present and non-empty exactly when status is failed."
+                }
+            },
+            "required": [
+                "status",
+                "components_compared",
+                "pads_compared",
+                "nets_compared",
+                "mappings",
+                "warnings"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Binding table against design JSON: reference designators, pad numbers, and net names. A bundle is written whatever the status; failed and skipped gate simulation only."
+        },
+        "BundleWarning": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "message": {
+                    "type": "string",
+                    "minLength": 1
+                }
+            },
+            "required": [
+                "code",
+                "message"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A finding with a stable code; the bundle is built regardless."
+        },
+        "BundleMemberRole": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "source-project",
+                    "description": "The .kicad_pro project file."
+                },
+                {
+                    "type": "string",
+                    "const": "source-board",
+                    "description": "The .kicad_pcb board as saved by the designer."
+                },
+                {
+                    "type": "string",
+                    "const": "source-schematic",
+                    "description": "A .kicad_sch sheet: the root sheet or any sub-sheet it reaches."
+                },
+                {
+                    "type": "string",
+                    "const": "source-design-rules",
+                    "description": "The project's custom design rules (.kicad_dru), when present; the zone refill reads them."
+                },
+                {
+                    "type": "string",
+                    "const": "refilled-board",
+                    "description": "The .kicad_pcb after kicad-cli refilled every zone. Present exactly when fill_provenance is refilled."
+                },
+                {
+                    "type": "string",
+                    "const": "materialization",
+                    "description": "The complete analytic materialization in the materializer's packed encoding."
+                },
+                {
+                    "type": "string",
+                    "const": "design",
+                    "description": "kicad_monkey.design.a0 design JSON. Absent when the project has no schematic."
+                },
+                {
+                    "type": "string",
+                    "const": "viewer-asset",
+                    "description": "A file of the 3D viewer's assets, stored under viewer/."
+                }
+            ],
+            "description": "What a bundle member is. Sources are the KiCad files as read; the rest are derived."
+        },
+        "ArchivePath": {
+            "type": "string",
+            "pattern": "^(?!/)(?!.*(^|/)\\.{1,2}(/|$))(?!.*//)[^\\\\:]+$",
+            "description": "Archive-relative path: '/'-separated, no empty, '.' or '..' parts, no drive or backslash."
+        },
+        "Sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Lowercase hex SHA-256 digest."
+        },
+        "CrossCheckStatus": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "passed"
+                },
+                {
+                    "type": "string",
+                    "const": "passed-with-warnings"
+                },
+                {
+                    "type": "string",
+                    "const": "failed",
+                    "description": "Errors: an engine would join a pad to the wrong pin or net. Engines refuse the bundle."
+                },
+                {
+                    "type": "string",
+                    "const": "skipped",
+                    "description": "The project has no schematic, so nothing was compared. Engines refuse the bundle."
+                }
+            ]
+        },
+        "CrossCheckMapping": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Why the names are equal, e.g. single-pin-net-name."
+                },
+                "board": {
+                    "type": "string",
+                    "description": "Name in the materialized board."
+                },
+                "design": {
+                    "type": "string",
+                    "description": "Name in the design JSON."
+                }
+            },
+            "required": [
+                "kind",
+                "board",
+                "design"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A name the tools generate differently for the same thing, accepted as equal."
+        }
+    }
+}

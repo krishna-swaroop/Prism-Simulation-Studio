@@ -1,0 +1,85 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "corner",
+  "kind": "dc",
+  "description": "2 mm wide L-shaped zone with a sharp right-angle bend, 10 mm arms from the corner square to each pad edge",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.dc_cases.corner"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "corner.kicad_pcb",
+      "sha256": "d607c51a7579ea6bdc1e1686e1d4268733eb0e89f363f294e62345f1b9f16dcf"
+    },
+    "kicad_pro": {
+      "path": "corner.kicad_pro",
+      "sha256": "2d35dec79bbf92bb9cafaaf5f6e89f44db07c132268748e972f7c449de5c9563"
+    },
+    "kicad_sch": {
+      "path": "corner.kicad_sch",
+      "sha256": "58dfaed482346d60eeaa34d75e70a04637dabe5512fd02adccaa1c67b6673766"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "9eb8e914813ba849016e09b1da5eb81582c8ffcaa2e50becfbc301b214a18cda",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build corner.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "resistance_ohm": 0.005201344241410289,
+    "load_drop_v": 0.005202344241410289,
+    "formula": "R = R_s (L1/w + L2/w + c), c = corner value in squares",
+    "source": "converged finite differences (pi_oracles.corner); the often quoted 'about 0.56 of a square' is confirmed as 0.5587",
+    "oracle": "pi_oracles.corner.right_angle_corner_squares",
+    "oracle_status": "numerical, converged",
+    "parameters": {
+      "width_mm": 2.0,
+      "arm_mm": 10.0,
+      "corner_squares": 0.5587288100628864,
+      "thickness_um": 35.0,
+      "rho_ohm_m": 1.724137931034483e-08
+    },
+    "corner_evidence": {
+      "cells_per_width": [
+        40,
+        80,
+        160,
+        320
+      ],
+      "raw": [
+        0.5612213480153869,
+        0.5597128197895254,
+        0.5591180536314688,
+        0.5588829662378911
+      ],
+      "richardson_4_3": [
+        0.5587202639009431,
+        0.5587267194539652,
+        0.5587282874106562
+      ],
+      "richardson_4_3_then_2": [
+        0.5587288713049726,
+        0.5587288100628864
+      ],
+      "spread_of_last_two": 6.124208618007998e-08
+    }
+  },
+  "tolerance": {
+    "relative": 0.01,
+    "basis": "corner value converged to 1e-7 squares; KiCad rounds the outer fill corner to 0.01 mm (0.005 w, effect ~ (r/w)^2); the re-entrant corner is a field singularity the adaptive mesh must refine; engine part: adaptive cut-cell mesh run to a 0.1 % drop-change stop (sim-adr-0019 reports 0.02-0.3 % on its exact yardstick cases at that level)"
+  },
+  "setup": {
+    "path": "setup.json",
+    "sha256": "d0f2df9dfce852a6c73a620c2a375d3bd9c5584dfa37b2f6390d1283f45bf28a"
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "cmp-outer-pours",
+  "kind": "ac",
+  "description": "50 x 40 mm four-layer (0.2 / 1.0 / 0.2 mm, eps_r 4.5): GND floods on F.Cu and B.Cu with the parts in them, VDD on In1.Cu, GND on In2.Cu, a 16 x 14 mm rounded VDD island on B.Cu tied to In1.Cu by nine vias; GND stitched at 5 mm round the edge; ports U1, U2 (F.Cu) and C1 (B.Cu)",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.compare_cases.cmp_outer_pours"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "cmp-outer-pours.kicad_pcb",
+      "sha256": "9b9ce3db86e2b2615125e47bd8c83aff85e8d470752d565861c1378cce3e463a"
+    },
+    "kicad_pro": {
+      "path": "cmp-outer-pours.kicad_pro",
+      "sha256": "b3ef4c0e8ea07599c61a5e23f617ff3b4d0bfe4f616210248f17a671509c8354"
+    },
+    "kicad_sch": {
+      "path": "cmp-outer-pours.kicad_sch",
+      "sha256": "7cb617f2ff3d8bd978045a0b2d94e259eb5f22913165009e2c3e91dac3258c34"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "2d12a52b00516cc8d678077219c5fe95c5a039bfe973f4020b145985076d046a",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build cmp-outer-pours.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "oracle": null,
+    "parameters": {
+      "board_mm": [
+        50.0,
+        40.0
+      ],
+      "dielectrics_mm": [
+        0.2,
+        1.0,
+        0.2
+      ]
+    },
+    "notes": [
+      "Each port is a part: pin 1 on the rail, pin 2 on GND, a 0.6 mm via (0.3 mm drill) in each 0.8 mm pad, pins 1 mm apart; the part is the port, with its rail and ground pins.",
+      "Planes clear other nets by 0.2 mm, so every through via leaves an antipad in the planes it passes.",
+      "Each part's rail pad sits in the GND flood of its own layer; its rail via runs to the VDD plane."
+    ]
+  },
+  "tolerance": {
+    "relative": 0.0,
+    "basis": "no closed form: regression golden (fixtures/golden/ac-cell)"
+  }
+}

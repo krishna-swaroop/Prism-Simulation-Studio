@@ -1,0 +1,24 @@
+{
+  "schema": "prism.sim.result",
+  "version": "a0",
+  "job_id": "job-0001",
+  "status": "failed",
+  "engine": {
+    "id": "dc-drop-grid",
+    "engine_version": "0.1.0",
+    "runner": "process"
+  },
+  "bundle": {
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "board_id": "main"
+  },
+  "setup": {
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "analysis_id": "dc"
+  },
+  "artifacts": [],
+  "failure": {
+    "code": "no-target",
+    "message": "no load of these rails has a target impedance"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "schema": "prism.sim.job",
+  "version": "a0",
+  "job_id": "job-0001",
+  "engine": {
+    "id": "dc-drop-ref"
+  },
+  "bundle": {
+    "path": "input/board.prism",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "setup": {
+    "path": "input/setup.json",
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "analysis_id": "DC Rail"
+}

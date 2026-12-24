@@ -1,0 +1,112 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "mounted-capacitor",
+  "kind": "ac",
+  "description": "50 x 50 mm plane pair (100 um, eps_r 4.3) with a 0603 capacitor at the centre: pad 1 on the top plane, pad 2 through a 1 mm, 0.5 mm wide track to a 0.3 mm via into the bottom plane; one port 10 mm from a corner",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.ac_cases.mounted_capacitor"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "mounted-capacitor.kicad_pcb",
+      "sha256": "b418096acd05cddd6276b167df31293b447b42f87dc90c301bdb3983742e7033"
+    },
+    "kicad_pro": {
+      "path": "mounted-capacitor.kicad_pro",
+      "sha256": "fb9a541193e5399086321abf1a8f6c3a1b4c8cc171c7876ee2d9483f1a69d0ad"
+    },
+    "kicad_sch": {
+      "path": "mounted-capacitor.kicad_sch",
+      "sha256": "74ec33ad18d6c484c6786c94ef66392f72093cc530d0f8de81bbc70e29e6e86f"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "fb2935275b8aaca6be068a5fffb896a965ae1f72074861330648cc42665f7d4d",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build mounted-capacitor.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "part": {
+      "c_f": 1e-07,
+      "esr_ohm": 0.01,
+      "esl_h": 4e-10,
+      "series_resonance_hz": 25164606.05224352,
+      "z_at_resonance_ohm": 0.01
+    },
+    "plane": {
+      "capacitance_f": 9.51825189876e-10,
+      "first_resonance_hz": 1445727610.1132476,
+      "resonances": [
+        {
+          "f_hz": 1445727610.1132476,
+          "m": 0,
+          "n": 1
+        },
+        {
+          "f_hz": 1445727610.1132476,
+          "m": 1,
+          "n": 0
+        },
+        {
+          "f_hz": 2044567593.719397,
+          "m": 1,
+          "n": 1
+        },
+        {
+          "f_hz": 2891455220.2264953,
+          "m": 0,
+          "n": 2
+        },
+        {
+          "f_hz": 2891455220.2264953,
+          "m": 2,
+          "n": 0
+        },
+        {
+          "f_hz": 3232745213.1615343,
+          "m": 1,
+          "n": 2
+        }
+      ]
+    },
+    "mounted_series_resonance_hz": null,
+    "formula": "Z = ESR + j w (ESL + L_mount) + 1 / (j w C);  f0 = 1 / (2 pi sqrt((ESL + L_mount) C))",
+    "source": "series R-L-C (pi_oracles.circuits); plane values as in plane-pair",
+    "oracle": "pi_oracles.circuits.series_rlc_impedance",
+    "oracle_status": "part verified; the mounting inductance has no closed form",
+    "parameters": {
+      "a_mm": 50.0,
+      "d_um": 100.0,
+      "eps_r": 4.3,
+      "via_drill_mm": 0.3,
+      "via_size_mm": 0.6,
+      "track_mm": {
+        "length": 1.0,
+        "width": 0.5
+      },
+      "port_xy_mm": [
+        10.0,
+        10.0
+      ]
+    },
+    "notes": [
+      "The part values are stated inputs for the setup, not a datasheet model.",
+      "L_mount (pads, track, via and the plane spreading to the port) has no closed form here, so mounted_series_resonance_hz is left null.",
+      "The bottom-plane pad of the port and the via are the only breaks in the planes besides the capacitor's clearance cut-outs in the top plane."
+    ]
+  },
+  "tolerance": {
+    "relative": 0.0,
+    "basis": "no engine is judged on this value: the board is geometry for engine tests"
+  }
+}

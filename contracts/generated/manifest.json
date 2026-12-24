@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "source": {
+    "contracts/bundle.tsp": "74426755340a6832e23a76c7ad34dc1eda43f52b0fae709909bc479d3ddf3113",
+    "contracts/common.tsp": "2d679950e5c7b7d7a5c8cd60f0d4aa3143de350e8a14a643d7ce4d2adc345f87",
+    "contracts/engine.tsp": "3dc858ffae468c7d3481e1a0bdf21e2338b5a50c0d90e780e53c8ffefafcd4a2",
+    "contracts/job.tsp": "00720e38f8e101dd8c00f20a949827f52071533a5511ae1a00c8198145f034ba",
+    "contracts/main.tsp": "dd0b4ada7bb6433d9ceba52519b26d0e21a794d9475415531dad7412ca57780f",
+    "contracts/models.tsp": "78521329a0c6aae86ba2719a7a8eff46ac2c7e92c9524ffc31f49d918a5557aa",
+    "contracts/pi_result.tsp": "0c18ca11123b4da897f443b30a5e994b1642064bd881843385838fec537bdb33",
+    "contracts/pi_setup.tsp": "bdd67d6f16a73e4944768181f3609f3e3eacbf7b344da0edbac6db10b838e79a",
+    "contracts/progress.tsp": "3db0b8baea973121a4bdb7b44fb2891ee4d940021413132900c644c1c9b9d0ee",
+    "contracts/result.tsp": "5bc955a852f6498f80835a5fd70182abe8366966cae0de22a06b29dce2b64dc5",
+    "contracts/setup.tsp": "5a2c4a459e568bc5048684089906455a2603cd0a0c82801669e8ae0af7db0a08",
+    "contracts/sidecars.tsp": "ce1345d04141d49488fa65dcdfa80f8d1d81efb80bfa40f8c85b280b8848b18d",
+    "contracts/studio.tsp": "468e58b97b06b1ff6ad8c7ec2ab92f4c39bc388e470c72b4471a65495f325318",
+    "package-lock.json": "589a4f4760ea64aaba3dc6856735ba08370b1501254a0827186d20ffaabc03da",
+    "package.json": "c3770b5c62f351f61bdf8d4aaf3d047f0cc8cf2be69c8aa2e527529ebd439b39",
+    "scripts/clean-generated.mjs": "1165a0d691c74094edbb63bfcf1da76169e46b39cb631eec6fbe9cbcd006da31",
+    "scripts/generated-manifest.mjs": "5ffa09b74765dedb91569d2dc1e3396b44be646bd83d867b675718bb0ab89b10",
+    "tspconfig.yaml": "4910ebde2fefb3a2b30154f74eb143873be1ea14eb2c6f9775f0429979ebc2bd"
+  },
+  "generated": {
+    "generated/openapi/openapi.json": "78ce8cec433c1405475f9b4c172f9a6f42d43f103c2516b4645c5928e0b48f90",
+    "generated/schema/BundleManifest.json": "1c72b7bb10ce76782a96aa7d37519f5a5a0505d9f41497a12b6f46fe7bde725a",
+    "generated/schema/EngineDescriptor.json": "a3f64c44b29fbfddd8024af243e351454b80ea800ccd8eaa47654df01a5ce12e",
+    "generated/schema/OracleFixture.json": "7a8dac22e0c7c10bee7a2eb94c1dbc25fe9ae5dee24c728dfad70058a8efee97",
+    "generated/schema/ProgressEvent.json": "433dae2c7a96a21f0dfa37e0370e014d7b247fd4e38e9f051c930b37e9437408",
+    "generated/schema/QuantityPack.json": "530e05a3431c55bc61889ef0b1565818ea4191256cb82b458f033dc1e6846837",
+    "generated/schema/QuantityPackA1.json": "c54c01e72c191b994de4486752a51d3ceb2896e8393e0317f21b87247b2cde56",
+    "generated/schema/SetupRecord.json": "cb0b32a505fcb3a98d84d8c5619f85d2ff20abf254f1c93389a730bbaf8feab0",
+    "generated/schema/SetupReport.json": "6697b14f6b4bed9a84c70a04dec6b53472a27c51e4d31d2adc0bf17ea9d7ef11",
+    "generated/schema/SimCatalog.json": "1fe5ff5797caf1335e235f3c55076e1a7ca9bff4bbf868a759b88cbaeb937434",
+    "generated/schema/SimJob.json": "40f8b9583af0c21502f981e8ed719b8ede63a96194a2a1941d76e07bce47d9bb",
+    "generated/schema/SimResult.json": "f024d2ff28758a2191dd2ca77cc5abeb847afa1b12e60fa59a56b074736c5985",
+    "generated/schema/SimRun.json": "f6e49cf2b412b1094dc28ffa0e0881309417339dcd31501dad82cdf9cc89a563",
+    "generated/schema/SimSetup.json": "0c6953c7d5fbf78e9ea597c3bb65a72bc12b097f30469a301b1efce86664de88",
+    "generated/typescript/api.d.ts": "061cc8930d7b924cecfb8218eb984e283a1f6ccafb45b63076963be7a2585f2f"
+  }
+}

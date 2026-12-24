@@ -1,0 +1,112 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://kicad-prism.local/schemas/sim/setup-report/a0.json",
+    "type": "object",
+    "properties": {
+        "schema": {
+            "type": "string",
+            "const": "prism.sim.setup-report"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "stage": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "validate"
+                },
+                {
+                    "type": "string",
+                    "const": "preflight"
+                }
+            ],
+            "description": "validate checks the setup against its schema and the board's references; preflight also checks copper connectivity."
+        },
+        "setup_sha256": {
+            "$ref": "#/$defs/Sha256",
+            "description": "SHA-256 of the canonical setup JSON that was checked."
+        },
+        "ok": {
+            "type": "boolean",
+            "description": "True when there are no errors."
+        },
+        "issues": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/SetupIssue"
+            }
+        }
+    },
+    "required": [
+        "schema",
+        "version",
+        "stage",
+        "setup_sha256",
+        "ok",
+        "issues"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "The result of validating or preflighting a setup.",
+    "title": "Setup report a0",
+    "$defs": {
+        "Sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Lowercase hex SHA-256 digest."
+        },
+        "SetupIssue": {
+            "type": "object",
+            "properties": {
+                "severity": {
+                    "$ref": "#/$defs/IssueSeverity"
+                },
+                "code": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]*$",
+                    "description": "Stable machine-readable code, e.g. unknown-pin or rail-net-mismatch."
+                },
+                "path": {
+                    "type": "string",
+                    "description": "JSON Pointer into the setup, e.g. /loads/0/terminal."
+                },
+                "message": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "refs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "References the finding is about, e.g. main:U1.5."
+                }
+            },
+            "required": [
+                "severity",
+                "code",
+                "path",
+                "message"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One finding about a setup. Errors block submission; warnings do not."
+        },
+        "IssueSeverity": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "error"
+                },
+                {
+                    "type": "string",
+                    "const": "warning"
+                }
+            ]
+        }
+    }
+}

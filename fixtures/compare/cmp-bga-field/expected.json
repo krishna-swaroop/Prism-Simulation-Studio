@@ -1,0 +1,66 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "cmp-bga-field",
+  "kind": "ac",
+  "description": "50 x 40 mm six-layer (0.1 / 0.1 / 0.8 / 0.1 / 0.1 mm, eps_r 4.0, tan d 0.015): parts on F.Cu and B.Cu, GND on In1.Cu and In4.Cu, VDD on In2.Cu and In3.Cu; U1 a 10 x 10 BGA field at 1 mm (50 VDD and 50 GND balls in a checkerboard, a via in every ball), U2 a two-pin port far away, C1-C4 two-pin decoupling sites on B.Cu under and around U1; GND stitched at 4 mm round the edge",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.compare_cases.cmp_bga_field"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "cmp-bga-field.kicad_pcb",
+      "sha256": "e578eefc353e192061aa648bf579e3403c87d670fe37c8bdfaf24ab3ed7eaf0a"
+    },
+    "kicad_pro": {
+      "path": "cmp-bga-field.kicad_pro",
+      "sha256": "b9c8dc616a56385e5d892c2f4a8c1c7b62b309157264fd18f211adda0b7ef0fd"
+    },
+    "kicad_sch": {
+      "path": "cmp-bga-field.kicad_sch",
+      "sha256": "d353aaf6c5829cc5051c12b8d537b5fcbff31850f45e60abee73754633385170"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "8e72427b2548ab87f230e7a687d94d288cc778c3e7551c068a7b7dd16cb8ae1b",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build cmp-bga-field.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "oracle": null,
+    "parameters": {
+      "board_mm": [
+        50.0,
+        40.0
+      ],
+      "bga": {
+        "n": 10,
+        "pitch_mm": 1.0,
+        "ball_mm": 0.5,
+        "via_mm": [
+          0.5,
+          0.25
+        ]
+      }
+    },
+    "notes": [
+      "Each port is a part: pin 1 on the rail, pin 2 on GND, a 0.6 mm via (0.3 mm drill) in each 0.8 mm pad, pins 1 mm apart; the part is the port, with its rail and ground pins.",
+      "Planes clear other nets by 0.2 mm, so every through via leaves an antipad in the planes it passes.",
+      "The GND plane lies between each part and its rail plane, and the parts sit on an outer layer with no plane, so each rail via crosses the GND plane (the cell engine's port rule).",
+      "U1 is one port: its 50 VDD balls against its 50 GND balls."
+    ]
+  },
+  "tolerance": {
+    "relative": 0.0,
+    "basis": "no closed form: regression golden (fixtures/golden/ac-cell)"
+  }
+}

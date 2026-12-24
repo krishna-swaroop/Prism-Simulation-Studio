@@ -1,0 +1,74 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "usb-pd-trigger",
+  "kind": "ac",
+  "description": "40 x 20 mm two-layer 1.6 mm board (eps_r 4.5, tan d 0.02) shaped like a USB-PD trigger: VBUS pour on F.Cu from the input end to the load end through a 6 mm neck, GND pour on B.Cu, 18 GND vias (0.3 mm drill) through the VBUS pour with 0.3 mm clearance near both ends, and a 1 mm pad-pair port at each end",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.ac_cases.usb_pd_trigger"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "usb-pd-trigger.kicad_pcb",
+      "sha256": "7e24e9823faca0b7b70f9c378f6c76283078c826ac7b5c33bbb4040c63da021e"
+    },
+    "kicad_pro": {
+      "path": "usb-pd-trigger.kicad_pro",
+      "sha256": "a53c76fddc8bdfdce8c597751e380cb17112675114d6fae34b70ec83a1720a07"
+    },
+    "kicad_sch": {
+      "path": "usb-pd-trigger.kicad_sch",
+      "sha256": "b0c192b6aa69396b6e590918e8df548c4c72d49cd8fd593e272aa84146070308"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "1ed03d04857f371c97b2dc4a3df95a84fc6f0b6760c07ef908b3f2ec286c986b",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build usb-pd-trigger.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "oracle": null,
+    "oracle_status": "no closed form",
+    "parameters": {
+      "board_mm": [
+        40.0,
+        20.0
+      ],
+      "core_mm": 1.51,
+      "eps_r": 4.5,
+      "tan_d": 0.02,
+      "port_xy_mm": [
+        [
+          4.0,
+          10.0
+        ],
+        [
+          35.0,
+          10.0
+        ]
+      ],
+      "port_pad_mm": 1.0,
+      "gnd_vias": 18,
+      "via_drill_mm": 0.3,
+      "via_size_mm": 0.6,
+      "via_pitch_mm": 1.5,
+      "zone_clearance_mm": 0.3
+    },
+    "notes": [
+      "Representative, not analytic: a power pour from an input to a load over a ground pour, with the antipads ground vias make in the power pour."
+    ]
+  },
+  "tolerance": {
+    "relative": 0.0,
+    "basis": "no closed form: the board is geometry for engine tests"
+  }
+}

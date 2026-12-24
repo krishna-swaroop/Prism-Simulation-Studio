@@ -1,0 +1,177 @@
+{
+  "schema": "prism.sim.result",
+  "version": "a0",
+  "job_id": "job-0001",
+  "status": "succeeded",
+  "engine": {
+    "id": "dc-drop-grid",
+    "engine_version": "0.1.0",
+    "runner": "process"
+  },
+  "summary": {
+    "kind": "pdn-transient",
+    "extraction": {
+      "key": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "cached": true,
+      "ports": 14
+    },
+    "loads": [
+      {
+        "id": "mcu",
+        "part": "U1",
+        "rail": "3v3",
+        "start_v": 3.29,
+        "step": {
+          "min_v": 3.25,
+          "max_v": 3.3,
+          "droop_v": 0.04,
+          "overshoot_v": 0.01,
+          "t_min_s": 1.2e-08,
+          "margin_v": 0.03
+        },
+        "release": {
+          "min_v": 3.27,
+          "max_v": 3.33,
+          "droop_v": 0.002,
+          "overshoot_v": 0.045,
+          "t_min_s": 9.0e-08,
+          "t_max_s": 2.0e-07,
+          "margin_v": 0.021,
+          "converter_limited_s": 1.4e-06
+        },
+        "worst_case": {
+          "min_v": 3.21,
+          "max_v": 3.37,
+          "droop_v": 0.08,
+          "overshoot_v": 0.08,
+          "t_min_s": 1.2e-08,
+          "margin_v": -0.004
+        },
+        "verdict": "fail",
+        "contributions": [
+          {
+            "frequency_hz": 230000000.0,
+            "q": 14.2,
+            "share": 0.61
+          }
+        ]
+      }
+    ],
+    "converters": [
+      {
+        "converter": "u5",
+        "component": "main:U5",
+        "rail": "3v3",
+        "bandwidth_hz": 100000.0,
+        "bandwidth_assumed": true,
+        "crossover_hz": 104000.0,
+        "phase_margin_deg": 61.0
+      }
+    ],
+    "capacitors": [
+      {
+        "component": "main:C5",
+        "rms_current_a": 0.12,
+        "dissipation_w": 0.0004,
+        "limit_a": 0.8,
+        "verdict": "pass"
+      },
+      {
+        "component": "main:C6",
+        "rms_current_a": 0.02,
+        "verdict": "unjudged"
+      }
+    ],
+    "fit": {
+      "order": 18,
+      "f_max_hz": 175000000.0,
+      "rms_relative_error": 0.0004,
+      "passive": true,
+      "low_frequency": "The impedance is held at its value at 30 kHz below that frequency."
+    },
+    "findings": [
+      {
+        "check": "droop",
+        "kind": "droop-over-limit",
+        "severity": "fail",
+        "text": "A repeating load pattern can pull 3V3 to 3.21 V at U1.",
+        "rail": "3v3",
+        "load": "mcu",
+        "value": 0.08,
+        "limit": 0.066,
+        "unit": "V",
+        "margin_pct": -21.2,
+        "at_s": 1.2e-08,
+        "assumptions": [
+          "loads/mcu/step"
+        ],
+        "objects": [
+          "main:U1"
+        ],
+        "fixes": []
+      }
+    ]
+  },
+  "artifacts": [
+    {
+      "kind": "quantity-pack",
+      "path": "out/droop.macromodel.bin",
+      "media_type": "application/octet-stream",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    {
+      "kind": "quantity-pack",
+      "path": "out/droop.cir",
+      "media_type": "application/octet-stream",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ],
+  "bundle": {
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "board_id": "main"
+  },
+  "setup": {
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "analysis_id": "droop"
+  },
+  "realization": {
+    "kind": "pdn-transient",
+    "settings": {
+      "fit_tolerance": 0.001,
+      "max_order": 60
+    },
+    "defaults": []
+  },
+  "fields": [
+    {
+      "discretization": "series",
+      "id": "v-mcu",
+      "quantity": {
+        "name": "voltage_v",
+        "unit": "V"
+      },
+      "axes": [
+        {
+          "name": "time",
+          "unit": "s",
+          "values": [
+            0,
+            1e-09,
+            2e-09
+          ]
+        }
+      ],
+      "refs": [
+        "mcu"
+      ],
+      "values": {
+        "type": "real",
+        "values": [
+          3.3,
+          3.25,
+          3.22
+        ]
+      }
+    }
+  ]
+}

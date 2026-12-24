@@ -1,0 +1,75 @@
+{
+  "schema": "prism.sim.setup",
+  "version": "a0",
+  "name": "uniform-sheet",
+  "bundle": {
+    "board_id": "main"
+  },
+  "rails": [
+    {
+      "id": "p",
+      "net": "main:P",
+      "voltage_v": 1.0
+    }
+  ],
+  "terminals": [
+    {
+      "id": "J1",
+      "positive": [
+        "main:J1.1"
+      ],
+      "reference": []
+    },
+    {
+      "id": "J2",
+      "positive": [
+        "main:J2.1"
+      ],
+      "reference": []
+    }
+  ],
+  "sources": [
+    {
+      "id": "source",
+      "rail": "p",
+      "terminal": "J1"
+    }
+  ],
+  "loads": [
+    {
+      "id": "load",
+      "rail": "p",
+      "terminal": "J2",
+      "current_a": 1.0,
+      "distribution": "uniform"
+    }
+  ],
+  "converters": [],
+  "probes": [],
+  "analyses": [
+    {
+      "id": "dc",
+      "kind": "dc-drop",
+      "rails": [
+        "p"
+      ],
+      "settings": {
+        "mesh": {
+          "adaptive": true,
+          "convergence_tolerance": 0.001,
+          "max_adaptive_passes": 30
+        },
+        "lowering": {
+          "chord_tolerance_um": 0.5
+        },
+        "terminals": {
+          "contact": "ideal-pad",
+          "source_pin_resistance_ohm": 1e-06
+        },
+        "outputs": {
+          "via_currents": true
+        }
+      }
+    }
+  ]
+}

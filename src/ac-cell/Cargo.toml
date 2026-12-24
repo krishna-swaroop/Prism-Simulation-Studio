@@ -1,0 +1,28 @@
+[package]
+name = "ac-cell"
+description = "AC power-distribution engine, cell-circuit reference model: per-layer quadtree cells, local boundary-element conductances, cavity circuit elements"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["pcb", "simulation", "power-integrity"]
+categories = ["science"]
+
+[dependencies]
+board-model = { path = "../board-model" }
+faer = { version = "0.24.4", default-features = false, features = ["std", "linalg"] }
+mesh-pack = { path = "../mesh-pack" }
+prism-bundle = { path = "../prism-bundle" }
+prism-geometry.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sim-numerics = { path = "../sim-numerics" }
+
+[dev-dependencies]
+mimalloc = "0.1.52"
+
+[lints]
+workspace = true

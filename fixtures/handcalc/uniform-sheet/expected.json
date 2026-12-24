@@ -1,0 +1,60 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "uniform-sheet",
+  "kind": "dc",
+  "description": "10 mm wide plane between two pads spanning its full width, 28 mm apart (2.8 squares)",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.dc_cases.uniform_sheet"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "uniform-sheet.kicad_pcb",
+      "sha256": "44c4cbe27f3fa82ba45b5506d14d8b3c36b384f57e01ad084e358b66167cb775"
+    },
+    "kicad_pro": {
+      "path": "uniform-sheet.kicad_pro",
+      "sha256": "3724ac9be15b99e78eb96848761af277f3d1cd41cb62567f0928cd40c59ebf24"
+    },
+    "kicad_sch": {
+      "path": "uniform-sheet.kicad_sch",
+      "sha256": "9efa60b652fcd0597e7d5d76f7fa18cd8a242e9573c06137dfc783d4bcda49a6"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "219333586e8348eb9f02b6758901f34767096c5c9e0564c9cb3f21e1b9fa07d2",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build uniform-sheet.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "resistance_ohm": 0.001379310344827586,
+    "load_drop_v": 0.001380310344827586,
+    "formula": "R = R_s L / w",
+    "source": "Ohm's law",
+    "oracle": "pi_oracles.resistance.strip_resistance",
+    "oracle_status": "verified",
+    "parameters": {
+      "length_mm": 28.0,
+      "width_mm": 10.0,
+      "thickness_um": 35.0,
+      "rho_ohm_m": 1.724137931034483e-08
+    }
+  },
+  "tolerance": {
+    "relative": 0.01,
+    "basis": "closed form exact (pads cover the full width, so the field is uniform); engine part: adaptive cut-cell mesh run to a 0.1 % drop-change stop (sim-adr-0019 reports 0.02-0.3 % on its exact yardstick cases at that level)"
+  },
+  "setup": {
+    "path": "setup.json",
+    "sha256": "3a45dc9553e8c347a840e137f6b0bdd352a62be1c53ec769ceeacb3eb1ba0498"
+  }
+}

@@ -1,0 +1,17 @@
+name = "Foundation"
+order = 0
+description = "Workspace builds and its unit, integration, fixture, and doc tests pass"
+enabled = true
+concerns = ["build", "behavior"]
+objectives = [
+    "Every workspace crate compiles with the locked dependency graph",
+    "Unit, integration, fixture, and doctests pass",
+]
+
+[[subtests]]
+id = "L0_001"
+file = "test_L0_001_cargo.py"
+name = "Cargo Build And Tests"
+description = "cargo check, cargo test, and doctests over the locked workspace"
+concerns = ["build", "behavior"]
+test_case_type = "integration"

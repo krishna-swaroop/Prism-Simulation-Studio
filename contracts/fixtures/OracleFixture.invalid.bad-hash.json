@@ -1,0 +1,56 @@
+{
+  "schema": "prism.sim.oracle-fixture",
+  "version": 1,
+  "case": "rect-resonances",
+  "description": "Lossless resonances f_mn of the 100 x 80 mm plane pair.",
+  "oracle": "pi_oracles.cavity.rect_cavity_resonances",
+  "parameters": {
+    "plane_a": {
+      "value": 0.1,
+      "unit": "m"
+    },
+    "plane_b": {
+      "value": 0.08,
+      "unit": "m"
+    },
+    "eps_r": {
+      "value": 4.3,
+      "unit": "-"
+    },
+    "count": {
+      "value": 10,
+      "unit": "-"
+    }
+  },
+  "columns": [
+    {
+      "name": "freq_hz",
+      "unit": "Hz"
+    },
+    {
+      "name": "m",
+      "unit": "-"
+    },
+    {
+      "name": "n",
+      "unit": "-"
+    }
+  ],
+  "generator": {
+    "name": "pi_oracles",
+    "version": "0.1.0",
+    "python": "3.13.14",
+    "numpy": "2.5.4",
+    "scipy": "1.18.1"
+  },
+  "date": "2026-12-24",
+  "input_hash": "238e11838101ed3e0cc1abacd31c7248210333aaa6edf2283ec08b3c45928650",
+  "csv_sha256": "abc",
+  "convergence": {
+    "method": "closed form",
+    "exact": true
+  },
+  "notes": [
+    "Rotation does not change resonances."
+  ]
+}

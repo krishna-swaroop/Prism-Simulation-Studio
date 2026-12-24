@@ -1,0 +1,38 @@
+name = "Release Signoff"
+order = 99
+description = "Strict final signoff for formatting, lints, rustdoc, hygiene, contracts, and governance"
+enabled = true
+concerns = ["contracts", "signoff"]
+objectives = [
+    "Formatting, Clippy, and rustdoc are warning-free",
+    "Rust structural hygiene stays within the canonical limits",
+    "TypeSpec projections are fresh and pass conformance",
+    "dev-std governance audit passes",
+]
+
+[dependencies]
+strata = ["L0_foundation"]
+
+[[subtests]]
+id = "L99_001"
+file = "test_L99_001_rust_quality.py"
+name = "Rust Quality"
+description = "rustfmt, Clippy with -D warnings, rustdoc with -D warnings, structural hygiene"
+concerns = ["signoff"]
+test_case_type = "audit_meta"
+
+[[subtests]]
+id = "L99_002"
+file = "test_L99_002_contracts.py"
+name = "Contracts"
+description = "TypeSpec generation freshness, typecheck, and conformance vectors"
+concerns = ["contracts"]
+test_case_type = "audit_meta"
+
+[[subtests]]
+id = "L99_003"
+file = "test_L99_003_governance.py"
+name = "Governance"
+description = "dev-std audit over the repository"
+concerns = ["signoff"]
+test_case_type = "audit_meta"

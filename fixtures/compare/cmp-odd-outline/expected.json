@@ -1,0 +1,61 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "cmp-odd-outline",
+  "kind": "ac",
+  "description": "L-shaped 60 x 50 mm four-layer board with a curved corner, a 6 mm round cutout and a slanted slot; GND on In1.Cu stops at x = 45 mm so VDD on In2.Cu runs on past its reference in the L's arm; ports U1 at the inner corner, U2 turned 37 degrees, U3 a pin group spread 20 mm, U4 with two vias per pin",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.edge_cases.cmp_odd_outline"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "cmp-odd-outline.kicad_pcb",
+      "sha256": "8f481d15b7e3298520f147c041076dfc35387d87cb387e22585c014f9b347b17"
+    },
+    "kicad_pro": {
+      "path": "cmp-odd-outline.kicad_pro",
+      "sha256": "31f4545def09b6c7137b8b6f150a624fba4fe001fd08f92c0ab76b5b5194da83"
+    },
+    "kicad_sch": {
+      "path": "cmp-odd-outline.kicad_sch",
+      "sha256": "14512c58320e12193aab4d0d778e0f96c22441c410c8cc334ca23b795eedc7c2"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "5f7b37a303945c5cd259ec77de0a1593c8aa21af4050b5492976775e3867cf76",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build cmp-odd-outline.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "oracle": null,
+    "parameters": {
+      "board_mm": [
+        60,
+        50
+      ],
+      "dielectrics_mm": [
+        0.15,
+        1.2,
+        0.15
+      ]
+    },
+    "notes": [
+      "Each port is a part: pin 1 on the rail, pin 2 on GND, a 0.6 mm via (0.3 mm drill) in each 0.8 mm pad, pins 1 mm apart; the part is the port, with its rail and ground pins.",
+      "Planes clear other nets by 0.2 mm, so every through via leaves an antipad in the planes it passes.",
+      "VDD in the arm (x > 45 mm) has no plane below it: only the distant references and the far planes."
+    ]
+  },
+  "tolerance": {
+    "relative": 0.0,
+    "basis": "no closed form: regression golden (fixtures/golden/ac-cell)"
+  }
+}

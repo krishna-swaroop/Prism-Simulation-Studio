@@ -1,0 +1,330 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://kicad-prism.local/schemas/sim/quantity-pack/a1.json",
+    "type": "object",
+    "properties": {
+        "schema": {
+            "type": "string",
+            "const": "prism.sim.quantity-pack"
+        },
+        "version": {
+            "type": "string",
+            "const": "a1"
+        },
+        "geometry": {
+            "$ref": "#/$defs/GeometryKey"
+        },
+        "quantity": {
+            "$ref": "#/$defs/Quantity"
+        },
+        "value_range": {
+            "$ref": "#/$defs/ValueRange",
+            "description": "Over every raster and item, at every axis index; absent when there is no value."
+        },
+        "grid": {
+            "$ref": "#/$defs/PackGrid"
+        },
+        "items": {
+            "$ref": "#/$defs/PackItems"
+        },
+        "axis": {
+            "$ref": "#/$defs/Axis"
+        }
+    },
+    "required": [
+        "schema",
+        "version",
+        "geometry",
+        "quantity"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Quantity pack a1: a0 with an optional axis, so one pack carries a field\nat several frequencies or times and the viewer picks an index. Framing is\na0's. Without an axis the data is a0's. With an axis of n values each\nraster block holds n consecutive planes of nx * ny float32 (plane k at\noffset + 4 * k * nx * ny), and the items value block holds n consecutive\nruns of count float32 (index k at values_offset + 4 * k * count); item\nindices and spans are given once. Writers emit a0 for a pack without an\naxis, so a0 readers keep reading it.",
+    "title": "Quantity pack a1",
+    "$defs": {
+        "GeometryKey": {
+            "type": "object",
+            "properties": {
+                "bundle_sha256": {
+                    "$ref": "#/$defs/Sha256",
+                    "description": "SHA-256 of the .prism archive."
+                },
+                "board_id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "materialization_schema": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Materialization schema of the bundle, e.g. kicad_monkey.materialization.a0."
+                }
+            },
+            "required": [
+                "bundle_sha256",
+                "board_id",
+                "materialization_schema"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Bundle geometry a spatial result is keyed to."
+        },
+        "Quantity": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]*$"
+                },
+                "unit": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Unit symbol, e.g. V, A, degC, A/m^2."
+                }
+            },
+            "required": [
+                "name",
+                "unit"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A named physical quantity. The unit is also the suffix of the name, as everywhere in prism contracts (voltage_v, temperature_c, current_density_a_per_m2)."
+        },
+        "ValueRange": {
+            "type": "object",
+            "properties": {
+                "min": {
+                    "type": "number"
+                },
+                "max": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "min",
+                "max"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "PackGrid": {
+            "type": "object",
+            "properties": {
+                "origin_x_m": {
+                    "type": "number"
+                },
+                "origin_y_m": {
+                    "type": "number"
+                },
+                "dx_m": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "dy_m": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "nets": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PackNet"
+                    }
+                }
+            },
+            "required": [
+                "origin_x_m",
+                "origin_y_m",
+                "dx_m",
+                "dy_m",
+                "nets"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A field on the engine's rectilinear background grid, shared by every\nslice. Cell (ix, iy) covers [origin_x_m + ix * dx_m, origin_x_m + (ix + 1)\n* dx_m) along board X and likewise along Y (KiCad's frame, Y down). A\ncell's value is the area-weighted mean over the net's copper in it.\nViewers draw it on the slice's analytic copper of the net only, or on\nall of the slice's copper for an entry without a net."
+        },
+        "PackItems": {
+            "type": "object",
+            "properties": {
+                "count": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "indices_offset": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "values_offset": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "value_range": {
+                    "$ref": "#/$defs/ValueRange"
+                },
+                "spans": {
+                    "$ref": "#/$defs/PackSpans"
+                }
+            },
+            "required": [
+                "count",
+                "indices_offset",
+                "values_offset"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One value per materialization operation (the items discretization): via\nbarrels, and the area-weighted mean over each copper operation where the\nquantity is a field. `count` strictly increasing little-endian uint32\noperation indices start at byte `indices_offset` of the data, and `count`\nfloat32 values at `values_offset`."
+        },
+        "Axis": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "$ref": "#/$defs/AxisName"
+                },
+                "unit": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Unit symbol, e.g. Hz or s."
+                },
+                "values": {
+                    "type": "array",
+                    "items": {
+                        "type": "number"
+                    },
+                    "minItems": 1
+                }
+            },
+            "required": [
+                "name",
+                "unit",
+                "values"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A named axis of a field: the values a field is given at (sim-adr-0018)."
+        },
+        "Sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Lowercase hex SHA-256 digest."
+        },
+        "Slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,79}$",
+            "description": "Stable identifier: lowercase letters, digits, '.', '_' and '-'."
+        },
+        "PackNet": {
+            "type": "object",
+            "properties": {
+                "net": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Net key of the materialization; absent when the rasters cover the slices whatever the net."
+                },
+                "value_range": {
+                    "$ref": "#/$defs/ValueRange"
+                },
+                "rasters": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PackRaster"
+                    }
+                }
+            },
+            "required": [
+                "rasters"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A net's rasters, with its own colour range: rails and their return differ by volts. One entry without a net holds a field that does not follow nets, such as a temperature."
+        },
+        "PackSpans": {
+            "type": "object",
+            "properties": {
+                "slices": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "minItems": 1
+                },
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                }
+            },
+            "required": [
+                "slices",
+                "offset"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "For each item, the slices the busiest barrel segment of that via joins: `count` pairs of uint8 indices into `slices`, upper then lower."
+        },
+        "AxisName": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "frequency"
+                },
+                {
+                    "type": "string",
+                    "const": "time"
+                }
+            ]
+        },
+        "PackRaster": {
+            "type": "object",
+            "properties": {
+                "slice_key": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "ix0": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "iy0": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "nx": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                },
+                "ny": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                },
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "value_range": {
+                    "$ref": "#/$defs/ValueRange"
+                }
+            },
+            "required": [
+                "slice_key",
+                "ix0",
+                "iy0",
+                "nx",
+                "ny",
+                "offset"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One net's raster on one copper slice. Cell (i, j) is grid cell (ix0 + i, iy0 + j); its nx * ny little-endian float32 values start at byte `offset` of the pack's data, rows of increasing board Y, each of increasing X. NaN marks a cell with no copper of the net."
+        }
+    }
+}

@@ -1,0 +1,70 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "cmp-extreme-stack",
+  "kind": "ac",
+  "description": "50 x 40 mm six-layer board: F.Cu 35 um, 0.075 mm (3.4/0.004), In1 GND 105 um, 0.025 mm core (3.0/0.003), In2 VDD 105 um, 1.5 mm core (4.6/0.02), In3 GND 18 um, 0.1 mm (3.7/0.01), In4 VDD 70 um, 0.075 mm (3.4/0.004), B.Cu 35 um; VDD planes tied by four vias, GND stitched at 5 mm; ports U1, U2 (F.Cu), C1, C2 (B.Cu)",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.edge_cases.cmp_extreme_stack"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "cmp-extreme-stack.kicad_pcb",
+      "sha256": "04fee583ad40edbc679439bf8e145fb2ac27dbc0680f6c277f18f316dcaedd96"
+    },
+    "kicad_pro": {
+      "path": "cmp-extreme-stack.kicad_pro",
+      "sha256": "7d1fa2582807da1578254bc76e61909827774e9705693e02456014602dda307b"
+    },
+    "kicad_sch": {
+      "path": "cmp-extreme-stack.kicad_sch",
+      "sha256": "90dd65a175a81dc42c5c96b8a36555aa9fabddb08be2e0ea8fb7b6005e4ec30b"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "7be7d394793e85ce3de65f1e5999b70999dc727562ba79ed4cfdf3c8e48d52e2",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build cmp-extreme-stack.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "oracle": null,
+    "parameters": {
+      "board_mm": [
+        50.0,
+        40.0
+      ],
+      "dielectrics_mm": [
+        0.075,
+        0.025,
+        1.5,
+        0.1,
+        0.075
+      ],
+      "copper_um": [
+        35,
+        105,
+        105,
+        18,
+        70,
+        35
+      ]
+    },
+    "notes": [
+      "Each port is a part: pin 1 on the rail, pin 2 on GND, a 0.6 mm via (0.3 mm drill) in each 0.8 mm pad, pins 1 mm apart; the part is the port, with its rail and ground pins.",
+      "Planes clear other nets by 0.2 mm, so every through via leaves an antipad in the planes it passes."
+    ]
+  },
+  "tolerance": {
+    "relative": 0.0,
+    "basis": "no closed form: regression golden (fixtures/golden/ac-cell)"
+  }
+}

@@ -1,0 +1,102 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://kicad-prism.local/schemas/sim/engine/a0.json",
+    "type": "object",
+    "properties": {
+        "schema": {
+            "type": "string",
+            "const": "prism.sim.engine"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "id": {
+            "$ref": "#/$defs/Slug"
+        },
+        "engine_version": {
+            "type": "string"
+        },
+        "runner": {
+            "$ref": "#/$defs/RunnerKind"
+        },
+        "display_name": {
+            "type": "string",
+            "minLength": 1
+        },
+        "analyses": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/AnalysisKind"
+            },
+            "minItems": 1
+        },
+        "materialization_schemas": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "minItems": 1,
+            "description": "Materialization schema ids this engine accepts, e.g. kicad_monkey.materialization.a0."
+        }
+    },
+    "required": [
+        "schema",
+        "version",
+        "id",
+        "engine_version",
+        "runner",
+        "display_name",
+        "analyses",
+        "materialization_schemas"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Capabilities an engine publishes so the worker and UI can select it.",
+    "title": "Engine descriptor a0",
+    "$defs": {
+        "Slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,79}$",
+            "description": "Stable identifier: lowercase letters, digits, '.', '_' and '-'."
+        },
+        "RunnerKind": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "process",
+                    "description": "Executable inside the simulation worker image."
+                }
+            ]
+        },
+        "AnalysisKind": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "dc-drop"
+                },
+                {
+                    "type": "string",
+                    "const": "pi-ac"
+                },
+                {
+                    "type": "string",
+                    "const": "decoupling"
+                },
+                {
+                    "type": "string",
+                    "const": "pdn-transient"
+                },
+                {
+                    "type": "string",
+                    "const": "thermal"
+                },
+                {
+                    "type": "string",
+                    "const": "loop-inductance"
+                }
+            ]
+        }
+    }
+}

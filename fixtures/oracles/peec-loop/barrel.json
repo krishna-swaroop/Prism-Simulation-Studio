@@ -1,0 +1,122 @@
+{
+  "schema": "prism.sim.oracle-fixture",
+  "version": 1,
+  "case": "barrel",
+  "description": "Via barrel (annulus, uniform axial current) self and adjacent-segment mutual partial inductance.",
+  "oracle": "pi_oracles.peec.coaxial_barrel_mutual",
+  "parameters": {
+    "cases": {
+      "value": [
+        [
+          "via segment, self",
+          [
+            0,
+            0,
+            0,
+            0.00015,
+            7.5e-05,
+            0.0001
+          ],
+          [
+            0,
+            0,
+            0,
+            0.00015,
+            7.5e-05,
+            0.0001
+          ]
+        ],
+        [
+          "via segment and the next, end to end",
+          [
+            0,
+            0,
+            0,
+            0.00015,
+            7.5e-05,
+            0.0001
+          ],
+          [
+            0,
+            0,
+            0.00015,
+            0.0003,
+            7.5e-05,
+            0.0001
+          ]
+        ]
+      ],
+      "unit": "m"
+    }
+  },
+  "columns": [
+    {
+      "name": "a_cx",
+      "unit": "m"
+    },
+    {
+      "name": "a_cy",
+      "unit": "m"
+    },
+    {
+      "name": "a_z0",
+      "unit": "m"
+    },
+    {
+      "name": "a_z1",
+      "unit": "m"
+    },
+    {
+      "name": "a_ri",
+      "unit": "m"
+    },
+    {
+      "name": "a_ro",
+      "unit": "m"
+    },
+    {
+      "name": "b_cx",
+      "unit": "m"
+    },
+    {
+      "name": "b_cy",
+      "unit": "m"
+    },
+    {
+      "name": "b_z0",
+      "unit": "m"
+    },
+    {
+      "name": "b_z1",
+      "unit": "m"
+    },
+    {
+      "name": "b_ri",
+      "unit": "m"
+    },
+    {
+      "name": "b_ro",
+      "unit": "m"
+    },
+    {
+      "name": "mutual_h",
+      "unit": "H"
+    }
+  ],
+  "generator": {
+    "name": "pi_oracles",
+    "version": "0.1.0",
+    "python": "3.13.14",
+    "numpy": "2.5.4",
+    "scipy": "1.18.1"
+  },
+  "date": "2026-12-24",
+  "input_hash": "7cf7d26e05ea1e31d932304a893039c8f6688d8305e21ed0012e928f96734adb",
+  "csv_sha256": "fb37d02b57f56f361d7280ec748e3e80bf7823bfe0491ed04028edc3c928b947",
+  "convergence": {
+    "method": "adaptive quadrature, relative tolerance 1e-12 per level"
+  },
+  "notes": [
+    "The two segments are stacked end to end on one axis."
+  ]
+}

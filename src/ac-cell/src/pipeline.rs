@@ -1,0 +1,310 @@
+//! One rail run, stage by stage: the board model, the copper and cells,
+//! the ports at the pads, the circuit and the sweep.
+
+use crate::api::{Counts, Observer, Options, Outcome, RunError, Setup, Stage};
+use crate::board::rail::RailModel;
+use crate::board::source::Board;
+use crate::components::{Fitted, Loads};
+use crate::material::Stack;
+use crate::solve::Post;
+use crate::stages::{Layout, Ports};
+use prism_bundle::EngineBundle;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::Instant;
+
+/// One run at a time per process: the arc tables and the
+/// width-solve cache are process-wide.
+static RUN_LOCK: Mutex<()> = Mutex::new(());
+
+const CANCELLED: &str = "cancelled";
+
+/// The running stage, the host's observer and the warnings so far.
+pub(crate) struct Ctl<'a> {
+    pub(crate) obs: &'a dyn Observer,
+    /// The run's memory budget (bytes, [`Options::memory_budget_bytes`]).
+    budget: u64,
+    /// The run's threads ([`Options::threads`], else all cores).
+    pub(crate) threads: usize,
+    stage: Cell<Stage>,
+    pub(crate) warnings: RefCell<Vec<String>>,
+}
+
+impl Ctl<'_> {
+    /// Starts `stage`, unless the host cancelled the run.
+    pub(crate) fn begin(&self, stage: Stage) -> Result<(), String> {
+        self.stage.set(stage);
+        self.obs.stage(stage);
+        if self.obs.cancelled() {
+            Err(CANCELLED.into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// The model before the circuit: everything the sweep needs, owned.
+pub(crate) struct Built {
+    pub(crate) m: RailModel,
+    pub(crate) layers: Vec<crate::copper::Layer>,
+    pub(crate) stacks: HashMap<(usize, usize), Stack>,
+    pub(crate) ports: Ports,
+    pub(crate) barrels: Vec<Post>,
+    pub(crate) cells: crate::cells::Cells,
+    pub(crate) s: crate::structure::Structure,
+    pub(crate) loads: Loads,
+    /// The setup's variants: each name and its parts ([`variants`]).
+    pub(crate) variants: Vec<(String, Loads)>,
+}
+
+/// Runs the engine setup `setup` on `bytes`.
+///
+/// # Errors
+/// A [`RunError`] naming the stage that failed (or was cancelled).
+pub(crate) fn solve(
+    setup: &Setup,
+    bytes: &[u8],
+    opts: &Options,
+    obs: &dyn Observer,
+) -> Result<Outcome, RunError> {
+    with_run(opts, obs, &|ctl| {
+        let t0 = Instant::now();
+        if setup.freqs.is_empty() {
+            return Err("setup: no freqs".into());
+        }
+        ctl.begin(Stage::Board)?;
+        let bundle = EngineBundle::open(bytes).map_err(|e| e.to_string())?;
+        let board = Board::of(&bundle)?;
+        finish(setup, &board, (build(setup, &board, ctl)?, t0), ctl)
+    })
+}
+
+/// The plane voltage at one frequency ([`crate::field`]) for the engine
+/// setup `setup` on `bytes`: its ports, no parts of its own.
+///
+/// # Errors
+/// A [`RunError`] naming the stage that failed (or was cancelled).
+pub(crate) fn field(
+    setup: &Setup,
+    bytes: &[u8],
+    spec: &crate::field::FieldSpec,
+    (opts, obs): (&Options, &dyn Observer),
+) -> Result<crate::field::FieldOutcome, RunError> {
+    with_run(opts, obs, &|ctl| {
+        if !(setup.components.is_empty() && setup.tables.is_empty()) {
+            return Err("field: parts are given as terminations, not components or tables".into());
+        }
+        ctl.begin(Stage::Board)?;
+        let bundle = EngineBundle::open(bytes).map_err(|e| e.to_string())?;
+        let board = Board::of(&bundle)?;
+        let built = build(setup, &board, ctl)?;
+        crate::field_run::finish(setup, bytes, built, (spec, ctl))
+    })
+}
+
+/// One run under the process's run lock, its errors named by stage.
+fn with_run<T>(
+    opts: &Options,
+    obs: &dyn Observer,
+    run: &dyn Fn(&Ctl<'_>) -> Result<T, String>,
+) -> Result<T, RunError> {
+    let _one = RUN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    crate::bem::clear_cache();
+    let threads = opts
+        .threads
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
+    let ctl = Ctl {
+        obs,
+        threads,
+        budget: opts
+            .memory_budget_bytes
+            .unwrap_or_else(crate::api::default_memory_budget),
+        stage: Cell::new(Stage::Board),
+        warnings: RefCell::new(Vec::new()),
+    };
+    run(&ctl).map_err(|message| RunError {
+        stage: ctl.stage.get(),
+        cancelled: message == CANCELLED,
+        message,
+    })
+}
+
+/// The board model, copper, cells, ports at the
+/// pads and the parts.
+fn build(setup: &Setup, board: &Board<'_>, ctl: &Ctl<'_>) -> Result<Built, String> {
+    let m = crate::stages::model(setup, board)?;
+    ctl.begin(Stage::Layout)?;
+    let (layers, stacks, barrels): Layout =
+        crate::stages::layout(&m, board, (ctl.threads, ctl.budget))?;
+    ctl.begin(Stage::Cells)?;
+    let window = crate::stages::root_window(board);
+    let (cells, mut s) = crate::stages::grid((&layers, &barrels), window, ctl.threads)?;
+    let lookup = |i: usize, j: usize| stacks.get(&(i.min(j), i.max(j))).cloned();
+    ctl.begin(Stage::Ports)?;
+    let ports = crate::stages::pad_ports(&m, (&cells, &mut s, &layers), &lookup, &barrels)?;
+    let mut warn = Vec::new();
+    let fitted = Fitted {
+        rails: &setup.rails,
+        components: &setup.components,
+        tables: &setup.tables,
+    };
+    let loads = crate::stages::loads_of(fitted, board, &ports.names, &mut warn)?;
+    let variants = variants(setup, board, &ports.names, &loads)?;
+    ctl.warnings.borrow_mut().extend(warn);
+    Ok(Built {
+        m,
+        layers,
+        stacks,
+        ports,
+        barrels,
+        cells,
+        s,
+        loads,
+        variants,
+    })
+}
+
+/// The setup's variants as part sets of `main` ([`Loads::variant_of`]).
+///
+/// # Errors
+/// A variant [`Loads::variant_of`] refuses.
+fn variants(
+    setup: &Setup,
+    board: &Board<'_>,
+    ports: &[String],
+    main: &Loads,
+) -> Result<Vec<(String, Loads)>, String> {
+    let of = |v: &crate::api::Variant| {
+        let fitted = Fitted {
+            rails: &setup.rails,
+            components: &v.components,
+            tables: &v.tables,
+        };
+        // its warnings are the setup's own
+        let loads = crate::stages::loads_of(fitted, board, ports, &mut Vec::new())?
+            .variant_of(main)
+            .map_err(|e| format!("{}: {e}", v.name))?;
+        Ok((v.name.clone(), loads))
+    };
+    setup.variants.iter().map(of).collect()
+}
+
+/// The leaves with metal per level.
+fn leaves_by_level(cells: &crate::cells::Cells) -> [usize; 12] {
+    cells
+        .leaves
+        .iter()
+        .filter(|c| c.copper.iter().any(|r| !r.is_empty()))
+        .fold([0; 12], |mut n, c| {
+            n[usize::from(c.level).min(11)] += 1;
+            n
+        })
+}
+
+/// The circuit, the sweep and the outcome.
+fn finish(
+    setup: &Setup,
+    board: &Board<'_>,
+    (b, t0): (Built, Instant),
+    ctl: &Ctl<'_>,
+) -> Result<Outcome, String> {
+    let Built {
+        m,
+        layers,
+        stacks,
+        ports,
+        barrels,
+        cells,
+        s,
+        loads,
+        variants,
+    } = b;
+    // the copper is in the cells now: not held through the sweep
+    drop(layers);
+    let lookup = |i: usize, j: usize| stacks.get(&(i.min(j), i.max(j))).cloned();
+    ctl.begin(Stage::Circuit)?;
+    let c = crate::stages::circuit(
+        (&cells, &s),
+        (&ports.posts, &barrels),
+        ports.chains.clone(),
+        &lookup,
+        (None, &loads.loaded()),
+    )?;
+    // counted before the sweep releases the model
+    let counts = Counts {
+        unknowns: c.unknowns(),
+        cells: cells.leaves.len(),
+        leaves_with_metal_by_level: leaves_by_level(&cells),
+        coarse: cells.coarse.len(),
+        via_groups: c.via_groups(),
+        shunts: s.shunts.len(),
+        ports: ports.posts.len(),
+        barrels: barrels.len(),
+        pad_port_steps: ports
+            .names
+            .iter()
+            .cloned()
+            .zip(ports.chains.iter().map(|c| c.0.len()))
+            .collect(),
+    };
+    ctl.begin(Stage::Sweep)?;
+    let tick = ticker(ctl.obs);
+    let (set_names, sets): (Vec<String>, Vec<Loads>) = variants.into_iter().unzip();
+    let sets: Vec<Loads> = std::iter::once(loads).chain(sets).collect();
+    let (freqs, mut z) = crate::sweep::swept(
+        (&setup.freqs, setup.resolve),
+        &c,
+        (cells, s),
+        (&ports.posts, &barrels),
+        &ports.chains,
+        &lookup,
+        (&sets, &tick, (ctl.threads, ctl.budget)),
+    )?;
+    let kept: Vec<&str> = sets[0]
+        .open()
+        .iter()
+        .map(|&p| ports.names[p].as_str())
+        .collect();
+    let variants = set_names
+        .into_iter()
+        .zip(z.drain(1..))
+        .map(|(n, zv)| (n, crate::sweep::reported(setup, &kept, zv).1))
+        .collect();
+    let (names, z) = crate::sweep::reported(setup, &kept, z.pop().unwrap_or_default());
+    Ok(Outcome {
+        names,
+        freqs,
+        z,
+        counts,
+        seconds: t0.elapsed().as_secs_f64(),
+        assumed: crate::assumed::values(&board.geometry, m.plating_assumed)?,
+        warnings: ctl.warnings.borrow().clone(),
+        validity_hz: validity_hz(&m),
+        variants,
+    })
+}
+
+/// The host's tick before (`false`) and after (`true`) each frequency:
+/// a solved point is reported, a cancelled run stops before the next.
+fn ticker(obs: &dyn Observer) -> impl Fn(f64, bool) -> Result<(), String> + Sync + '_ {
+    move |f, solved| {
+        if solved {
+            obs.point(f);
+        } else if obs.cancelled() {
+            return Err(CANCELLED.into());
+        }
+        Ok(())
+    }
+}
+
+/// `λ/h = 20` in the thinnest gap of `m`: where the plane model stops holding.
+fn validity_hz(m: &RailModel) -> f64 {
+    m.gaps
+        .iter()
+        .filter(|g| g.stack.h > 0.0 && g.stack.er > 0.0)
+        .map(|g| crate::policy::C0 / (g.stack.er.sqrt() * 20.0 * g.stack.h))
+        .fold(f64::INFINITY, f64::min)
+}

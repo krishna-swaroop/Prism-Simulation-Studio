@@ -1,0 +1,105 @@
+{
+  "schema": "prism.sim.oracle-fixture",
+  "version": 1,
+  "case": "layered-column",
+  "description": "Top-to-bottom resistance of one cell column through every stack row.",
+  "oracle": "pi_oracles.thermal.layered_column_resistance",
+  "parameters": {
+    "row_kind": {
+      "value": [
+        "solder_mask",
+        "conductor",
+        "dielectric",
+        "conductor",
+        "dielectric",
+        "conductor",
+        "dielectric",
+        "conductor"
+      ],
+      "unit": "-"
+    },
+    "row_thickness": {
+      "value": [
+        2.5e-05,
+        3.5e-05,
+        0.0002,
+        3.5e-05,
+        0.001,
+        3.5e-05,
+        0.0002,
+        1.8e-05
+      ],
+      "unit": "m"
+    },
+    "row_copper_fraction": {
+      "value": [
+        null,
+        1.0,
+        null,
+        0.4,
+        null,
+        0.0,
+        null,
+        1.0
+      ],
+      "unit": "-"
+    },
+    "row_k": {
+      "value": [
+        0.25,
+        null,
+        0.3,
+        null,
+        0.35,
+        null,
+        0.3,
+        null
+      ],
+      "unit": "W/mK"
+    },
+    "k_copper": {
+      "value": 390.0,
+      "unit": "W/mK"
+    },
+    "k_resin": {
+      "value": 0.2,
+      "unit": "W/mK"
+    },
+    "cell": {
+      "value": 0.001,
+      "unit": "m"
+    }
+  },
+  "columns": [
+    {
+      "name": "area_m2",
+      "unit": "m^2"
+    },
+    {
+      "name": "resistance_k_per_w",
+      "unit": "K/W"
+    },
+    {
+      "name": "specific_resistance_m2k_per_w",
+      "unit": "m^2K/W"
+    }
+  ],
+  "generator": {
+    "name": "pi_oracles",
+    "version": "0.1.0",
+    "python": "3.13.14",
+    "numpy": "2.5.4",
+    "scipy": "1.18.1"
+  },
+  "date": "2026-12-24",
+  "input_hash": "83dc4fad3ddbb065e60c289e55c6401d4e7d63c2f9d494a8d7a255370c2f3f17",
+  "csv_sha256": "1b01733fa6f45670b559173f4ab605666248ae72e7f7838897a893b8c6c8cca0",
+  "convergence": {
+    "method": "closed form",
+    "exact": true
+  },
+  "notes": [
+    "Conductor rows use k_z = f k_cu + (1 - f) k_resin; f is the column cell's copper fraction.",
+    "Materials and thicknesses are test inputs, not engine defaults."
+  ]
+}

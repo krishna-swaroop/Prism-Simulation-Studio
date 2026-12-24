@@ -1,0 +1,19 @@
+[package]
+name = "sim-contracts"
+description = "Rust types for the prism.sim a0 job, setup, progress and result contracts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["pcb", "simulation"]
+categories = ["science"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

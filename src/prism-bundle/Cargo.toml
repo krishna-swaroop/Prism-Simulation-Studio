@@ -1,0 +1,30 @@
+[package]
+name = "prism-bundle"
+description = "Builds, reads, and validates .prism simulation bundles"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["pcb", "simulation"]
+categories = ["science"]
+
+[[bin]]
+name = "prism-bundle"
+path = "src/bin/prism-bundle.rs"
+
+[dependencies]
+kicad-monkey-contracts.workspace = true
+kicad-monkey-core.workspace = true
+kicad-monkey-materialization-pack.workspace = true
+miniz_oxide.workspace = true
+prism-geometry.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

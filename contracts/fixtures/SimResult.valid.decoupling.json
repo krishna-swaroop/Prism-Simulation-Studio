@@ -1,0 +1,248 @@
+{
+  "schema": "prism.sim.result",
+  "version": "a0",
+  "job_id": "job-0001",
+  "status": "succeeded",
+  "engine": {
+    "id": "dc-drop-grid",
+    "engine_version": "0.1.0",
+    "runner": "process"
+  },
+  "summary": {
+    "kind": "decoupling",
+    "band": {
+      "f_min_hz": 30000.0,
+      "f_max_hz": 100000000.0
+    },
+    "extraction": {
+      "key": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "cached": true,
+      "ports": 14
+    },
+    "loads": [
+      {
+        "id": "mcu",
+        "part": "U1",
+        "rail": "3v3",
+        "worst_margin_db": -0.4,
+        "worst_f_hz": 21000000.0,
+        "verdict": "fail",
+        "tree_target": {
+          "z_ohm": 0.22,
+          "f_max_hz": 175000000.0
+        }
+      }
+    ],
+    "score": {
+      "worst_margin_db": -0.4,
+      "worst_load": "mcu",
+      "worst_f_hz": 21000000.0,
+      "violation_db_decades": 0.4,
+      "met": false,
+      "count": 2,
+      "bom_lines": 2,
+      "cost": 0.02,
+      "area_mm2": 1.0
+    },
+    "capacitors": [
+      {
+        "component": "main:C4",
+        "site": "c4",
+        "effectiveness_db": 2.1,
+        "violation_area_db_decade": 0.8,
+        "idle": false,
+        "mounted_inductance_h": 6.2e-10,
+        "loop_inductance": [
+          {
+            "port": "mcu",
+            "inductance_h": 1.1e-09
+          }
+        ],
+        "band_of_action": {
+          "f_min_hz": 5000000.0,
+          "f_max_hz": 60000000.0
+        },
+        "derated_capacitance_f": 7.1e-08,
+        "flags": [
+          "no-bias-derating"
+        ]
+      }
+    ],
+    "suggestions": [
+      {
+        "changes": [
+          {
+            "site": "C9",
+            "part": "c100n"
+          }
+        ],
+        "score": {
+          "worst_margin_db": 0.7,
+          "worst_load": "mcu",
+          "worst_f_hz": 21000000.0,
+          "violation_db_decades": 0,
+          "met": true,
+          "count": 3,
+          "bom_lines": 2,
+          "cost": 0.03,
+          "area_mm2": 1.5
+        }
+      }
+    ],
+    "optimisation": {
+      "objective": "min-cost",
+      "met": true,
+      "steps": [
+        {
+          "changes": [
+            {
+              "site": "C9",
+              "part": "c100n"
+            }
+          ],
+          "score": {
+            "worst_margin_db": 0.7,
+            "worst_load": "mcu",
+            "worst_f_hz": 21000000.0,
+            "violation_db_decades": 0,
+            "met": true,
+            "count": 3,
+            "bom_lines": 2,
+            "cost": 0.03,
+            "area_mm2": 1.5
+          }
+        },
+        {
+          "changes": [
+            {
+              "site": "C4"
+            }
+          ],
+          "score": {
+            "worst_margin_db": 0.2,
+            "worst_load": "mcu",
+            "worst_f_hz": 21000000.0,
+            "violation_db_decades": 0,
+            "met": true,
+            "count": 2,
+            "bom_lines": 2,
+            "cost": 0.02,
+            "area_mm2": 1.0
+          }
+        }
+      ],
+      "changes": [
+        {
+          "site": "C9",
+          "part": "c100n"
+        },
+        {
+          "site": "C4"
+        }
+      ],
+      "score": {
+        "worst_margin_db": 0.2,
+        "worst_load": "mcu",
+        "worst_f_hz": 21000000.0,
+        "violation_db_decades": 0,
+        "met": true,
+        "count": 2,
+        "bom_lines": 2,
+        "cost": 0.02,
+        "area_mm2": 1.0
+      },
+      "front": [
+        {
+          "changes": [
+            {
+              "site": "C9",
+              "part": "c100n"
+            },
+            {
+              "site": "C4"
+            }
+          ],
+          "score": {
+            "worst_margin_db": 0.2,
+            "worst_load": "mcu",
+            "worst_f_hz": 21000000.0,
+            "violation_db_decades": 0,
+            "met": true,
+            "count": 2,
+            "bom_lines": 2,
+            "cost": 0.02,
+            "area_mm2": 1.0
+          }
+        },
+        {
+          "changes": [
+            {
+              "site": "C9",
+              "part": "c100n"
+            }
+          ],
+          "score": {
+            "worst_margin_db": 0.7,
+            "worst_load": "mcu",
+            "worst_f_hz": 21000000.0,
+            "violation_db_decades": 0,
+            "met": true,
+            "count": 3,
+            "bom_lines": 2,
+            "cost": 0.03,
+            "area_mm2": 1.5
+          }
+        }
+      ]
+    },
+    "findings": [
+      {
+        "check": "decoupling",
+        "kind": "idle-capacitor",
+        "severity": "info",
+        "text": "C4 changes no load's margin by more than 0.5 dB.",
+        "value": 0.1,
+        "limit": 0.5,
+        "unit": "dB",
+        "objects": [
+          "main:C4"
+        ],
+        "fixes": [
+          {
+            "kind": "remove-capacitor",
+            "objects": [
+              "main:C4"
+            ],
+            "text": "Leave C4 unfitted.",
+            "value": 0.2,
+            "estimate": false
+          }
+        ]
+      }
+    ]
+  },
+  "artifacts": [],
+  "bundle": {
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "board_id": "main"
+  },
+  "setup": {
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "analysis_id": "decap"
+  },
+  "realization": {
+    "kind": "decoupling",
+    "settings": {
+      "guard_db": 0,
+      "idle_db": 0.5,
+      "suggestions": 5,
+      "use_unpopulated": true
+    },
+    "defaults": [
+      {
+        "path": "/guard_db",
+        "value": 0
+      }
+    ]
+  }
+}

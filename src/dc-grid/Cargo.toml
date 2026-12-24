@@ -1,0 +1,32 @@
+[package]
+name = "dc-grid"
+description = "DC IR-drop engine on a budget-driven rectilinear cut-cell grid"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["pcb", "simulation"]
+categories = ["science"]
+
+[dependencies]
+faer = { version = "0.24.4", default-features = false, features = ["std", "linalg", "sparse", "sparse-linalg"] }
+board-model = { path = "../board-model" }
+prism-geometry.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sim-contracts = { path = "../sim-contracts" }
+thiserror.workspace = true
+rayon = "=1.12.0"
+postcard = { version = "=1.1.3", default-features = false, features = ["use-std"] }
+# Already in the workspace through the kicad_monkey fork; same version.
+zstd = { version = "=0.13.3", default-features = false }
+
+[dev-dependencies]
+prism-bundle = { path = "../prism-bundle" }
+
+[lints]
+workspace = true

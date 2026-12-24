@@ -1,0 +1,55 @@
+standard_version = "2026.10.8"
+profile = "rust-app"
+languages = ["rust", "typespec"]
+strict = true
+
+[tests]
+roots = ["tests"]
+signoff_strata = ["L99_signoff"]
+
+[rust.hygiene]
+config = "rust-hygiene.toml"
+
+[contracts]
+[[contracts.units]]
+id = "prism-sim"
+authority = "typespec"
+root = "contracts/contracts"
+entrypoint = "contracts/contracts/main.tsp"
+config = "contracts/tspconfig.yaml"
+compatibility = "versioned"
+toolchain_manifest = "contracts/package.json"
+lockfile = "contracts/package-lock.json"
+emitter_packages = [
+  "@typespec/http",
+  "@typespec/json-schema",
+  "@typespec/openapi3",
+  "openapi-typescript",
+]
+generated_policy = "contracts/docs/generated-files.md"
+
+[contracts.units.commands]
+generate = "npm --prefix contracts run generate"
+freshness = "npm --prefix contracts run check:generated"
+conformance = "npm --prefix contracts test"
+
+[[contracts.units.projections]]
+kind = "json-schema"
+output = "contracts/generated/schema"
+required = true
+support = "supported"
+consumer_evidence = ["contracts/tests/node/schema.test.mjs", "contracts/tests/python/conformance.py"]
+
+[[contracts.units.projections]]
+kind = "openapi"
+output = "contracts/generated/openapi"
+required = true
+support = "supported"
+consumer_evidence = ["contracts/generated/typescript/api.d.ts"]
+
+[[contracts.units.projections]]
+kind = "typescript"
+output = "contracts/generated/typescript"
+required = true
+support = "supported"
+consumer_evidence = ["contracts/src/consumer.ts", "contracts/tsconfig.json"]

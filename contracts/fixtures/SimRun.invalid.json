@@ -1,0 +1,13 @@
+{
+  "schema": "prism.sim.run",
+  "version": "a0",
+  "run_id": "run_77",
+  "job_id": "8b3c",
+  "setup_id": "sup_4f1a",
+  "setup_revision": 3,
+  "setup_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "analysis_id": "dc",
+  "status": "pending",
+  "created_at": "2026-10-14T09:13:00Z",
+  "commit": "70d804c2dcc5273007fef535b66baa4a93958f68"
+}

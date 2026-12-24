@@ -1,0 +1,26 @@
+[package]
+name = "pdn"
+description = "Power rail answers from a stored port matrix: part models, impedance, decoupling and droop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["pcb", "simulation", "power-integrity"]
+categories = ["science"]
+
+[dependencies]
+faer = { version = "0.24.4", default-features = false, features = ["std", "linalg"] }
+rayon = "1.12"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sim-contracts = { path = "../sim-contracts" }
+sim-numerics = { path = "../sim-numerics" }
+
+[dev-dependencies]
+
+[lints]
+workspace = true

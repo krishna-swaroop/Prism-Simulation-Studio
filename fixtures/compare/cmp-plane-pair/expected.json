@@ -1,0 +1,65 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "cmp-plane-pair",
+  "kind": "ac",
+  "description": "plane pair with part ports: 100 x 80 mm, GND on In1.Cu and VDD on In2.Cu 100 um apart (eps_r 4.3, tan d 0.02; 0.1 mm prepreg to the outer layers, which hold only the parts), two-pin ports U1 and U2 on F.Cu at the oracle's positions",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.compare_cases.cmp_plane_pair"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "cmp-plane-pair.kicad_pcb",
+      "sha256": "e2e14d7aacc37cbe243ee941792779f7fd74939489f47499f8212856029e66e8"
+    },
+    "kicad_pro": {
+      "path": "cmp-plane-pair.kicad_pro",
+      "sha256": "a6fdf1a725c6eeda428642b76dbe743a40a2609adee7260cde7171d47cdc6ef3"
+    },
+    "kicad_sch": {
+      "path": "cmp-plane-pair.kicad_sch",
+      "sha256": "9a17be947abdb4f6c74d721e153b00add8fb32df44e01909dac3074b80ce39b3"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "dbcf2452d5c23ba7a3a7d37ddc2e412c891271f8362257eb673adef3fb0d7ce7",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build cmp-plane-pair.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "oracle": null,
+    "parameters": {
+      "a_mm": 100.0,
+      "b_mm": 80.0,
+      "d_mm": 0.1,
+      "ports_mm": [
+        [
+          22.0,
+          17.0
+        ],
+        [
+          71.0,
+          58.0
+        ]
+      ]
+    },
+    "notes": [
+      "Each port is a part: pin 1 on the rail, pin 2 on GND, a 0.6 mm via (0.3 mm drill) in each 0.8 mm pad, pins 1 mm apart; the part is the port, with its rail and ground pins.",
+      "Planes clear other nets by 0.2 mm, so every through via leaves an antipad in the planes it passes.",
+      "The GND plane lies between each part and its rail plane, and the parts sit on an outer layer with no plane, so each rail via crosses the GND plane (the cell engine's port rule)."
+    ]
+  },
+  "tolerance": {
+    "relative": 0.0,
+    "basis": "no closed form: regression golden (fixtures/golden/ac-cell)"
+  }
+}

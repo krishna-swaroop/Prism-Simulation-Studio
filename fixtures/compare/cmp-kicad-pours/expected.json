@@ -1,0 +1,64 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "cmp-kicad-pours",
+  "kind": "ac",
+  "description": "45 x 35 mm four-layer board: GND on F.Cu with thermal-relief pads, GND on In1.Cu hatched (0.5 mm lines, 1.0 mm gaps, 45 degrees), a round VDD plane on In2.Cu (96 segments), VDD on B.Cu with thermal reliefs; a VDD arc track on F.Cu from U1's rail pad to a via; ports U1, U2 (F.Cu) and C1 (B.Cu)",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.edge_cases.cmp_kicad_pours"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "cmp-kicad-pours.kicad_pcb",
+      "sha256": "0b24759503633b1580116547946fc0666132739b6727dc8ce3f5b4a9a782bb2d"
+    },
+    "kicad_pro": {
+      "path": "cmp-kicad-pours.kicad_pro",
+      "sha256": "bd72820c705a18c10251dc7df9808290e295c664999cfa148cd2c58d95a734f2"
+    },
+    "kicad_sch": {
+      "path": "cmp-kicad-pours.kicad_sch",
+      "sha256": "77fee41f61afeb62bd996553e9e9ad47f21dcc22f89ee3110c25b1c0b46dc40b"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "dd0010cda697931cb8d239c91eb3fa2a1b2cd7c1cce8cb5e799043a53f33612d",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build cmp-kicad-pours.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "oracle": null,
+    "parameters": {
+      "board_mm": [
+        45.0,
+        35.0
+      ],
+      "hatch_mm": [
+        0.5,
+        1.0
+      ],
+      "dielectrics_mm": [
+        0.1,
+        1.0,
+        0.1
+      ]
+    },
+    "notes": [
+      "Each port is a part: pin 1 on the rail, pin 2 on GND, a 0.6 mm via (0.3 mm drill) in each 0.8 mm pad, pins 1 mm apart; the part is the port, with its rail and ground pins.",
+      "Planes clear other nets by 0.2 mm, so every through via leaves an antipad in the planes it passes."
+    ]
+  },
+  "tolerance": {
+    "relative": 0.0,
+    "basis": "no closed form: regression golden (fixtures/golden/ac-cell)"
+  }
+}

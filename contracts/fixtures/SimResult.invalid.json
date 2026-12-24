@@ -1,0 +1,59 @@
+{
+  "schema": "prism.sim.result",
+  "version": "a0",
+  "job_id": "job-0001",
+  "status": "maybe",
+  "engine": {
+    "id": "dc-drop-ref",
+    "engine_version": "0.1.0",
+    "runner": "process"
+  },
+  "summary": {
+    "kind": "dc-drop",
+    "sources": [
+      {
+        "source": "vin",
+        "current_a": 0.11
+      }
+    ],
+    "loads": [
+      {
+        "load": "mcu",
+        "min_voltage_v": 3.27,
+        "max_voltage_v": 3.29,
+        "max_drop_v": 0.03
+      }
+    ],
+    "probes": [
+      {
+        "probe": "tp3",
+        "voltage_v": 3.28
+      }
+    ],
+    "copper_loss_w": 0.004
+  },
+  "artifacts": [
+    {
+      "kind": "quantity-pack",
+      "path": "out/voltage_v.fieldmap.bin",
+      "media_type": "application/octet-stream",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "quantity": "voltage_v"
+    },
+    {
+      "kind": "quantity-pack",
+      "path": "out/via_current_a.qpack",
+      "media_type": "application/json",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "quantity": "via_current_a"
+    }
+  ],
+  "bundle": {
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "board_id": "main"
+  },
+  "setup": {
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "analysis_id": "dc"
+  }
+}

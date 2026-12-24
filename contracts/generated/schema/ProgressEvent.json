@@ -1,0 +1,367 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://kicad-prism.local/schemas/sim/progress/a0.json",
+    "anyOf": [
+        {
+            "$ref": "#/$defs/StartedEvent"
+        },
+        {
+            "$ref": "#/$defs/StageEvent"
+        },
+        {
+            "$ref": "#/$defs/FractionEvent"
+        },
+        {
+            "$ref": "#/$defs/LogEvent"
+        },
+        {
+            "$ref": "#/$defs/CompletedEvent"
+        },
+        {
+            "$ref": "#/$defs/FailedEvent"
+        }
+    ],
+    "description": "One JSONL line written to stdout by sim-worker.",
+    "$defs": {
+        "StartedEvent": {
+            "type": "object",
+            "properties": {
+                "schema": {
+                    "type": "string",
+                    "const": "prism.sim.progress"
+                },
+                "version": {
+                    "type": "string",
+                    "const": "a0"
+                },
+                "job_id": {
+                    "type": "string"
+                },
+                "seq": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Monotonic per job, starting at 0."
+                },
+                "at": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "event": {
+                    "type": "string",
+                    "const": "started"
+                },
+                "engine": {
+                    "$ref": "#/$defs/EngineIdentity"
+                }
+            },
+            "required": [
+                "schema",
+                "version",
+                "job_id",
+                "seq",
+                "at",
+                "event",
+                "engine"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "StageEvent": {
+            "type": "object",
+            "properties": {
+                "schema": {
+                    "type": "string",
+                    "const": "prism.sim.progress"
+                },
+                "version": {
+                    "type": "string",
+                    "const": "a0"
+                },
+                "job_id": {
+                    "type": "string"
+                },
+                "seq": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Monotonic per job, starting at 0."
+                },
+                "at": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "event": {
+                    "type": "string",
+                    "const": "stage"
+                },
+                "stage": {
+                    "type": "string",
+                    "minLength": 1
+                }
+            },
+            "required": [
+                "schema",
+                "version",
+                "job_id",
+                "seq",
+                "at",
+                "event",
+                "stage"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "FractionEvent": {
+            "type": "object",
+            "properties": {
+                "schema": {
+                    "type": "string",
+                    "const": "prism.sim.progress"
+                },
+                "version": {
+                    "type": "string",
+                    "const": "a0"
+                },
+                "job_id": {
+                    "type": "string"
+                },
+                "seq": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Monotonic per job, starting at 0."
+                },
+                "at": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "event": {
+                    "type": "string",
+                    "const": "progress"
+                },
+                "fraction": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                },
+                "message": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "schema",
+                "version",
+                "job_id",
+                "seq",
+                "at",
+                "event",
+                "fraction"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "LogEvent": {
+            "type": "object",
+            "properties": {
+                "schema": {
+                    "type": "string",
+                    "const": "prism.sim.progress"
+                },
+                "version": {
+                    "type": "string",
+                    "const": "a0"
+                },
+                "job_id": {
+                    "type": "string"
+                },
+                "seq": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Monotonic per job, starting at 0."
+                },
+                "at": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "event": {
+                    "type": "string",
+                    "const": "log"
+                },
+                "level": {
+                    "$ref": "#/$defs/LogLevel"
+                },
+                "message": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "schema",
+                "version",
+                "job_id",
+                "seq",
+                "at",
+                "event",
+                "level",
+                "message"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "CompletedEvent": {
+            "type": "object",
+            "properties": {
+                "schema": {
+                    "type": "string",
+                    "const": "prism.sim.progress"
+                },
+                "version": {
+                    "type": "string",
+                    "const": "a0"
+                },
+                "job_id": {
+                    "type": "string"
+                },
+                "seq": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Monotonic per job, starting at 0."
+                },
+                "at": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "event": {
+                    "type": "string",
+                    "const": "completed"
+                },
+                "result_path": {
+                    "type": "string",
+                    "description": "Workspace-relative path of the prism.sim.result manifest."
+                }
+            },
+            "required": [
+                "schema",
+                "version",
+                "job_id",
+                "seq",
+                "at",
+                "event",
+                "result_path"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "FailedEvent": {
+            "type": "object",
+            "properties": {
+                "schema": {
+                    "type": "string",
+                    "const": "prism.sim.progress"
+                },
+                "version": {
+                    "type": "string",
+                    "const": "a0"
+                },
+                "job_id": {
+                    "type": "string"
+                },
+                "seq": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Monotonic per job, starting at 0."
+                },
+                "at": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "event": {
+                    "type": "string",
+                    "const": "failed"
+                },
+                "code": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "message": {
+                    "type": "string"
+                },
+                "retryable": {
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "schema",
+                "version",
+                "job_id",
+                "seq",
+                "at",
+                "event",
+                "code",
+                "message",
+                "retryable"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "EngineIdentity": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "engine_version": {
+                    "type": "string"
+                },
+                "runner": {
+                    "$ref": "#/$defs/RunnerKind"
+                }
+            },
+            "required": [
+                "id",
+                "engine_version",
+                "runner"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "LogLevel": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "debug"
+                },
+                {
+                    "type": "string",
+                    "const": "info"
+                },
+                {
+                    "type": "string",
+                    "const": "warning"
+                },
+                {
+                    "type": "string",
+                    "const": "error"
+                }
+            ]
+        },
+        "Slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,79}$",
+            "description": "Stable identifier: lowercase letters, digits, '.', '_' and '-'."
+        },
+        "RunnerKind": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "process",
+                    "description": "Executable inside the simulation worker image."
+                }
+            ]
+        }
+    }
+}

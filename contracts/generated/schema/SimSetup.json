@@ -1,0 +1,3712 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://kicad-prism.local/schemas/sim/setup/a0.json",
+    "type": "object",
+    "properties": {
+        "schema": {
+            "type": "string",
+            "const": "prism.sim.setup"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "name": {
+            "type": "string",
+            "minLength": 1
+        },
+        "bundle": {
+            "$ref": "#/$defs/SetupBundle"
+        },
+        "materials": {
+            "$ref": "#/$defs/SetupMaterials"
+        },
+        "components": {
+            "$ref": "#/$defs/RecordComponentAssignment",
+            "description": "Keyed by ComponentRefString."
+        },
+        "rails": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/Rail"
+            }
+        },
+        "terminals": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/Terminal"
+            }
+        },
+        "sources": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/Source"
+            }
+        },
+        "loads": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/Load"
+            }
+        },
+        "converters": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/Converter"
+            }
+        },
+        "probes": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/Probe"
+            }
+        },
+        "ports": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/Port"
+            },
+            "description": "Ports a dc-drop analysis reports; absent means none."
+        },
+        "targets": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/Target"
+            },
+            "description": "Impedance targets at ports; absent means none."
+        },
+        "stimuli": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/Stimulus"
+            },
+            "description": "Load-current stimuli at ports; absent means none."
+        },
+        "thermal_environment": {
+            "$ref": "#/$defs/ThermalEnvironment",
+            "description": "How heat leaves the board; required by thermal analyses."
+        },
+        "part_facts": {
+            "$ref": "#/$defs/RecordPartFacts",
+            "description": "Keyed by ComponentRefString."
+        },
+        "library": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/LibraryPart"
+            },
+            "description": "Capacitors the optimiser may choose from. Absent: the modelled capacitors already on the board."
+        },
+        "limits": {
+            "$ref": "#/$defs/BoardLimits"
+        },
+        "provenance": {
+            "$ref": "#/$defs/RecordProvenance",
+            "description": "Sources of the tree's values, keyed by `<collection>/<id>/<field>`, e.g. loads/u7/step or part_facts/main:U7/thermal."
+        },
+        "analyses": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/Analysis"
+            },
+            "minItems": 1
+        }
+    },
+    "required": [
+        "schema",
+        "version",
+        "name",
+        "bundle",
+        "materials",
+        "components",
+        "rails",
+        "terminals",
+        "sources",
+        "loads",
+        "converters",
+        "probes",
+        "analyses"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "One scenario's simulation setup (sim-adr-0012): the board's power tree,\ndefined once, and the questions asked of it. Every fact an analysis needs\nis on the tree; an analysis names what to ask, never a fact of its own.\nAnalyses refer to the shared definitions by id; a job runs one analysis.",
+    "title": "Simulation setup a0",
+    "$defs": {
+        "SetupBundle": {
+            "type": "object",
+            "properties": {
+                "board_id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "sha256": {
+                    "$ref": "#/$defs/Sha256",
+                    "description": "SHA-256 of the .prism archive. A setup can be drafted before its bundle exists, but a job only runs with a pinned bundle."
+                }
+            },
+            "required": [
+                "board_id"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "The bundle a setup is written against."
+        },
+        "SetupMaterials": {
+            "type": "object",
+            "properties": {
+                "library": {
+                    "$ref": "#/$defs/MaterialLibraryRef"
+                },
+                "slices": {
+                    "$ref": "#/$defs/RecordSliceMaterial",
+                    "description": "Per stack slice, keyed by SliceRefString."
+                }
+            },
+            "required": [
+                "slices"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "RecordComponentAssignment": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "$ref": "#/$defs/ComponentAssignment"
+            }
+        },
+        "Rail": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "net": {
+                    "$ref": "#/$defs/NetRefString"
+                },
+                "voltage_v": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "tolerance_pct": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "limits": {
+                    "$ref": "#/$defs/RailLimits"
+                },
+                "inferred": {
+                    "type": "boolean",
+                    "description": "Prism proposed this rail from the project; the UI shows it as an assumption until someone edits it."
+                }
+            },
+            "required": [
+                "id",
+                "net",
+                "voltage_v"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A named supply voltage on one net."
+        },
+        "Terminal": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "positive": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PinRefString"
+                    },
+                    "minItems": 1
+                },
+                "reference": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PinRefString"
+                    },
+                    "description": "Return pads. Empty means the analysis does not model the return path at this terminal."
+                }
+            },
+            "required": [
+                "id",
+                "positive",
+                "reference"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A set of positive pads and a set of reference pads. DC sources, loads and\nprobes, and AC ports, are all built from terminals."
+        },
+        "Source": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "rail": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "terminal": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "sense_terminal": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "Remote-sense terminal on the source's rail; when present the source regulates there, in the DC, impedance, decoupling and droop answers."
+                },
+                "component": {
+                    "$ref": "#/$defs/ComponentRefString"
+                }
+            },
+            "required": [
+                "id",
+                "rail",
+                "terminal"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A regulated supply holding a rail at its voltage at a terminal."
+        },
+        "Load": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "Unique among the loads and the converters together: results name what draws from a rail by it."
+                },
+                "rail": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "terminal": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "current_a": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "distribution": {
+                    "$ref": "#/$defs/LoadDistribution"
+                },
+                "component": {
+                    "$ref": "#/$defs/ComponentRefString"
+                },
+                "step": {
+                    "$ref": "#/$defs/LoadStep",
+                    "description": "Absent: the load is not judged for impedance or droop unless it has an explicit target or stimulus."
+                }
+            },
+            "required": [
+                "id",
+                "rail",
+                "terminal",
+                "current_a",
+                "distribution"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A load drawing a fixed current from a rail at a terminal."
+        },
+        "Converter": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "Unique among the converters and the loads together."
+                },
+                "component": {
+                    "$ref": "#/$defs/ComponentRefString"
+                },
+                "input_rail": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "input_terminal": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "output_source": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "kind": {
+                    "$ref": "#/$defs/ConverterKind",
+                    "description": "Absent means switching."
+                },
+                "efficiency": {
+                    "$ref": "#/$defs/ConverterEfficiency",
+                    "description": "Switching converters: required for them; unused by linear ones."
+                },
+                "quiescent_current_a": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Linear converters: current the regulator itself takes from its input (default 0)."
+                },
+                "max_output_current_a": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Highest output current the converter is rated for. Absent: its current is not judged."
+                },
+                "switching_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Switching converters: the switching frequency, for the hot loop and, with output_inductance_h, for the model of how a step-down converter holds its output."
+                },
+                "max_loop_inductance_h": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Switching converters: the highest inductance allowed for the copper of the hot loop, as the loop answer reports it at the highest frequency solved. The parts' own inductance is not in it. Absent: the loop is not judged."
+                },
+                "output_inductance_h": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Switching step-down converters: inductance of the output inductor, all phases in parallel. With it and switching_hz the converter is an averaged model in the impedance, decoupling and droop answers: its control loop, and an inductor whose current changes no faster than the voltage across it lets it. A measured output impedance of the part goes before it. Absent: the part's own model is used."
+                },
+                "control_bandwidth_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Switching step-down converters: the frequency the control loop crosses over at with the capacitors on the rail, as its designer laid it out or measured it. Below half of switching_hz. Absent: a tenth of it."
+                },
+                "input_step": {
+                    "$ref": "#/$defs/LoadStep",
+                    "description": "Fast change of the input current when the output load steps; how fast is set by the converter's control loop. Absent: the input is not judged for impedance or droop unless it has an explicit target or stimulus."
+                }
+            },
+            "required": [
+                "id",
+                "component",
+                "input_rail",
+                "input_terminal",
+                "output_source"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A converter: its output is a source; its input draws at a terminal on the input rail what its output delivers, by its kind."
+        },
+        "Probe": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "terminal": {
+                    "$ref": "#/$defs/Slug"
+                }
+            },
+            "required": [
+                "id",
+                "terminal"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A point the results report a voltage at."
+        },
+        "Port": {
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/TerminalPort"
+                },
+                {
+                    "$ref": "#/$defs/PinPort"
+                }
+            ],
+            "description": "A port of a dc-drop analysis: positive pins on a rail, reference pins on\nits return. Give either a terminal id or the pads, not both."
+        },
+        "Target": {
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/FlatTarget"
+                },
+                {
+                    "$ref": "#/$defs/MaskTarget"
+                }
+            ]
+        },
+        "Stimulus": {
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/StepStimulus"
+                },
+                {
+                    "$ref": "#/$defs/PwlStimulus"
+                },
+                {
+                    "$ref": "#/$defs/BoundsStimulus"
+                }
+            ]
+        },
+        "ThermalEnvironment": {
+            "type": "object",
+            "properties": {
+                "medium": {
+                    "$ref": "#/$defs/ThermalMedium"
+                },
+                "ambient_c": {
+                    "type": "number"
+                },
+                "surroundings_c": {
+                    "type": "number",
+                    "description": "Radiation sink temperature; absent means ambient_c."
+                },
+                "top": {
+                    "$ref": "#/$defs/FaceBoundary"
+                },
+                "bottom": {
+                    "$ref": "#/$defs/FaceBoundary"
+                },
+                "edges": {
+                    "$ref": "#/$defs/FaceBoundary",
+                    "description": "Board edges. Absent: as the top face, natural convection on the edges' own height. For edges that lose nothing, convection none and emissivity 0."
+                },
+                "mounts": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ThermalMount"
+                    }
+                },
+                "attachments": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ComponentSink"
+                    }
+                }
+            },
+            "required": [
+                "medium",
+                "ambient_c",
+                "top",
+                "bottom"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "How heat leaves the board (sim-adr-0013). A setup with no path for heat to leave is rejected."
+        },
+        "RecordPartFacts": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "$ref": "#/$defs/PartFacts"
+            }
+        },
+        "LibraryPart": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "part": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Manufacturer part number or Component Database reference."
+                },
+                "model": {
+                    "$ref": "#/$defs/DeviceModelSnapshot"
+                },
+                "footprints": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "minItems": 1,
+                    "description": "Footprints it fits, as library ids. Absent: any site."
+                },
+                "cost": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "area_mm2": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "max_voltage_v": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Rated voltage; the part is not proposed on a rail above it. Absent: proposals with it say the rating is unknown."
+                }
+            },
+            "required": [
+                "id",
+                "part",
+                "model"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A capacitor the decoupling optimiser may use."
+        },
+        "BoardLimits": {
+            "type": "object",
+            "properties": {
+                "current_density_a_per_mm2": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "via_current_a": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Current through one via."
+                },
+                "board_c": {
+                    "type": "number",
+                    "description": "Highest board temperature."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Limits for the whole board. An absent limit is not judged."
+        },
+        "RecordProvenance": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "$ref": "#/$defs/Provenance"
+            }
+        },
+        "Analysis": {
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/DcDropAnalysis"
+                },
+                {
+                    "$ref": "#/$defs/PiAcAnalysis"
+                },
+                {
+                    "$ref": "#/$defs/DecouplingAnalysis"
+                },
+                {
+                    "$ref": "#/$defs/PdnTransientAnalysis"
+                },
+                {
+                    "$ref": "#/$defs/ThermalAnalysis"
+                },
+                {
+                    "$ref": "#/$defs/LoopInductanceAnalysis"
+                }
+            ]
+        },
+        "Slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,79}$",
+            "description": "Stable identifier: lowercase letters, digits, '.', '_' and '-'."
+        },
+        "Sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Lowercase hex SHA-256 digest."
+        },
+        "MaterialLibraryRef": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "version": {
+                    "type": "string"
+                },
+                "sha256": {
+                    "$ref": "#/$defs/Sha256"
+                }
+            },
+            "required": [
+                "id",
+                "version",
+                "sha256"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "RecordSliceMaterial": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "$ref": "#/$defs/SliceMaterial"
+            }
+        },
+        "ComponentAssignment": {
+            "type": "object",
+            "properties": {
+                "source": {
+                    "$ref": "#/$defs/ModelSource"
+                },
+                "model": {
+                    "$ref": "#/$defs/DeviceModelSnapshot",
+                    "description": "Absent exactly when source is ignored."
+                }
+            },
+            "required": [
+                "source"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "NetRefString": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,79}:\\S(.*\\S)?$",
+            "description": "A net reference: board_id:net_key, e.g. main:+3V3."
+        },
+        "RailLimits": {
+            "type": "object",
+            "properties": {
+                "dc_drop_pct": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 100,
+                    "description": "Share the DC drop to a load may use. Absent: tolerance_pct less ripple_pct when both are given, else tolerance_pct."
+                },
+                "ripple_pct": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 100,
+                    "description": "Largest deviation, plus or minus, that changes of load current may cause. With a load's step it gives the load's target impedance, and it judges droop. Absent: neither is judged."
+                },
+                "min_v": {
+                    "type": "number",
+                    "description": "Lowest voltage at the load pins; wins over tolerance_pct."
+                },
+                "max_v": {
+                    "type": "number",
+                    "description": "Highest voltage at the load pins; wins over tolerance_pct."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "What a rail's loads accept, beyond its tolerance. Percentages are of the rail's nominal voltage."
+        },
+        "PinRefString": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,79}:[^:.\\s]+\\.[^:\\s]+$",
+            "description": "A pad reference: board_id:refdes.pad_number, e.g. main:U1.5."
+        },
+        "ComponentRefString": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,79}:[^:.\\s]+$",
+            "description": "A component reference: board_id:refdes, e.g. main:U7."
+        },
+        "LoadDistribution": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "uniform",
+                    "description": "The load current divides equally over the terminal's positive pads."
+                }
+            ]
+        },
+        "LoadStep": {
+            "type": "object",
+            "properties": {
+                "amplitude_a": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "rise_time_s": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "from_a": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Current before the step. Absent: the current the tree gives (a load's current_a, a converter's input current) less the amplitude, not below zero."
+                }
+            },
+            "required": [
+                "amplitude_a",
+                "rise_time_s"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "The largest fast change of the current a load, or a converter's input, takes\nfrom its rail. It gives that part's target impedance on the rail (the rail's\nripple limit over the amplitude, up to 0.35 over the rise time), its droop\nwaveform and the bounds of its worst case. The droop takes the edge as smooth:\nfrom 10 to 90 % it lasts as long as a straight ramp of rise_time_s."
+        },
+        "ConverterKind": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "switching",
+                    "description": "Input power is output power over efficiency, or output power and the loss its efficiency curves give."
+                },
+                {
+                    "type": "string",
+                    "const": "linear",
+                    "description": "A linear regulator: input current is output current plus quiescent current. With a component that has a series model it is that part: it joins the two rails with its resistance and holds no voltage. Parts with pads in both of its terminals share the current."
+                }
+            ]
+        },
+        "ConverterEfficiency": {
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/EfficiencyFraction"
+                },
+                {
+                    "$ref": "#/$defs/EfficiencyCurves"
+                }
+            ],
+            "description": "Output power over input power: one fraction for every load, or curves by\nrising input voltage. Between points the loss is interpolated, by current and\nby input voltage. Below a curve's first point the loss is that of the first\npoint; past its last it goes on rising as between the last two, with a\nfinding. Outside the curves' voltages the nearest holds, with a finding."
+        },
+        "TerminalPort": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "terminal": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "grouping": {
+                    "$ref": "#/$defs/PortGrouping"
+                }
+            },
+            "required": [
+                "id",
+                "terminal",
+                "grouping"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A port built on an existing terminal pair."
+        },
+        "PinPort": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "positive": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PinRefString"
+                    },
+                    "minItems": 1
+                },
+                "reference": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PinRefString"
+                    },
+                    "minItems": 1
+                },
+                "grouping": {
+                    "$ref": "#/$defs/PortGrouping"
+                }
+            },
+            "required": [
+                "id",
+                "positive",
+                "reference",
+                "grouping"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A port given by its pads."
+        },
+        "FlatTarget": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "port": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "kind": {
+                    "type": "string",
+                    "const": "flat"
+                },
+                "z_ohm": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "band": {
+                    "$ref": "#/$defs/FrequencyBand",
+                    "description": "Where the target applies; absent means the whole band of the analysis that checks it."
+                }
+            },
+            "required": [
+                "id",
+                "port",
+                "kind",
+                "z_ohm"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A flat target impedance."
+        },
+        "MaskTarget": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "port": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "kind": {
+                    "type": "string",
+                    "const": "mask"
+                },
+                "points": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/TargetPoint"
+                    },
+                    "minItems": 2
+                }
+            },
+            "required": [
+                "id",
+                "port",
+                "kind",
+                "points"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A mask: piecewise linear in log frequency and log impedance between its points, which are in increasing frequency."
+        },
+        "StepStimulus": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "port": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "kind": {
+                    "type": "string",
+                    "const": "step"
+                },
+                "i_initial_a": {
+                    "type": "number"
+                },
+                "i_final_a": {
+                    "type": "number"
+                },
+                "t_start_s": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "rise_time_s": {
+                    "type": "number",
+                    "minimum": 0
+                }
+            },
+            "required": [
+                "id",
+                "port",
+                "kind",
+                "i_initial_a",
+                "i_final_a",
+                "t_start_s",
+                "rise_time_s"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A load-current step from i_initial_a to i_final_a on a smooth edge: from 10 to 90 % it takes as long as a straight ramp of rise_time_s. 0 is a jump, which only a path without inductance allows."
+        },
+        "PwlStimulus": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "port": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "kind": {
+                    "type": "string",
+                    "const": "pwl"
+                },
+                "points": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PwlPoint"
+                    },
+                    "minItems": 2
+                }
+            },
+            "required": [
+                "id",
+                "port",
+                "kind",
+                "points"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A piecewise-linear load current; points are in strictly increasing time and the current holds its last value afterwards."
+        },
+        "BoundsStimulus": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "port": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "kind": {
+                    "type": "string",
+                    "const": "bounds"
+                },
+                "i_min_a": {
+                    "type": "number"
+                },
+                "i_max_a": {
+                    "type": "number"
+                },
+                "slew_a_per_s": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "How fast the current changes between its bounds: it switches on smooth edges as long as (i_max_a - i_min_a) over this. Absent: it jumps, which only a path without inductance allows."
+                }
+            },
+            "required": [
+                "id",
+                "port",
+                "kind",
+                "i_min_a",
+                "i_max_a"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Bounds on an unknown load current, for worst-case analysis."
+        },
+        "ThermalMedium": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "air"
+                },
+                {
+                    "type": "string",
+                    "const": "vacuum",
+                    "description": "No convection."
+                }
+            ]
+        },
+        "FaceBoundary": {
+            "type": "object",
+            "properties": {
+                "convection": {
+                    "$ref": "#/$defs/Convection"
+                },
+                "emissivity": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "description": "Grey-body emissivity of the face; absent means the outer slice's (materials.slices). A run with neither fails. 0 turns radiation off."
+                }
+            },
+            "required": [
+                "convection"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "ThermalMount": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "region": {
+                    "$ref": "#/$defs/ThermalRegion"
+                },
+                "temperature_c": {
+                    "type": "number"
+                },
+                "resistance_k_per_w": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Of the region as a whole, shared over its parts by their area."
+                },
+                "contact_k_m2_per_w": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Of the contact itself by area, in series with resistance_k_per_w: a gap pad's thickness over its conductivity. Absent: none."
+                }
+            },
+            "required": [
+                "id",
+                "region",
+                "temperature_c",
+                "resistance_k_per_w"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A region held at a fixed temperature through a resistance (0 is an ideal contact)."
+        },
+        "ComponentSink": {
+            "type": "object",
+            "properties": {
+                "component": {
+                    "$ref": "#/$defs/ComponentRefString"
+                },
+                "resistance_k_per_w": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "sink_c": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "component",
+                "resistance_k_per_w",
+                "sink_c"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A component case tied to a sink through a thermal resistance. A part whose model has no case is tied at its junction, and one without a model at the board under it."
+        },
+        "PartFacts": {
+            "type": "object",
+            "properties": {
+                "dissipation_w": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Heat the part gives off on this board. Absent: a load's voltage times its current, and a converter's loss from its efficiency. A connector that feeds something off the board is 0."
+                },
+                "thermal": {
+                    "$ref": "#/$defs/CompactThermalModel",
+                    "description": "Absent: heat enters uniformly over the pads and no junction is reported."
+                },
+                "body": {
+                    "$ref": "#/$defs/PartBody",
+                    "description": "Size of the body, for a thermal model with a case. Absent: the case is as large as the box round the pads and loses nothing from its sides."
+                },
+                "emissivity": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "description": "Emissivity of the part's case, for a thermal model that has one. Absent: that of the board face it sits on."
+                },
+                "heat_capacity_j_per_k": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Heat capacity of the whole part, for temperatures over time. Absent: worked out from its body, or none without one, so that it warms up faster than it does."
+                },
+                "max_junction_c": {
+                    "type": "number",
+                    "description": "Highest junction temperature allowed."
+                },
+                "max_case_c": {
+                    "type": "number",
+                    "description": "Highest case or body temperature allowed."
+                },
+                "max_voltage_v": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "max_current_a": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Rated current of a connector, or of an inductor at a converter's output. A converter's own is on the converter."
+                },
+                "max_ripple_current_a": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "A capacitor's ripple current rating, RMS."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Facts about one part that are not its electrical model. Every member is the user's, a datasheet's or a measurement's; nothing is built in."
+        },
+        "DeviceModelSnapshot": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "$ref": "#/$defs/DeviceModelKind"
+                },
+                "revision_id": {
+                    "type": "string",
+                    "description": "Component Database revision the values came from."
+                },
+                "file_sha256": {
+                    "$ref": "#/$defs/RecordSha256",
+                    "description": "Hashes of model files (e.g. Touchstone), keyed by file name."
+                },
+                "dc": {
+                    "$ref": "#/$defs/DcSeriesModel"
+                },
+                "ac": {
+                    "$ref": "#/$defs/AcDeviceModel",
+                    "description": "Small-signal model for AC analyses; absent means the part does not load the PDN."
+                },
+                "derating": {
+                    "$ref": "#/$defs/CapacitorDerating",
+                    "description": "A capacitor's capacitance against DC bias and temperature, from the vendor or the user. Absent means the part is not derated; there are no built-in curves."
+                }
+            },
+            "required": [
+                "kind"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A snapshot of the model values a setup uses, so jobs stay reproducible after the Component Database changes."
+        },
+        "Provenance": {
+            "type": "object",
+            "properties": {
+                "source": {
+                    "$ref": "#/$defs/FactSource"
+                },
+                "note": {
+                    "type": "string",
+                    "description": "For example the document and page."
+                }
+            },
+            "required": [
+                "source"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "DcDropAnalysis": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "kind": {
+                    "type": "string",
+                    "const": "dc-drop"
+                },
+                "rails": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/Slug"
+                    },
+                    "description": "Rails to solve. Converters between two listed rails couple them. A draft may list none; validation then reports it."
+                },
+                "ports": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/Slug"
+                    },
+                    "description": "Setup ports to report: the DC voltage across each (summary ports) and the DC resistance matrix between them (summary port_resistance). Absent means none."
+                },
+                "settings": {
+                    "$ref": "#/$defs/DcDropSettings"
+                }
+            },
+            "required": [
+                "id",
+                "kind",
+                "rails"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "DC IR drop over the rails it names, using the setup's sources, loads, converters and probes on those rails."
+        },
+        "PiAcAnalysis": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "kind": {
+                    "type": "string",
+                    "const": "pi-ac"
+                },
+                "rails": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/Slug"
+                    },
+                    "minItems": 1
+                },
+                "reference": {
+                    "type": "string",
+                    "description": "Reference net. Default GND."
+                },
+                "loads": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PiAcLoad"
+                    },
+                    "minItems": 1
+                },
+                "vrm": {
+                    "type": "string",
+                    "description": "The regulator's output part (reference designator), when it is modelled."
+                },
+                "vrm_terminal": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "The setup terminal the regulator's port stands at, for a regulator whose own pads are not on the rail (a switching regulator behind its output inductor): its positive pins on the rail, its reference pins on the reference. Absent: the part's own pads."
+                },
+                "probes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Extra observed parts, for transfer impedance and mode shapes."
+                },
+                "settings": {
+                    "$ref": "#/$defs/PiAcSettings"
+                }
+            },
+            "required": [
+                "id",
+                "kind",
+                "rails",
+                "loads"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "pi-ac: the impedance check and plane noise of rails on ac-cell. The board is\nextracted once with a port at every load, the regulator and every two-pin\nfootprint between the rails and the reference (populated or not); the\nsetup's part models are attached to that extraction, so a change of parts\nre-uses it. Rails joined by a part with a model (a shunt, a 0 ohm resistor)\nare one supply: name them all, and the regulator that feeds the first."
+        },
+        "DecouplingAnalysis": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "kind": {
+                    "type": "string",
+                    "const": "decoupling"
+                },
+                "impedance": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "The pi-ac analysis whose rails, loads, regulator, sweep and conditions it uses."
+                },
+                "settings": {
+                    "$ref": "#/$defs/DecouplingSettings"
+                }
+            },
+            "required": [
+                "id",
+                "kind",
+                "impedance"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Which capacitors matter, what to change, and the cheapest set that meets the targets, on the extraction of the impedance check it names."
+        },
+        "PdnTransientAnalysis": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "kind": {
+                    "type": "string",
+                    "const": "pdn-transient"
+                },
+                "impedance": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "The pi-ac analysis whose rails, loads, regulator, parts and sweep it uses."
+                },
+                "stimuli": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/Slug"
+                    },
+                    "minItems": 1,
+                    "description": "Setup stimuli to use instead of the loads' steps; a stimulus's port is then a load id of the impedance check."
+                },
+                "settings": {
+                    "$ref": "#/$defs/PdnTransientSettings"
+                }
+            },
+            "required": [
+                "id",
+                "kind",
+                "impedance"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Droop at the loads of the impedance check it names, for the steps on the power tree."
+        },
+        "ThermalAnalysis": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "kind": {
+                    "type": "string",
+                    "const": "thermal"
+                },
+                "dc": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "The dc-drop analysis whose copper loss heats the board; absent means no copper loss."
+                },
+                "heat_sources": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/HeatSource"
+                    },
+                    "description": "Used instead of the tree's heat, for the parts it names."
+                },
+                "over_time": {
+                    "$ref": "#/$defs/ThermalOverTime",
+                    "description": "Beside the steady state of the setup as it stands, the temperatures through these phases."
+                },
+                "settings": {
+                    "$ref": "#/$defs/ThermalSettings"
+                }
+            },
+            "required": [
+                "id",
+                "kind"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Board and part temperatures in the setup's thermal environment. Heat comes\nfrom the tree: each part's dissipation (part_facts, else its loads and\nconverters) and, with `dc`, the copper losses of that DC analysis."
+        },
+        "LoopInductanceAnalysis": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "kind": {
+                    "type": "string",
+                    "const": "loop-inductance"
+                },
+                "converters": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/Slug"
+                    },
+                    "minItems": 1,
+                    "description": "Tree converters whose hot loops are found from the board: input capacitors, switches and their return."
+                },
+                "region": {
+                    "$ref": "#/$defs/LoopRegion"
+                },
+                "frequencies": {
+                    "$ref": "#/$defs/FrequencySet",
+                    "description": "Absent: 0, the switching frequency, 10x and 100x it when known; otherwise 0, 100 kHz, 1 MHz and 10 MHz."
+                },
+                "switching_frequency_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "settings": {
+                    "$ref": "#/$defs/LoopInductanceSettings"
+                }
+            },
+            "required": [
+                "id",
+                "kind",
+                "converters"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Inductance, resistance and current sharing of the converters' hot loops (06)."
+        },
+        "SliceMaterial": {
+            "type": "object",
+            "properties": {
+                "material": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "Material id in the prism.materials library."
+                },
+                "conductor": {
+                    "$ref": "#/$defs/ConductorOverride"
+                },
+                "thermal": {
+                    "$ref": "#/$defs/SliceThermal"
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "ModelSource": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "component-db"
+                },
+                {
+                    "type": "string",
+                    "const": "override"
+                },
+                {
+                    "type": "string",
+                    "const": "assumed"
+                },
+                {
+                    "type": "string",
+                    "const": "ignored"
+                }
+            ],
+            "description": "Where a component's model came from (sim-adr-0011)."
+        },
+        "EfficiencyFraction": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 1,
+            "description": "Output power over input power."
+        },
+        "EfficiencyCurves": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/EfficiencyCurve"
+            },
+            "minItems": 1,
+            "description": "By rising input voltage."
+        },
+        "PortGrouping": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "tie",
+                    "description": "All positive pins are joined by an ideal conductor, likewise all reference pins."
+                },
+                {
+                    "type": "string",
+                    "const": "uniform",
+                    "description": "The port current divides equally over its pins."
+                }
+            ]
+        },
+        "FrequencyBand": {
+            "type": "object",
+            "properties": {
+                "f_min_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "f_max_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                }
+            },
+            "required": [
+                "f_min_hz",
+                "f_max_hz"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A frequency interval, both ends inclusive."
+        },
+        "TargetPoint": {
+            "type": "object",
+            "properties": {
+                "f_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "z_ohm": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                }
+            },
+            "required": [
+                "f_hz",
+                "z_ohm"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One corner of an impedance mask."
+        },
+        "PwlPoint": {
+            "type": "object",
+            "properties": {
+                "t_s": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "i_a": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "t_s",
+                "i_a"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "Convection": {
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/NoConvection"
+                },
+                {
+                    "$ref": "#/$defs/FixedConvection"
+                },
+                {
+                    "$ref": "#/$defs/NaturalConvection"
+                },
+                {
+                    "$ref": "#/$defs/ForcedConvection"
+                }
+            ]
+        },
+        "ThermalRegion": {
+            "type": "object",
+            "properties": {
+                "pads": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PinRefString"
+                    }
+                },
+                "components": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ComponentRefString"
+                    }
+                },
+                "holes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/HoleContact"
+                    },
+                    "minItems": 1
+                },
+                "polygon": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/BoardPoint"
+                    },
+                    "minItems": 3
+                },
+                "face": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "const": "top"
+                        },
+                        {
+                            "type": "string",
+                            "const": "bottom"
+                        }
+                    ],
+                    "description": "The board face the polygon, pads and components are held on. Absent: the bottom for a polygon; for pads and components, wherever they show on an outer face."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Board area a mount covers; at least one member must be given. The covered area loses no heat to the air or by radiation."
+        },
+        "CompactThermalModel": {
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/TwoResistorModel"
+                },
+                {
+                    "$ref": "#/$defs/PadResolvedModel"
+                }
+            ]
+        },
+        "PartBody": {
+            "type": "object",
+            "properties": {
+                "x_mm": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Along the board's x axis."
+                },
+                "y_mm": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Along the board's y axis."
+                },
+                "height_mm": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                }
+            },
+            "required": [
+                "x_mm",
+                "y_mm",
+                "height_mm"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "The box round a part's body as it sits on the board, centred on its pads."
+        },
+        "DeviceModelKind": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "resistor"
+                },
+                {
+                    "type": "string",
+                    "const": "jumper"
+                },
+                {
+                    "type": "string",
+                    "const": "connector-pin"
+                },
+                {
+                    "type": "string",
+                    "const": "shunt"
+                },
+                {
+                    "type": "string",
+                    "const": "inductor"
+                },
+                {
+                    "type": "string",
+                    "const": "ferrite-bead"
+                },
+                {
+                    "type": "string",
+                    "const": "capacitor"
+                },
+                {
+                    "type": "string",
+                    "const": "regulator"
+                },
+                {
+                    "type": "string",
+                    "const": "load"
+                }
+            ]
+        },
+        "RecordSha256": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "$ref": "#/$defs/Sha256"
+            }
+        },
+        "DcSeriesModel": {
+            "type": "object",
+            "properties": {
+                "resistance_ohm": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "pads": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "The pads the resistance connects; omitted means the part's only two pads."
+                }
+            },
+            "required": [
+                "resistance_ohm"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "DC behaviour of a two-terminal part between two of its pads."
+        },
+        "AcDeviceModel": {
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/RlcAcModel"
+                },
+                {
+                    "$ref": "#/$defs/SeriesAcModel"
+                },
+                {
+                    "$ref": "#/$defs/TouchstoneAcModel"
+                },
+                {
+                    "$ref": "#/$defs/SpiceAcModel"
+                },
+                {
+                    "$ref": "#/$defs/NetworkRegulatorModel"
+                },
+                {
+                    "$ref": "#/$defs/MeasuredRegulatorModel"
+                },
+                {
+                    "$ref": "#/$defs/AvpRegulatorModel"
+                }
+            ],
+            "description": "Small-signal behaviour of a part on a rail (sim-adr-0011)."
+        },
+        "CapacitorDerating": {
+            "type": "object",
+            "properties": {
+                "dc_bias": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/BiasPoint"
+                    },
+                    "minItems": 1
+                },
+                "temperature": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/TemperaturePoint"
+                    },
+                    "minItems": 1
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A capacitor's derating tables: linear between points, held at the ends. Applied to an RLC model's capacitance at the rail's nominal voltage and the board temperature."
+        },
+        "FactSource": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "user"
+                },
+                {
+                    "type": "string",
+                    "const": "datasheet"
+                },
+                {
+                    "type": "string",
+                    "const": "measurement"
+                },
+                {
+                    "type": "string",
+                    "const": "vendor-tool",
+                    "description": "Worked out by the maker's design tool: an estimate, not a measurement."
+                },
+                {
+                    "type": "string",
+                    "const": "project",
+                    "description": "Read from the project: a net name, a symbol, a field."
+                },
+                {
+                    "type": "string",
+                    "const": "assumed",
+                    "description": "A guess nobody has confirmed; every result that rests on it says so."
+                }
+            ],
+            "description": "Where a value on the power tree came from."
+        },
+        "DcDropSettings": {
+            "type": "object",
+            "properties": {
+                "lowering": {
+                    "$ref": "#/$defs/LoweringSettings"
+                },
+                "linear_solver": {
+                    "$ref": "#/$defs/LinearSolverSettings"
+                },
+                "outputs": {
+                    "$ref": "#/$defs/OutputSettings"
+                },
+                "mesh": {
+                    "$ref": "#/$defs/DcMeshSettings"
+                },
+                "copper_cleanup": {
+                    "$ref": "#/$defs/DcCopperCleanupSettings"
+                },
+                "vias": {
+                    "$ref": "#/$defs/DcViaSettings"
+                },
+                "terminals": {
+                    "$ref": "#/$defs/DcTerminalSettings"
+                },
+                "temperature": {
+                    "$ref": "#/$defs/DcTemperatureSettings"
+                },
+                "engine_options": {
+                    "$ref": "#/$defs/RecordUnknown",
+                    "description": "Engine-specific extras, keyed by engine id."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Every field is optional; the engine chooses what is left out and records what it used (sim-adr-0016)."
+        },
+        "PiAcLoad": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "The load's id: its curves, findings and target name it."
+                },
+                "part": {
+                    "type": "string",
+                    "description": "The part (reference designator) whose pads on the rail and the reference are the port."
+                },
+                "rail": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "target": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "Target to judge it against (a setup target id). Absent: the target the tree load of this id gives with its step and the rail's ripple limit; without those, curves only."
+                }
+            },
+            "required": [
+                "id",
+                "part",
+                "rail"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "pi-ac: a load the impedance check judges."
+        },
+        "PiAcSettings": {
+            "type": "object",
+            "properties": {
+                "f_min_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Sweep start, Hz. Default 1 kHz."
+                },
+                "f_max_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Sweep end, Hz. Default 2 GHz."
+                },
+                "points": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 2147483647,
+                    "description": "Log-spaced points; the check adds its own around the peaks between them. Default 210."
+                },
+                "derate": {
+                    "type": "boolean",
+                    "description": "Apply the parts' derating tables. Default true."
+                },
+                "board_temperature_c": {
+                    "type": "number",
+                    "description": "Board temperature for temperature derating, degrees C. Default 25."
+                },
+                "peak_prominence_db": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Least prominence of a reported peak, dB. Default 3."
+                },
+                "redundant_db": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "A part is redundant when removing it keeps the margin and costs less than this, dB. Default 0.5."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "pi-ac settings. Every field has the default it names."
+        },
+        "DecouplingSettings": {
+            "type": "object",
+            "properties": {
+                "guard_db": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Margin to keep above the target, dB. Default 0."
+                },
+                "idle_db": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "A part is idle when removing it costs less than this, dB. Default 0.5."
+                },
+                "suggestions": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647,
+                    "description": "Changes to propose, one at a time: those that take off most of a missed target, or, with every target met, parts that can go. Default 5."
+                },
+                "use_unpopulated": {
+                    "type": "boolean",
+                    "description": "Unpopulated two-pin footprints on the rail are candidate sites. Default true."
+                },
+                "changes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/SiteChange"
+                    },
+                    "description": "What-if: evaluate the board with these changes first."
+                },
+                "optimiser": {
+                    "$ref": "#/$defs/DecouplingOptimiser"
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Every field has the default it names."
+        },
+        "PdnTransientSettings": {
+            "type": "object",
+            "properties": {
+                "fit_tolerance": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "RMS relative error allowed in the model fitted to the impedance. Default 1e-3, loosened to 1e-2 at most when the parts' models allow no better."
+                },
+                "max_order": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Order limit of the fit. Default 60."
+                },
+                "max_points": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 2147483647,
+                    "description": "Cap on output samples per waveform. Default 2000."
+                },
+                "t_stop_s": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "End of the response. Absent: until the slowest pole has decayed."
+                },
+                "worst_case": {
+                    "type": "boolean",
+                    "description": "Also find the worst load pattern within each load's step size and rise time. Default true."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Every field has the default it names."
+        },
+        "HeatSource": {
+            "type": "object",
+            "properties": {
+                "component": {
+                    "$ref": "#/$defs/ComponentRefString"
+                },
+                "power_w": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "compact_model": {
+                    "$ref": "#/$defs/CompactThermalModel"
+                }
+            },
+            "required": [
+                "component",
+                "power_w"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Fixed dissipation in a component. Without a compact model it enters uniformly over the part's pads."
+        },
+        "ThermalOverTime": {
+            "type": "object",
+            "properties": {
+                "start": {
+                    "$ref": "#/$defs/ThermalStart",
+                    "description": "Default ambient."
+                },
+                "phases": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ThermalPhase"
+                    },
+                    "minItems": 1
+                },
+                "repeat": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Times the sequence is run. Default 1."
+                }
+            },
+            "required": [
+                "phases"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Temperature through a sequence of phases, one after another: a warm-up, an overload, a duty cycle."
+        },
+        "ThermalSettings": {
+            "type": "object",
+            "properties": {
+                "linear_solver": {
+                    "$ref": "#/$defs/LinearSolverSettings"
+                },
+                "mesh": {
+                    "$ref": "#/$defs/ThermalMeshSettings"
+                },
+                "nonlinear": {
+                    "$ref": "#/$defs/ThermalNonlinearSettings"
+                },
+                "coupling": {
+                    "$ref": "#/$defs/CouplingSettings"
+                },
+                "over_time": {
+                    "$ref": "#/$defs/ThermalOverTimeSettings"
+                },
+                "engine_options": {
+                    "$ref": "#/$defs/RecordUnknown"
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Every field has the default it names."
+        },
+        "LoopRegion": {
+            "type": "object",
+            "properties": {
+                "nets": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/NetRefString"
+                    },
+                    "description": "Nets besides the loops' own whose copper is solved with them: a plane under a loop carries eddy currents that lower its inductance."
+                },
+                "margin_m": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "How far beyond the loops' parts the copper is taken, metres. Default 5e-3."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "FrequencySet": {
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/FrequencyList"
+                },
+                {
+                    "$ref": "#/$defs/FrequencyLogSweep"
+                }
+            ]
+        },
+        "LoopInductanceSettings": {
+            "type": "object",
+            "properties": {
+                "dense_max_branches": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Dense assembly and LU up to this many branches. Default 6000."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "ConductorOverride": {
+            "type": "object",
+            "properties": {
+                "conductivity_s_per_m": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "reference_temperature_c": {
+                    "type": "number",
+                    "description": "Temperature at which conductivity_s_per_m holds."
+                },
+                "temperature_coefficient_per_k": {
+                    "type": "number",
+                    "description": "Linear temperature coefficient of resistivity, per kelvin."
+                },
+                "thickness_um": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Copper thickness to use instead of the stackup's."
+                },
+                "source": {
+                    "$ref": "#/$defs/PropertySource"
+                }
+            },
+            "required": [
+                "source"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Conductor properties a DC analysis needs. Every field records its source."
+        },
+        "SliceThermal": {
+            "type": "object",
+            "properties": {
+                "conductivity_w_per_mk": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "In the plane of the board."
+                },
+                "conductivity_z_w_per_mk": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Through the slice; absent means conductivity_w_per_mk."
+                },
+                "volumetric_heat_capacity_j_per_m3k": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Density times specific heat."
+                },
+                "emissivity": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "description": "Grey-body emissivity, used on an outer slice whose face boundary gives none."
+                },
+                "source": {
+                    "$ref": "#/$defs/PropertySource"
+                }
+            },
+            "required": [
+                "source"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "How a slice conducts and stores heat. On a conductor slice these are the\ncopper's; between the copper the neighbouring dielectric's are used. A\nproperty left out is the engine's default, recorded in the result's\nrealization and warned about."
+        },
+        "EfficiencyCurve": {
+            "type": "object",
+            "properties": {
+                "input_v": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "points": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/EfficiencyPoint"
+                    },
+                    "minItems": 2,
+                    "description": "By rising current."
+                }
+            },
+            "required": [
+                "input_v",
+                "points"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Efficiency against output current at one input voltage and the converter's own output voltage, as a datasheet plots it."
+        },
+        "NoConvection": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "none"
+                }
+            },
+            "required": [
+                "kind"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "No convection on this face."
+        },
+        "FixedConvection": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "fixed"
+                },
+                "h_w_per_m2k": {
+                    "type": "number",
+                    "minimum": 0
+                }
+            },
+            "required": [
+                "kind",
+                "h_w_per_m2k"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "NaturalConvection": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "natural"
+                },
+                "orientation": {
+                    "$ref": "#/$defs/BoardOrientation"
+                },
+                "up": {
+                    "$ref": "#/$defs/BoardAxis",
+                    "description": "Vertical boards: the board axis that points up. Required for them."
+                }
+            },
+            "required": [
+                "kind",
+                "orientation"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Natural convection correlation for a plate at the board's orientation, re-evaluated at the surface temperature."
+        },
+        "ForcedConvection": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "forced"
+                },
+                "air_speed_m_per_s": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "direction": {
+                    "$ref": "#/$defs/BoardAxis",
+                    "description": "Board axis the air flows along."
+                }
+            },
+            "required": [
+                "kind",
+                "air_speed_m_per_s",
+                "direction"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Forced convection over a flat plate."
+        },
+        "HoleContact": {
+            "type": "object",
+            "properties": {
+                "component": {
+                    "$ref": "#/$defs/ComponentRefString",
+                    "description": "The part the hole belongs to, a mounting hole's own reference for one. Its widest hole is meant, and any other as wide."
+                },
+                "contact_diameter_m": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Diameter of what presses on the board: the screw's head, the washer or the standoff."
+                },
+                "face": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "const": "top"
+                        },
+                        {
+                            "type": "string",
+                            "const": "bottom"
+                        }
+                    ],
+                    "description": "The face it presses on; absent means both."
+                }
+            },
+            "required": [
+                "component",
+                "contact_diameter_m"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A screw, standoff or rivet through a part's hole. It touches the board in a\nring from the edge of the hole to `contact_diameter_m`, on copper and on\nlaminate alike; the hole need not be plated."
+        },
+        "BoardPoint": {
+            "type": "object",
+            "properties": {
+                "x_m": {
+                    "type": "number"
+                },
+                "y_m": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "x_m",
+                "y_m"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A position in the board frame, metres (X right, Y down)."
+        },
+        "TwoResistorModel": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "two-resistor"
+                },
+                "theta_jc_k_per_w": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Junction to case; the case faces the air with the part's body (PartFacts.body)."
+                },
+                "theta_jb_k_per_w": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Junction to board, into the soldered pads by their area."
+                },
+                "theta_sa_k_per_w": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Heatsink between the case and the ambient air; absent means none. Refused in a vacuum, where a heatsink needs a held temperature: thermal_environment.attachments."
+                }
+            },
+            "required": [
+                "kind",
+                "theta_jc_k_per_w",
+                "theta_jb_k_per_w"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "PadResolvedModel": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "pad-resolved"
+                },
+                "groups": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PadGroupResistance"
+                    },
+                    "minItems": 1
+                },
+                "theta_jc_k_per_w": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Junction to case, as in the two-resistor model. Absent: no case, and the board under the part faces the air."
+                }
+            },
+            "required": [
+                "kind",
+                "groups"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "RlcAcModel": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "rlc"
+                },
+                "capacitance_f": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "At 1 kHz."
+                },
+                "esr_ohm": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "esl_h": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "dissipation_factor": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Absent means the dielectric class's datasheet maximum (recorded as assumed)."
+                },
+                "dielectric": {
+                    "type": "string",
+                    "description": "Dielectric class for the default dissipation factor: c0g, np0 (0.1%), x5r, x7r, x6s, x7s, x8r (2.5%), none (ideal). Absent means class 2."
+                }
+            },
+            "required": [
+                "kind",
+                "capacitance_f",
+                "esr_ohm",
+                "esl_h"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A capacitor without a measured file:\nZ = esr + j w esl + 1 / (j w C(w)). The dissipation factor df is the same at\nevery frequency: the ESR rises as df / (w C) at low frequency, as an MLCC's\ndoes, and the capacitance falls slowly from its value at 1 kHz, by about 3.7%\na decade at df = 2.5%."
+        },
+        "SeriesAcModel": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "series"
+                },
+                "resistance_ohm": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "inductance_h": {
+                    "type": "number",
+                    "minimum": 0
+                }
+            },
+            "required": [
+                "kind",
+                "resistance_ohm",
+                "inductance_h"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A part that joins two rails and holds no charge between them (a current-sense\nshunt, a 0 ohm link, a fuse, a net tie, a ferrite bead below its resonance):\nZ = resistance + j w inductance. A check that names both rails solves them as\none supply."
+        },
+        "TouchstoneAcModel": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "touchstone"
+                },
+                "file": {
+                    "type": "string",
+                    "description": "File name, a key of the snapshot's file_sha256."
+                },
+                "mount": {
+                    "$ref": "#/$defs/TouchstoneMount",
+                    "description": "How a two-port file was measured. Absent means series-through."
+                }
+            },
+            "required": [
+                "kind",
+                "file"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Measured two-terminal data: a one-port gives Z11, a two-port is read as `mount` says."
+        },
+        "SpiceAcModel": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "spice"
+                },
+                "file": {
+                    "type": "string",
+                    "description": "File name, a key of the snapshot's file_sha256."
+                },
+                "subcircuit": {
+                    "type": "string",
+                    "description": "Subcircuit to use; absent means the file's only one."
+                }
+            },
+            "required": [
+                "kind",
+                "file"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "An R/L/C subcircuit."
+        },
+        "NetworkRegulatorModel": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "vrm"
+                },
+                "phases": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/RegulatorPhase"
+                    },
+                    "minItems": 1
+                }
+            },
+            "required": [
+                "kind",
+                "phases"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Regulator tier 1: phases in parallel."
+        },
+        "MeasuredRegulatorModel": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "vrm-measured"
+                },
+                "points": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/MeasuredRegulatorPoint"
+                    },
+                    "minItems": 1
+                },
+                "load_current_a": {
+                    "type": "number",
+                    "description": "Load current to use; required with two or more points."
+                },
+                "reference_impedance_ohm": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Reference impedance of S-parameter files without one, ohms."
+                }
+            },
+            "required": [
+                "kind",
+                "points"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Regulator tiers 2 and 3: measured output impedance, one file or several operating points (vector-fitted on a shared pole set and interpolated at load_current_a)."
+        },
+        "AvpRegulatorModel": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "vrm-avp"
+                },
+                "f_loop_lo_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "f_loop_hi_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "r_droop_ohm": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "l_out_h": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "l_skew_h": {
+                    "type": "number",
+                    "minimum": 0
+                }
+            },
+            "required": [
+                "kind",
+                "f_loop_lo_hz",
+                "f_loop_hi_hz",
+                "r_droop_ohm",
+                "l_out_h",
+                "l_skew_h"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Regulator tier 4: adaptive voltage positioning; r_droop inside the loop band, the network outside it."
+        },
+        "BiasPoint": {
+            "type": "object",
+            "properties": {
+                "v": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "c_ratio": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                }
+            },
+            "required": [
+                "v",
+                "c_ratio"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "C/C0 at one DC bias."
+        },
+        "TemperaturePoint": {
+            "type": "object",
+            "properties": {
+                "t_c": {
+                    "type": "number"
+                },
+                "c_ratio": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                }
+            },
+            "required": [
+                "t_c",
+                "c_ratio"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "C/C0 at one temperature."
+        },
+        "LoweringSettings": {
+            "type": "object",
+            "properties": {
+                "chord_tolerance_um": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "min_feature_um": {
+                    "type": "number",
+                    "minimum": 0
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Shared: how analytic geometry is flattened for the solver."
+        },
+        "LinearSolverSettings": {
+            "type": "object",
+            "properties": {
+                "method": {
+                    "$ref": "#/$defs/LinearSolverMethod"
+                },
+                "backend": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "ordering": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "preconditioner": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "tolerance": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "max_iterations": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Shared: the sparse linear solve."
+        },
+        "OutputSettings": {
+            "type": "object",
+            "properties": {
+                "fields": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/OutputField"
+                    }
+                },
+                "field_pitch_um": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "via_currents": {
+                    "type": "boolean"
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Shared: what the result writes."
+        },
+        "DcMeshSettings": {
+            "type": "object",
+            "properties": {
+                "accuracy_level": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 16,
+                    "description": "Grid engines: mesh resolution level. It sets the nominal minimum pitch\n25.4 um / 2^max(level - 1, 0) and selects the cell budget. It is not a\nsolver tolerance and carries no accuracy guarantee by itself."
+                },
+                "max_element_um": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "min_element_um": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "min_angle_deg": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "exclusiveMaximum": 60
+                },
+                "refine_near_terminals": {
+                    "type": "boolean"
+                },
+                "refine_near_vias": {
+                    "type": "boolean"
+                },
+                "adaptive": {
+                    "type": "boolean",
+                    "description": "Grid engines: solution-adaptive refinement. The grid starts at one\nsixty-fourth of the accuracy level's budget; each pass splits\nthe cells carrying half of the estimated energy error, each net's error\nread against that net's own loss, until the drops have converged\n(convergence_tolerance), or the unknowns reach that budget,\nmax_adaptive_passes, or target_error."
+                },
+                "max_adaptive_passes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Solves, the first uniform one included."
+                },
+                "target_error": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Stop once the worst net's relative energy-error estimate is at or below this."
+                },
+                "convergence_tolerance": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 1,
+                    "description": "Stop once, for two passes running, no load's drop and no converter\ninput's drop moved by more than this share of the largest drop on the\nboard since the pass before: 0.03 is 3 %. Default 0.03."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "dc-drop: the conductor mesh. Triangle engines read the element fields; grid engines read accuracy_level and the refinement fields."
+        },
+        "DcCopperCleanupSettings": {
+            "type": "object",
+            "properties": {
+                "drop_floating_islands": {
+                    "type": "boolean"
+                },
+                "min_neck_um": {
+                    "type": "number",
+                    "minimum": 0
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "dc-drop: copper the solver keeps."
+        },
+        "DcViaSettings": {
+            "type": "object",
+            "properties": {
+                "plating_um": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Barrel plating thickness; KiCad does not record it. A class's plating_um wins over it."
+                },
+                "pad_to_barrel": {
+                    "$ref": "#/$defs/PadToBarrel"
+                },
+                "merge_arrays": {
+                    "type": "boolean"
+                },
+                "classes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/DcViaClass"
+                    },
+                    "description": "Hole classes, tried in order; a hole takes the first class it matches."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "dc-drop: plated holes."
+        },
+        "DcTerminalSettings": {
+            "type": "object",
+            "properties": {
+                "contact": {
+                    "$ref": "#/$defs/TerminalContact"
+                },
+                "source_pin_resistance_ohm": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Series resistance between each source pad and its ideal supply voltage."
+                },
+                "pad_association": {
+                    "$ref": "#/$defs/PadAssociation",
+                    "description": "Grid engines: which mesh pieces a pad's node takes."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "dc-drop: how terminals attach to copper."
+        },
+        "DcTemperatureSettings": {
+            "type": "object",
+            "properties": {
+                "board_c": {
+                    "type": "number"
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "dc-drop: uniform board temperature when not coupled to thermal."
+        },
+        "RecordUnknown": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {}
+        },
+        "SiteChange": {
+            "type": "object",
+            "properties": {
+                "site": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The site's reference designator."
+                },
+                "part": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "A library part's id. Absent with no `like`: the site is emptied."
+                },
+                "like": {
+                    "type": "string",
+                    "description": "A part on the board whose model is used."
+                }
+            },
+            "required": [
+                "site"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "What to put on a site: a library part, a fitted part's designator to copy, or nothing."
+        },
+        "DecouplingOptimiser": {
+            "type": "object",
+            "properties": {
+                "objective": {
+                    "$ref": "#/$defs/DecouplingObjective",
+                    "description": "Default min-cost."
+                },
+                "existing": {
+                    "$ref": "#/$defs/ExistingParts",
+                    "description": "Default removable."
+                },
+                "parts": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/Slug"
+                    },
+                    "minItems": 1,
+                    "description": "Library parts allowed. Absent: all of them."
+                },
+                "max_count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647,
+                    "description": "Absent: no limit."
+                },
+                "max_bom_lines": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Absent: no limit."
+                },
+                "priority": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/CostTerm"
+                    },
+                    "minItems": 1,
+                    "description": "min-cost: the cost order. Default count, then bom-lines."
+                },
+                "count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647,
+                    "description": "min-violation: the part limit; required for it."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Present: search for a better set of capacitors."
+        },
+        "ThermalStart": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "ambient",
+                    "description": "Everything at ambient_c: just switched on."
+                },
+                {
+                    "type": "string",
+                    "const": "steady",
+                    "description": "The steady state of the setup as it stands."
+                },
+                {
+                    "type": "string",
+                    "const": "average",
+                    "description": "The steady state of the phases' mean heat and surroundings: a cycle that has been running for long."
+                }
+            ]
+        },
+        "ThermalPhase": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "duration_s": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "loads": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PhaseLoad"
+                    },
+                    "minItems": 1,
+                    "description": "Copper loss, converter loss and the heat of the parts that draw these currents follow. A part whose heat is stated (part_facts.dissipation_w, heat_sources) keeps it unless part_power names it."
+                },
+                "part_power": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PhasePower"
+                    },
+                    "minItems": 1
+                },
+                "ambient_c": {
+                    "type": "number"
+                },
+                "surroundings_c": {
+                    "type": "number",
+                    "description": "Radiation sink temperature. Absent: thermal_environment.surroundings_c, else this phase's ambient_c."
+                },
+                "held": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PhaseHold"
+                    },
+                    "minItems": 1
+                }
+            },
+            "required": [
+                "id",
+                "duration_s"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A stretch of time with the same loads and surroundings. What it leaves out is as the setup has it."
+        },
+        "ThermalMeshSettings": {
+            "type": "object",
+            "properties": {
+                "min_cells_across_footprint": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Footprints span at least this many cells across their short side. Default 4."
+                },
+                "source_power_fraction": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 1,
+                    "description": "Split a cell holding more than this share of total Joule power. Absent: the engine's, recorded in the realization."
+                },
+                "gradient_tolerance_k": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Split where the recovered temperature-gradient jump exceeds this. Absent: the engine's, recorded in the realization."
+                },
+                "coverage_low": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "description": "Copper-contrast refinement applies between these coverages. Default 0.1."
+                },
+                "coverage_high": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "description": "Default 0.9."
+                },
+                "coverage_contrast": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "description": "Neighbour coverage difference that triggers contrast refinement. Default 0.5."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "ThermalNonlinearSettings": {
+            "type": "object",
+            "properties": {
+                "tolerance_k": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Stop when max |dT| is below this. Default 0.05 K."
+                },
+                "relaxation": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 1,
+                    "description": "Boundary coefficient under-relaxation on sign change. Default 0.7."
+                },
+                "initial_rise_k": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "First estimate above ambient. Default 20 K."
+                },
+                "max_iterations": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Reaching it is a failed result. Default 50."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "CouplingSettings": {
+            "type": "object",
+            "properties": {
+                "mode": {
+                    "$ref": "#/$defs/CouplingMode",
+                    "description": "Default two-way."
+                },
+                "relaxation": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 1,
+                    "description": "Fragment temperature relaxation, halved on a non-monotone residual. Default 1.0."
+                },
+                "voltage_tolerance": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Stop when load voltages change less than this share. Default 1e-4."
+                },
+                "max_iterations": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Reaching it is a failed result. Default 20."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "How the DC solve and the temperatures are iterated."
+        },
+        "ThermalOverTimeSettings": {
+            "type": "object",
+            "properties": {
+                "tolerance_k": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Largest error one time step may make, K. Absent: the engine's, recorded in the realization."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "FrequencyList": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "list"
+                },
+                "values_hz": {
+                    "type": "array",
+                    "items": {
+                        "type": "number"
+                    },
+                    "minItems": 1
+                }
+            },
+            "required": [
+                "kind",
+                "values_hz"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "FrequencyLogSweep": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "log"
+                },
+                "f_min_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "f_max_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "points_per_decade": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                }
+            },
+            "required": [
+                "kind",
+                "f_min_hz",
+                "f_max_hz",
+                "points_per_decade"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "PropertySource": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "kicad"
+                },
+                {
+                    "type": "string",
+                    "const": "datasheet"
+                },
+                {
+                    "type": "string",
+                    "const": "measurement"
+                },
+                {
+                    "type": "string",
+                    "const": "assumed"
+                }
+            ],
+            "description": "Where a material value came from."
+        },
+        "EfficiencyPoint": {
+            "type": "object",
+            "properties": {
+                "output_a": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "efficiency": {
+                    "$ref": "#/$defs/EfficiencyFraction"
+                }
+            },
+            "required": [
+                "output_a",
+                "efficiency"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A point of an efficiency curve."
+        },
+        "BoardOrientation": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "horizontal"
+                },
+                {
+                    "type": "string",
+                    "const": "vertical"
+                }
+            ]
+        },
+        "BoardAxis": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "+x"
+                },
+                {
+                    "type": "string",
+                    "const": "-x"
+                },
+                {
+                    "type": "string",
+                    "const": "+y"
+                },
+                {
+                    "type": "string",
+                    "const": "-y"
+                }
+            ]
+        },
+        "PadGroupResistance": {
+            "type": "object",
+            "properties": {
+                "pads": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PinRefString"
+                    },
+                    "minItems": 1
+                },
+                "theta_k_per_w": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                }
+            },
+            "required": [
+                "pads",
+                "theta_k_per_w"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "TouchstoneMount": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "series-through",
+                    "description": "The part in the line: Z = 2 Z0 (1 - S21) / S21."
+                },
+                {
+                    "type": "string",
+                    "const": "shunt-through",
+                    "description": "The part from the line to ground: every entry of Z is the part's; Z21 is used."
+                }
+            ],
+            "description": "How a two-port part file was measured."
+        },
+        "RegulatorPhase": {
+            "type": "object",
+            "properties": {
+                "percent": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 100,
+                    "description": "Share of the regulator's current, percent; the phases add up to 100."
+                },
+                "r0_ohm": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "l_out_h": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "r_flat_ohm": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "l_skew_h": {
+                    "type": "number",
+                    "minimum": 0
+                }
+            },
+            "required": [
+                "percent",
+                "r0_ohm",
+                "l_out_h",
+                "r_flat_ohm",
+                "l_skew_h"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One phase of a regulator's output impedance: r0 + j w l_out + (r_flat || j w l_skew)."
+        },
+        "MeasuredRegulatorPoint": {
+            "type": "object",
+            "properties": {
+                "file": {
+                    "type": "string",
+                    "description": "File name, a key of the snapshot's file_sha256."
+                },
+                "load_current_a": {
+                    "type": "number",
+                    "description": "Load current of this measurement, amperes; required with two or more points."
+                }
+            },
+            "required": [
+                "file"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "LinearSolverMethod": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "direct"
+                },
+                {
+                    "type": "string",
+                    "const": "iterative"
+                }
+            ]
+        },
+        "OutputField": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "voltage"
+                },
+                {
+                    "type": "string",
+                    "const": "current-density"
+                },
+                {
+                    "type": "string",
+                    "const": "power-density"
+                },
+                {
+                    "type": "string",
+                    "const": "joule-loss",
+                    "description": "Ohmic loss per unit copper area (joule_loss_w_per_m2) on each slice, the per-via barrel loss (via_power_w), and the summary's power_balance."
+                }
+            ]
+        },
+        "PadToBarrel": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "annular-ring",
+                    "description": "The plating meets only the copper on the drill wall; the land's spreading resistance is meshed."
+                },
+                {
+                    "type": "string",
+                    "const": "ideal",
+                    "description": "Every piece of the via's land on a slice is one node."
+                }
+            ]
+        },
+        "DcViaClass": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "match": {
+                    "$ref": "#/$defs/DcViaMatch"
+                },
+                "plating_um": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "plating_conductivity_s_per_m": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Plating conductivity at the reference temperature; engine-default copper when absent."
+                },
+                "fill": {
+                    "$ref": "#/$defs/DcViaFill"
+                }
+            },
+            "required": [
+                "id"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "dc-drop: properties of a group of plated holes."
+        },
+        "TerminalContact": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "ideal-pad",
+                    "description": "Each pad is one equipotential node."
+                },
+                {
+                    "type": "string",
+                    "const": "distributed",
+                    "description": "Current enters over the pad's copper area."
+                }
+            ]
+        },
+        "PadAssociation": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "touch",
+                    "description": "Every piece the pad touches."
+                },
+                {
+                    "type": "string",
+                    "const": "majority",
+                    "description": "Pieces at least half covered by the pad, or the one it covers most; the pad no longer grows with the cell size."
+                }
+            ]
+        },
+        "DecouplingObjective": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "min-cost",
+                    "description": "Meet every load's target at minimum cost, in priority order."
+                },
+                {
+                    "type": "string",
+                    "const": "min-violation",
+                    "description": "With at most `count` parts, the best worst margin."
+                }
+            ]
+        },
+        "ExistingParts": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "fixed",
+                    "description": "The fitted parts stay; parts are only added."
+                },
+                {
+                    "type": "string",
+                    "const": "swappable"
+                },
+                {
+                    "type": "string",
+                    "const": "removable"
+                }
+            ]
+        },
+        "CostTerm": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "count"
+                },
+                {
+                    "type": "string",
+                    "const": "bom-lines"
+                },
+                {
+                    "type": "string",
+                    "const": "area"
+                },
+                {
+                    "type": "string",
+                    "const": "cost"
+                }
+            ]
+        },
+        "PhaseLoad": {
+            "type": "object",
+            "properties": {
+                "load": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "A load's id."
+                },
+                "current_a": {
+                    "type": "number",
+                    "minimum": 0
+                }
+            },
+            "required": [
+                "load",
+                "current_a"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A load's current during a phase."
+        },
+        "PhasePower": {
+            "type": "object",
+            "properties": {
+                "component": {
+                    "$ref": "#/$defs/ComponentRefString"
+                },
+                "power_w": {
+                    "type": "number",
+                    "minimum": 0
+                }
+            },
+            "required": [
+                "component",
+                "power_w"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A part's heat during a phase, in place of what the tree gives."
+        },
+        "PhaseHold": {
+            "type": "object",
+            "properties": {
+                "mount": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "A thermal_environment.mounts id."
+                },
+                "component": {
+                    "$ref": "#/$defs/ComponentRefString",
+                    "description": "The part of a thermal_environment.attachments entry."
+                },
+                "temperature_c": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "temperature_c"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "What a mount or a part's heatsink is held at during a phase. Exactly one of mount and component is given."
+        },
+        "CouplingMode": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "two-way"
+                },
+                {
+                    "type": "string",
+                    "const": "one-way",
+                    "description": "DC once, then thermal; resistivity is not updated."
+                }
+            ]
+        },
+        "DcViaMatch": {
+            "type": "object",
+            "properties": {
+                "sources": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ViaSource"
+                    }
+                },
+                "spans": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ViaSpan"
+                    }
+                },
+                "min_layers": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 2147483647,
+                    "description": "Number of conductor slices the plating spans, inclusive bounds."
+                },
+                "max_layers": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 2147483647
+                },
+                "min_drill_um": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Finished hole diameter bounds, inclusive."
+                },
+                "max_drill_um": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "nets": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Net names or keys."
+                },
+                "filled": {
+                    "type": "boolean",
+                    "description": "The bundle's filled flag."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Which holes a via class takes. Every given field must match; an empty match takes every plated hole."
+        },
+        "DcViaFill": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "$ref": "#/$defs/ViaFillKind"
+                },
+                "conductivity_s_per_m": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Core conductivity at the reference temperature; required for conductive fill."
+                }
+            },
+            "required": [
+                "kind"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "ViaSource": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "via",
+                    "description": "A free via."
+                },
+                {
+                    "type": "string",
+                    "const": "pad",
+                    "description": "The hole of a plated through-hole pad."
+                }
+            ]
+        },
+        "ViaSpan": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "through",
+                    "description": "From the first conductor slice to the last."
+                },
+                {
+                    "type": "string",
+                    "const": "blind",
+                    "description": "From one outer conductor slice to an inner one."
+                },
+                {
+                    "type": "string",
+                    "const": "buried",
+                    "description": "Between inner conductor slices only."
+                }
+            ]
+        },
+        "ViaFillKind": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "none",
+                    "description": "Empty, or filled with something that carries no current."
+                },
+                {
+                    "type": "string",
+                    "const": "non-conductive",
+                    "description": "Resin or another non-conductive plug: no current, recorded for thermal use."
+                },
+                {
+                    "type": "string",
+                    "const": "conductive",
+                    "description": "A conductive core (copper, silver epoxy) in parallel with the plating."
+                }
+            ]
+        }
+    }
+}

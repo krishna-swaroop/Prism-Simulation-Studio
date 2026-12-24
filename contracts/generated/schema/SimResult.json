@@ -1,0 +1,5161 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://kicad-prism.local/schemas/sim/result/a0.json",
+    "type": "object",
+    "properties": {
+        "schema": {
+            "type": "string",
+            "const": "prism.sim.result"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "job_id": {
+            "type": "string"
+        },
+        "status": {
+            "$ref": "#/$defs/ResultStatus"
+        },
+        "engine": {
+            "$ref": "#/$defs/EngineIdentity"
+        },
+        "bundle": {
+            "$ref": "#/$defs/ResultBundle"
+        },
+        "setup": {
+            "$ref": "#/$defs/ResultSetup"
+        },
+        "summary": {
+            "$ref": "#/$defs/AnalysisSummary"
+        },
+        "fields": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ResultField"
+            },
+            "description": "Series and points fields (sim-adr-0018). Grid and items fields are in quantity-pack artifacts."
+        },
+        "artifacts": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ResultArtifact"
+            }
+        },
+        "realization": {
+            "$ref": "#/$defs/AnalysisRealization",
+            "description": "What the engine actually did: resolved settings, discretization, materials and solver diagnostics (sim-adr-0016)."
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ResultWarning"
+            },
+            "description": "Findings that did not stop the run."
+        },
+        "failure": {
+            "$ref": "#/$defs/ResultFailure",
+            "description": "Why the run failed; only with status failed."
+        }
+    },
+    "required": [
+        "schema",
+        "version",
+        "job_id",
+        "status",
+        "engine",
+        "bundle",
+        "setup",
+        "artifacts"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Written by sim-worker when a job ends.",
+    "title": "Simulation result a0",
+    "$defs": {
+        "ResultStatus": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "succeeded"
+                },
+                {
+                    "type": "string",
+                    "const": "failed"
+                },
+                {
+                    "type": "string",
+                    "const": "cancelled"
+                }
+            ]
+        },
+        "EngineIdentity": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "engine_version": {
+                    "type": "string"
+                },
+                "runner": {
+                    "$ref": "#/$defs/RunnerKind"
+                }
+            },
+            "required": [
+                "id",
+                "engine_version",
+                "runner"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "ResultBundle": {
+            "type": "object",
+            "properties": {
+                "sha256": {
+                    "$ref": "#/$defs/Sha256",
+                    "description": "SHA-256 of the .prism archive."
+                },
+                "board_id": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "Board the result belongs to; every spatial result is keyed to it."
+                }
+            },
+            "required": [
+                "sha256",
+                "board_id"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "The bundle a result was computed from."
+        },
+        "ResultSetup": {
+            "type": "object",
+            "properties": {
+                "sha256": {
+                    "$ref": "#/$defs/Sha256",
+                    "description": "SHA-256 of the setup file."
+                },
+                "analysis_id": {
+                    "$ref": "#/$defs/Slug"
+                }
+            },
+            "required": [
+                "sha256",
+                "analysis_id"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "The setup file and the analysis in it that the job ran."
+        },
+        "AnalysisSummary": {
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/DcDropSummary"
+                },
+                {
+                    "$ref": "#/$defs/PiAcSummary"
+                },
+                {
+                    "$ref": "#/$defs/DecouplingSummary"
+                },
+                {
+                    "$ref": "#/$defs/PdnTransientSummary"
+                },
+                {
+                    "$ref": "#/$defs/ThermalSummary"
+                },
+                {
+                    "$ref": "#/$defs/LoopInductanceSummary"
+                }
+            ]
+        },
+        "ResultField": {
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/SeriesField"
+                },
+                {
+                    "$ref": "#/$defs/PointsField"
+                }
+            ]
+        },
+        "ResultArtifact": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "$ref": "#/$defs/ArtifactKind"
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Path relative to the result manifest."
+                },
+                "media_type": {
+                    "type": "string"
+                },
+                "sha256": {
+                    "$ref": "#/$defs/Sha256"
+                },
+                "quantity": {
+                    "type": "string",
+                    "description": "Quantity name of a quantity-pack artifact, e.g. voltage_v."
+                }
+            },
+            "required": [
+                "kind",
+                "path",
+                "media_type",
+                "sha256"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "AnalysisRealization": {
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/DcDropRealization"
+                },
+                {
+                    "$ref": "#/$defs/PiAcRealization"
+                },
+                {
+                    "$ref": "#/$defs/DecouplingRealization"
+                },
+                {
+                    "$ref": "#/$defs/PdnTransientRealization"
+                },
+                {
+                    "$ref": "#/$defs/ThermalRealization"
+                },
+                {
+                    "$ref": "#/$defs/LoopInductanceRealization"
+                }
+            ]
+        },
+        "ResultWarning": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]*$"
+                },
+                "message": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "refs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "References the finding is about, e.g. main:U1.5 or a slice key."
+                }
+            },
+            "required": [
+                "code",
+                "message"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A finding that did not stop the run."
+        },
+        "ResultFailure": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]*$"
+                },
+                "message": {
+                    "type": "string",
+                    "minLength": 1
+                }
+            },
+            "required": [
+                "code",
+                "message"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "What stopped a run, as its progress stream reports it."
+        },
+        "Slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,79}$",
+            "description": "Stable identifier: lowercase letters, digits, '.', '_' and '-'."
+        },
+        "RunnerKind": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "process",
+                    "description": "Executable inside the simulation worker image."
+                }
+            ]
+        },
+        "Sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Lowercase hex SHA-256 digest."
+        },
+        "DcDropSummary": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "dc-drop"
+                },
+                "loads": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/LoadResult"
+                    }
+                },
+                "sources": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/SourceResult"
+                    }
+                },
+                "probes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ProbeResult"
+                    }
+                },
+                "converters": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ConverterResult"
+                    }
+                },
+                "max_current_density_a_per_m2": {
+                    "type": "number"
+                },
+                "copper_loss_w": {
+                    "type": "number",
+                    "description": "Total resistive loss in the solved copper."
+                },
+                "pads": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PadResult"
+                    },
+                    "description": "Voltage of every pad the setup's terminals name, where the pad is on solved copper."
+                },
+                "nets": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/NetResult"
+                    },
+                    "description": "Per solved net (rails and their returns): copper loss and peak current density."
+                },
+                "ports": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/DcPortResult"
+                    },
+                    "description": "DC voltage across each port the analysis lists, e.g. the bias a decoupling capacitor sees."
+                },
+                "port_resistance": {
+                    "$ref": "#/$defs/DcPortResistance",
+                    "description": "DC resistance matrix between the ports the analysis lists."
+                },
+                "power_balance": {
+                    "$ref": "#/$defs/DcPowerBalance",
+                    "description": "Power delivered and absorbed at the terminals against the Joule loss; present when the joule-loss output is requested."
+                },
+                "checks": {
+                    "$ref": "#/$defs/DcChecks",
+                    "description": "The answers: verdicts against the tree's limits, where the drop is spent, and what is over its limit."
+                }
+            },
+            "required": [
+                "kind",
+                "loads",
+                "sources",
+                "probes"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "PiAcSummary": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "pi-ac"
+                },
+                "band": {
+                    "$ref": "#/$defs/FrequencyBand"
+                },
+                "validity_limit_hz": {
+                    "type": "number"
+                },
+                "extraction": {
+                    "$ref": "#/$defs/PiExtraction"
+                },
+                "loads": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PiLoadSummary"
+                    }
+                },
+                "parts": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PiPartSummary"
+                    }
+                },
+                "modes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PiMode"
+                    }
+                },
+                "couplings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PiCoupling"
+                    }
+                },
+                "findings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PiFinding"
+                    }
+                },
+                "field": {
+                    "$ref": "#/$defs/PiField"
+                }
+            },
+            "required": [
+                "kind",
+                "band",
+                "validity_limit_hz",
+                "extraction",
+                "loads",
+                "parts",
+                "modes",
+                "couplings",
+                "findings"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "pi-ac result. Curves are series fields: z-<load> (with parts), z-<load>-bare,\nz-<load>-nominal (parts without derating, when any part derates) and\nzt-<a>-<b> (transfer between observed ports)."
+        },
+        "DecouplingSummary": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "decoupling"
+                },
+                "band": {
+                    "$ref": "#/$defs/FrequencyBand"
+                },
+                "extraction": {
+                    "$ref": "#/$defs/PiExtraction"
+                },
+                "loads": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PiLoadSummary"
+                    }
+                },
+                "score": {
+                    "$ref": "#/$defs/DecouplingScore",
+                    "description": "The board as fitted, or with the settings' changes."
+                },
+                "capacitors": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/CapacitorSummary"
+                    }
+                },
+                "suggestions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/DecouplingStep"
+                    }
+                },
+                "optimisation": {
+                    "$ref": "#/$defs/OptimisationSummary"
+                },
+                "findings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/Finding"
+                    }
+                }
+            },
+            "required": [
+                "kind",
+                "band",
+                "extraction",
+                "loads",
+                "score",
+                "capacitors",
+                "suggestions",
+                "findings"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "decoupling result. Curves are series fields: z-<load> as evaluated,\nz-<load>-proposed with the optimiser's set."
+        },
+        "PdnTransientSummary": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "pdn-transient"
+                },
+                "extraction": {
+                    "$ref": "#/$defs/PiExtraction"
+                },
+                "loads": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/DroopLoadSummary"
+                    }
+                },
+                "converters": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/DroopConverter"
+                    }
+                },
+                "capacitors": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/CapacitorRipple"
+                    }
+                },
+                "fit": {
+                    "$ref": "#/$defs/DroopFit"
+                },
+                "findings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/Finding"
+                    }
+                }
+            },
+            "required": [
+                "kind",
+                "extraction",
+                "loads",
+                "converters",
+                "capacitors",
+                "fit",
+                "findings"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "pdn-transient result. Waveforms are series fields: v-<load> and i-<load> for\nthe step, with -release after them for the loads falling back and -worst for\nthe worst case. l-<load> with the same endings is the current of the output\ninductors that feed the load's rail, without their ripple and without loads\nthat do not step."
+        },
+        "ThermalSummary": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "thermal"
+                },
+                "ambient_c": {
+                    "type": "number"
+                },
+                "max_temperature_c": {
+                    "type": "number",
+                    "description": "Highest temperature of the board itself; junctions and cases are in components."
+                },
+                "margin_k": {
+                    "type": "number",
+                    "description": "max_temperature_c below limits.board_c; absent without that limit."
+                },
+                "verdict": {
+                    "$ref": "#/$defs/PiVerdict",
+                    "description": "The board against limits.board_c."
+                },
+                "energy_balance": {
+                    "$ref": "#/$defs/EnergyBalance"
+                },
+                "components": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ComponentTemperature"
+                    }
+                },
+                "heating": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PartHeating"
+                    },
+                    "description": "Who heats whom: one entry for each of components."
+                },
+                "nets": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/NetTemperature"
+                    }
+                },
+                "faces": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/FaceCoefficients"
+                    }
+                },
+                "sinks": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/SinkHeat"
+                    },
+                    "description": "Every mount and heatsink; absent without any."
+                },
+                "coupling": {
+                    "$ref": "#/$defs/ThermalCoupling"
+                },
+                "over_time": {
+                    "$ref": "#/$defs/ThermalOverTimeSummary",
+                    "description": "Absent without over_time in the analysis."
+                },
+                "findings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/Finding"
+                    }
+                }
+            },
+            "required": [
+                "kind",
+                "ambient_c",
+                "max_temperature_c",
+                "energy_balance",
+                "components",
+                "heating",
+                "faces"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "LoopInductanceSummary": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "loop-inductance"
+                },
+                "loops": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/LoopSummary"
+                    }
+                },
+                "converters": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ConverterLoop"
+                    },
+                    "description": "The converters' loops, in more detail than their entries in loops."
+                },
+                "findings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/Finding"
+                    }
+                }
+            },
+            "required": [
+                "kind",
+                "loops"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "SeriesField": {
+            "type": "object",
+            "properties": {
+                "discretization": {
+                    "type": "string",
+                    "const": "series"
+                },
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "quantity": {
+                    "$ref": "#/$defs/Quantity"
+                },
+                "axes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/Axis"
+                    },
+                    "minItems": 1
+                },
+                "refs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Entities the series belongs to, e.g. the port ids of a matrix entry (row then column), or a component."
+                },
+                "values": {
+                    "$ref": "#/$defs/SeriesValues"
+                }
+            },
+            "required": [
+                "discretization",
+                "id",
+                "quantity",
+                "axes",
+                "values"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Arrays over named axes, no geometry: Z(f), v(t). Values are row-major over axes (the last axis varies fastest);\ntheir count is the product of the axis lengths."
+        },
+        "PointsField": {
+            "type": "object",
+            "properties": {
+                "discretization": {
+                    "type": "string",
+                    "const": "points"
+                },
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "quantity": {
+                    "$ref": "#/$defs/Quantity"
+                },
+                "role": {
+                    "$ref": "#/$defs/PointRole"
+                },
+                "axis": {
+                    "$ref": "#/$defs/AxisName",
+                    "description": "Name of the axis axis_value is on."
+                },
+                "points": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/FieldPoint"
+                    }
+                }
+            },
+            "required": [
+                "discretization",
+                "id",
+                "quantity",
+                "role",
+                "points"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Values at positions: hot spots, suggested sites, a route."
+        },
+        "ArtifactKind": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "vtk-unstructured-grid",
+                    "description": "VTK XML unstructured grid (.vtu) of the discretization the engine solved, with per-cell values and operation_index."
+                },
+                {
+                    "type": "string",
+                    "const": "quantity-pack",
+                    "description": "Every field of one quantity in one zlib-compressed binary: a prism.sim.quantity-pack header, then its rasters and per-operation values (sim-adr-0018)."
+                },
+                {
+                    "type": "string",
+                    "const": "mesh-pack",
+                    "description": "A prism mesh pack: one slice's cells with per-cell values per frame (a pi-ac field job's plane voltage, frames v_abs and v_phase_deg; a thermal run's temperature on each conductor slice)."
+                }
+            ]
+        },
+        "DcDropRealization": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "dc-drop"
+                },
+                "settings": {
+                    "$ref": "#/$defs/DcDropSettings",
+                    "description": "The settings used, with every default the engine filled in."
+                },
+                "defaults": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/RealizedDefault"
+                    },
+                    "description": "Every value the engine filled in, by JSON Pointer."
+                },
+                "grids": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/GridRealization"
+                    }
+                },
+                "mesh": {
+                    "$ref": "#/$defs/MeshRealization"
+                },
+                "conductors": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ConductorRealization"
+                    }
+                },
+                "vias": {
+                    "$ref": "#/$defs/ViaRealization"
+                },
+                "solver": {
+                    "$ref": "#/$defs/SolverRealization"
+                },
+                "regulators": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/RegulatorRealization"
+                    },
+                    "description": "Every source that senses elsewhere than at its output."
+                },
+                "convergence_study": {
+                    "$ref": "#/$defs/ConvergenceStudyStatus"
+                }
+            },
+            "required": [
+                "kind",
+                "settings",
+                "defaults",
+                "grids",
+                "mesh",
+                "conductors",
+                "solver",
+                "convergence_study"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "PiAcRealization": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "pi-ac"
+                },
+                "settings": {
+                    "$ref": "#/$defs/PiAcSettings"
+                },
+                "defaults": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/RealizedDefault"
+                    }
+                }
+            },
+            "required": [
+                "kind",
+                "settings",
+                "defaults"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Settings used, with every default the engine filled in (sim-adr-0016)."
+        },
+        "DecouplingRealization": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "decoupling"
+                },
+                "settings": {
+                    "$ref": "#/$defs/DecouplingSettings"
+                },
+                "defaults": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/RealizedDefault"
+                    }
+                }
+            },
+            "required": [
+                "kind",
+                "settings",
+                "defaults"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "PdnTransientRealization": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "pdn-transient"
+                },
+                "settings": {
+                    "$ref": "#/$defs/PdnTransientSettings"
+                },
+                "defaults": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/RealizedDefault"
+                    }
+                }
+            },
+            "required": [
+                "kind",
+                "settings",
+                "defaults"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "ThermalRealization": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "thermal"
+                },
+                "settings": {
+                    "$ref": "#/$defs/ThermalSettings"
+                },
+                "defaults": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/RealizedDefault"
+                    }
+                },
+                "slices": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ThermalSliceRealization"
+                    }
+                },
+                "mesh": {
+                    "$ref": "#/$defs/ThermalMeshRealization"
+                },
+                "over_time": {
+                    "$ref": "#/$defs/ThermalOverTimeRealization"
+                }
+            },
+            "required": [
+                "kind",
+                "settings",
+                "defaults",
+                "slices",
+                "mesh"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "LoopInductanceRealization": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "loop-inductance"
+                },
+                "settings": {
+                    "$ref": "#/$defs/LoopInductanceSettings"
+                },
+                "defaults": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/RealizedDefault"
+                    }
+                }
+            },
+            "required": [
+                "kind",
+                "settings",
+                "defaults"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "LoadResult": {
+            "type": "object",
+            "properties": {
+                "load": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "rail": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "The rail the load draws from."
+                },
+                "min_voltage_v": {
+                    "type": "number",
+                    "description": "Lowest voltage across the load's positive pads, relative to its reference pads when it has them."
+                },
+                "max_voltage_v": {
+                    "type": "number"
+                },
+                "max_drop_v": {
+                    "type": "number",
+                    "description": "Rail voltage minus min_voltage_v."
+                },
+                "supply_drop_v": {
+                    "type": "number",
+                    "description": "The part of max_drop_v on the supply side: the rail voltage minus the lowest positive pad, over the return pads of the source holding the rail."
+                },
+                "return_drop_v": {
+                    "type": "number",
+                    "description": "The part of max_drop_v on the return side: the rise of the load's reference pads over the return pads of the source holding the rail. Present when the load has reference pads."
+                }
+            },
+            "required": [
+                "load",
+                "min_voltage_v",
+                "max_voltage_v",
+                "max_drop_v"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "SourceResult": {
+            "type": "object",
+            "properties": {
+                "source": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "current_a": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "source",
+                "current_a"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "ProbeResult": {
+            "type": "object",
+            "properties": {
+                "probe": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "voltage_v": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "probe",
+                "voltage_v"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "ConverterResult": {
+            "type": "object",
+            "properties": {
+                "converter": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "input_voltage_v": {
+                    "type": "number",
+                    "description": "Across the input terminal's positive and reference pads."
+                },
+                "input_current_a": {
+                    "type": "number"
+                },
+                "input_power_w": {
+                    "type": "number"
+                },
+                "output_voltage_v": {
+                    "type": "number",
+                    "description": "Across the output source's positive and reference pads."
+                },
+                "output_current_a": {
+                    "type": "number"
+                },
+                "output_power_w": {
+                    "type": "number"
+                },
+                "loss_w": {
+                    "type": "number",
+                    "description": "Input power minus output power: heat in the converter."
+                },
+                "iterations": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647,
+                    "description": "Solves of the coupled fixed point."
+                },
+                "converged": {
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "converter",
+                "input_voltage_v",
+                "input_current_a",
+                "input_power_w",
+                "output_voltage_v",
+                "output_current_a",
+                "output_power_w",
+                "loss_w",
+                "iterations",
+                "converged"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A converter's solved operating point; its input current follows its output power."
+        },
+        "PadResult": {
+            "type": "object",
+            "properties": {
+                "pad": {
+                    "$ref": "#/$defs/PinRefString"
+                },
+                "voltage_v": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "pad",
+                "voltage_v"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "NetResult": {
+            "type": "object",
+            "properties": {
+                "net": {
+                    "type": "string",
+                    "description": "Net name as the board names it."
+                },
+                "copper_loss_w": {
+                    "type": "number",
+                    "description": "Resistive loss in this net's copper and barrels."
+                },
+                "max_current_density_a_per_m2": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "net",
+                "copper_loss_w",
+                "max_current_density_a_per_m2"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "DcPortResult": {
+            "type": "object",
+            "properties": {
+                "port": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "voltage_v": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "port",
+                "voltage_v"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A port's DC operating voltage: the positive pads' mean minus the reference pads' mean, measured as for loads."
+        },
+        "DcPortResistance": {
+            "type": "object",
+            "properties": {
+                "ports": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/Slug"
+                    },
+                    "minItems": 1,
+                    "description": "Row and column order."
+                },
+                "r_ohm": {
+                    "type": "array",
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "number"
+                        }
+                    },
+                    "description": "Row-major, ports x ports."
+                }
+            },
+            "required": [
+                "ports",
+                "r_ohm"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "R_dc between ports, ohms: entry (i, j) is the voltage across port i per\nampere driven into port j, with every source's EMF set to zero behind its\npin resistance, loads and converter inputs open, and no remote-sense\nadjustment. Symmetric and positive semi-definite. The two-terminal\nresistance between ports i and j is r(i,i) + r(j,j) - 2 r(i,j)."
+        },
+        "DcPowerBalance": {
+            "type": "object",
+            "properties": {
+                "source_power_w": {
+                    "type": "number",
+                    "description": "Sum over source contacts of contact current times contact voltage."
+                },
+                "load_power_w": {
+                    "type": "number",
+                    "description": "Sum over load and converter-input contacts of drawn current times contact voltage."
+                },
+                "joule_loss_w": {
+                    "type": "number",
+                    "description": "Sum of the Joule loss field over copper fragments and via barrels."
+                }
+            },
+            "required": [
+                "source_power_w",
+                "load_power_w",
+                "joule_loss_w"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Terminal power against the copper's Joule loss, watts."
+        },
+        "DcChecks": {
+            "type": "object",
+            "properties": {
+                "loads": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/DcLoadCheck"
+                    }
+                },
+                "budgets": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/DropBudget"
+                    }
+                },
+                "hot_spots": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/DcHotSpot"
+                    }
+                },
+                "vias": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/DcViaCheck"
+                    }
+                },
+                "findings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/Finding"
+                    }
+                }
+            },
+            "required": [
+                "loads",
+                "budgets",
+                "hot_spots",
+                "vias",
+                "findings"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "FrequencyBand": {
+            "type": "object",
+            "properties": {
+                "f_min_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "f_max_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                }
+            },
+            "required": [
+                "f_min_hz",
+                "f_max_hz"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A frequency interval, both ends inclusive."
+        },
+        "PiExtraction": {
+            "type": "object",
+            "properties": {
+                "key": {
+                    "$ref": "#/$defs/Sha256",
+                    "description": "Key of the extraction: the bundle, rails, ports, sweep and engine."
+                },
+                "cached": {
+                    "type": "boolean",
+                    "description": "Taken from the cache, not solved by this run."
+                },
+                "ports": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                },
+                "unknowns": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "seconds": {
+                    "type": "number",
+                    "description": "Seconds the field solve took (absent when cached)."
+                }
+            },
+            "required": [
+                "key",
+                "cached",
+                "ports"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "The stored extraction a pi-ac run used."
+        },
+        "PiLoadSummary": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "part": {
+                    "type": "string"
+                },
+                "rail": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "target": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "tree_target": {
+                    "$ref": "#/$defs/PiTreeTarget",
+                    "description": "Present when the load was judged against the power tree's target."
+                },
+                "worst_margin_db": {
+                    "type": "number"
+                },
+                "worst_f_hz": {
+                    "type": "number"
+                },
+                "verdict": {
+                    "$ref": "#/$defs/PiVerdict",
+                    "description": "A rail whose regulator has no model is judged from 100 kHz up, where the capacitors hold it. unjudged: no target there."
+                }
+            },
+            "required": [
+                "id",
+                "part",
+                "rail",
+                "verdict"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "PiPartSummary": {
+            "type": "object",
+            "properties": {
+                "part": {
+                    "type": "string"
+                },
+                "site": {
+                    "type": "string",
+                    "description": "Its port in the extraction."
+                },
+                "model_id": {
+                    "type": "string",
+                    "description": "Content id of the attached model; absent for an unmodelled site (left open)."
+                },
+                "derates": {
+                    "type": "boolean"
+                },
+                "if_removed": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PiRemoval"
+                    }
+                }
+            },
+            "required": [
+                "part",
+                "site",
+                "derates",
+                "if_removed"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "PiMode": {
+            "type": "object",
+            "properties": {
+                "f_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "q": {
+                    "type": "number"
+                },
+                "port": {
+                    "type": "string",
+                    "description": "The observed port where it is strongest, and |Z| there."
+                },
+                "z_ohm": {
+                    "type": "number"
+                },
+                "antinodes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Observed ports within 3 dB of the strongest."
+                }
+            },
+            "required": [
+                "f_hz",
+                "port",
+                "z_ohm",
+                "antinodes"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "PiCoupling": {
+            "type": "object",
+            "properties": {
+                "a": {
+                    "type": "string"
+                },
+                "b": {
+                    "type": "string"
+                },
+                "z_ohm": {
+                    "type": "number"
+                },
+                "f_hz": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "a",
+                "b",
+                "z_ohm",
+                "f_hz"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "PiFinding": {
+            "type": "object",
+            "properties": {
+                "check": {
+                    "type": "string",
+                    "description": "impedance or plane_noise."
+                },
+                "kind": {
+                    "type": "string",
+                    "description": "over_target, anti_resonance, vrm_peak, redundant_part, above_validity, unmodelled_part, unmodelled_regulator, regulator_oscillates, sense_ignored, mode_at_load, coupling."
+                },
+                "severity": {
+                    "$ref": "#/$defs/PiSeverity"
+                },
+                "load": {
+                    "type": "string"
+                },
+                "at_hz": {
+                    "type": "number"
+                },
+                "band_hz": {
+                    "type": "array",
+                    "items": {
+                        "type": "number"
+                    }
+                },
+                "value_ohm": {
+                    "type": "number"
+                },
+                "limit_ohm": {
+                    "type": "number"
+                },
+                "margin_db": {
+                    "type": "number"
+                },
+                "objects": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "fixes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PiFix"
+                    }
+                }
+            },
+            "required": [
+                "check",
+                "kind",
+                "severity",
+                "objects",
+                "fixes"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "An annotation on a pi-ac result: about objects, at a frequency, with its evidence in the result's curves."
+        },
+        "PiField": {
+            "type": "object",
+            "properties": {
+                "f_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "drive": {
+                    "type": "string"
+                },
+                "ports": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PiFieldPort"
+                    }
+                }
+            },
+            "required": [
+                "f_hz",
+                "drive",
+                "ports"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A field job's ports: voltages at the pins per ampere at the drive, and currents."
+        },
+        "DecouplingScore": {
+            "type": "object",
+            "properties": {
+                "worst_margin_db": {
+                    "type": "number"
+                },
+                "worst_load": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "The load with the worst margin."
+                },
+                "worst_f_hz": {
+                    "type": "number"
+                },
+                "violation_db_decades": {
+                    "type": "number",
+                    "description": "Excess over the targets integrated over decades of frequency."
+                },
+                "met": {
+                    "type": "boolean"
+                },
+                "count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                },
+                "bom_lines": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                },
+                "cost": {
+                    "type": "number"
+                },
+                "area_mm2": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "violation_db_decades",
+                "met",
+                "count",
+                "bom_lines"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "How well a set of capacitors meets the targets."
+        },
+        "CapacitorSummary": {
+            "type": "object",
+            "properties": {
+                "component": {
+                    "$ref": "#/$defs/ComponentRefString"
+                },
+                "site": {
+                    "type": "string",
+                    "description": "Site port id in the extraction."
+                },
+                "effectiveness_db": {
+                    "type": "number",
+                    "description": "Increase of the worst mask violation if removed."
+                },
+                "violation_area_db_decade": {
+                    "type": "number",
+                    "description": "Increase of the mask-violation area if removed."
+                },
+                "idle": {
+                    "type": "boolean",
+                    "description": "Removing it changes nothing."
+                },
+                "mounted_inductance_h": {
+                    "type": "number"
+                },
+                "loop_inductance": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PortInductance"
+                    }
+                },
+                "band_of_action": {
+                    "$ref": "#/$defs/FrequencyBand"
+                },
+                "derated_capacitance_f": {
+                    "type": "number"
+                },
+                "flags": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Findings such as no-bias-derating or synthetic-site."
+                }
+            },
+            "required": [
+                "component",
+                "effectiveness_db",
+                "violation_area_db_decade",
+                "idle"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Leave-one-out metrics of one placed or proposed capacitor."
+        },
+        "DecouplingStep": {
+            "type": "object",
+            "properties": {
+                "changes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/SiteChange"
+                    },
+                    "minItems": 1,
+                    "description": "One site, or two when a part moves from one to the other."
+                },
+                "score": {
+                    "$ref": "#/$defs/DecouplingScore"
+                }
+            },
+            "required": [
+                "changes",
+                "score"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A change and the board's score after it."
+        },
+        "OptimisationSummary": {
+            "type": "object",
+            "properties": {
+                "objective": {
+                    "$ref": "#/$defs/DecouplingObjective"
+                },
+                "met": {
+                    "type": "boolean",
+                    "description": "Every target is met with the guard margin."
+                },
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/DecouplingStep"
+                    }
+                },
+                "changes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/SiteChange"
+                    },
+                    "description": "The whole proposal, as changes from the evaluated board."
+                },
+                "score": {
+                    "$ref": "#/$defs/DecouplingScore"
+                },
+                "front": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ParetoPoint"
+                    },
+                    "description": "Sets no other visited set beats on both cost and margin."
+                }
+            },
+            "required": [
+                "objective",
+                "met",
+                "steps",
+                "changes",
+                "score",
+                "front"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "Finding": {
+            "type": "object",
+            "properties": {
+                "check": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "dc, impedance, decoupling, droop, thermal or loop."
+                },
+                "kind": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Stable code, e.g. load-under-voltage, via-over-current, droop-over-limit, part-too-hot, idle-capacitor."
+                },
+                "severity": {
+                    "$ref": "#/$defs/PiSeverity"
+                },
+                "text": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "rail": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "load": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "loop": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "The loop a loop finding is about, as the summary's converters name it; the converter's id when its loop was not found."
+                },
+                "value": {
+                    "type": "number"
+                },
+                "limit": {
+                    "type": "number"
+                },
+                "unit": {
+                    "type": "string",
+                    "description": "Unit symbol of value and limit."
+                },
+                "margin_pct": {
+                    "type": "number",
+                    "description": "Distance to the limit as a share of the limit, percent; negative is a violation."
+                },
+                "at_hz": {
+                    "type": "number"
+                },
+                "at_s": {
+                    "type": "number"
+                },
+                "at": {
+                    "$ref": "#/$defs/FieldPoint"
+                },
+                "objects": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "References the finding is about: board_id:refdes, board_id:refdes.pad or board_id:net."
+                },
+                "fixes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/Fix"
+                    }
+                },
+                "assumptions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Keys of provenance entries marked assumed that this answer rests on."
+                }
+            },
+            "required": [
+                "check",
+                "kind",
+                "severity",
+                "text",
+                "objects",
+                "fixes"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One answer to a check: what, where, how far from its limit, and what would help. Values are in SI units of the check's quantity."
+        },
+        "DroopLoadSummary": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "part": {
+                    "type": "string"
+                },
+                "rail": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "start_v": {
+                    "type": "number",
+                    "description": "The voltage before the step: the DC drop's, when a DC result was given, else nominal."
+                },
+                "step": {
+                    "$ref": "#/$defs/DroopExtreme",
+                    "description": "Every load steps together, as the tree gives them."
+                },
+                "release": {
+                    "$ref": "#/$defs/DroopExtreme",
+                    "description": "Every load falls back together after its step has settled, as fast as it rose. Counted from the voltage before the step too. Absent for named stimuli."
+                },
+                "worst_case": {
+                    "$ref": "#/$defs/DroopExtreme"
+                },
+                "verdict": {
+                    "$ref": "#/$defs/PiVerdict"
+                },
+                "contributions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ResonanceContribution"
+                    }
+                }
+            },
+            "required": [
+                "id",
+                "part",
+                "rail",
+                "start_v",
+                "verdict",
+                "contributions"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "DroopConverter": {
+            "type": "object",
+            "properties": {
+                "converter": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "The converter in the power tree."
+                },
+                "component": {
+                    "$ref": "#/$defs/ComponentRefString"
+                },
+                "rail": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "bandwidth_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "What its control loop is laid out to cross over at."
+                },
+                "bandwidth_assumed": {
+                    "type": "boolean",
+                    "description": "The power tree gives no control_bandwidth_hz: a tenth of its switching frequency."
+                },
+                "crossover_hz": {
+                    "type": "number",
+                    "description": "Where the loop crosses over on this board, sensing where it does."
+                },
+                "phase_margin_deg": {
+                    "type": "number",
+                    "description": "The phase left there before it would oscillate."
+                }
+            },
+            "required": [
+                "converter",
+                "component",
+                "rail",
+                "bandwidth_hz",
+                "bandwidth_assumed"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A switching step-down converter that holds a rail in this answer, as an\naveraged model: no ripple, light-load mode, switched-off phases or current\nlimit."
+        },
+        "CapacitorRipple": {
+            "type": "object",
+            "properties": {
+                "component": {
+                    "$ref": "#/$defs/ComponentRefString"
+                },
+                "rms_current_a": {
+                    "type": "number"
+                },
+                "dissipation_w": {
+                    "type": "number"
+                },
+                "limit_a": {
+                    "type": "number"
+                },
+                "verdict": {
+                    "$ref": "#/$defs/PiVerdict"
+                }
+            },
+            "required": [
+                "component",
+                "rms_current_a",
+                "verdict"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "DroopFit": {
+            "type": "object",
+            "properties": {
+                "order": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                },
+                "f_max_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Highest frequency the model covers: one over the loads' fastest edge, above which they draw next to nothing from the board, or the extraction's validity limit when that is lower."
+                },
+                "rms_relative_error": {
+                    "type": "number"
+                },
+                "passive": {
+                    "type": "boolean"
+                },
+                "low_frequency": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "What was assumed below the first solved frequency."
+                }
+            },
+            "required": [
+                "order",
+                "f_max_hz",
+                "rms_relative_error",
+                "passive",
+                "low_frequency"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "PiVerdict": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "pass"
+                },
+                {
+                    "type": "string",
+                    "const": "fail"
+                },
+                {
+                    "type": "string",
+                    "const": "unjudged",
+                    "description": "No target, or no judged point."
+                }
+            ]
+        },
+        "EnergyBalance": {
+            "type": "object",
+            "properties": {
+                "sources_w": {
+                    "type": "number"
+                },
+                "losses_w": {
+                    "type": "number"
+                },
+                "convection_w": {
+                    "type": "number",
+                    "description": "The share of losses_w the air takes, W."
+                },
+                "radiation_w": {
+                    "type": "number",
+                    "description": "The share that leaves by radiation, W."
+                },
+                "conduction_w": {
+                    "type": "number",
+                    "description": "The share that leaves through mounts and heatsinks, W."
+                },
+                "relative_error": {
+                    "type": "number",
+                    "description": "|sources - losses| / sources; must be below 1e-6."
+                }
+            },
+            "required": [
+                "sources_w",
+                "losses_w",
+                "convection_w",
+                "radiation_w",
+                "conduction_w",
+                "relative_error"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "ComponentTemperature": {
+            "type": "object",
+            "properties": {
+                "component": {
+                    "$ref": "#/$defs/ComponentRefString"
+                },
+                "model": {
+                    "$ref": "#/$defs/ComponentThermalModelUsed"
+                },
+                "case_c": {
+                    "type": "number",
+                    "description": "Only for components with a case node."
+                },
+                "junction_c": {
+                    "type": "number",
+                    "description": "Only for components with a junction node."
+                },
+                "board_c": {
+                    "type": "number",
+                    "description": "Highest board temperature under the part."
+                },
+                "power_w": {
+                    "type": "number",
+                    "description": "Absent: the setup does not say how much heat it gives off, and it was solved with none."
+                },
+                "heat_from": {
+                    "$ref": "#/$defs/HeatOrigin"
+                },
+                "margin_k": {
+                    "type": "number",
+                    "description": "Smallest distance to the part's limits; negative is a violation. A part without a thermal model is measured at the board under it."
+                },
+                "verdict": {
+                    "$ref": "#/$defs/PiVerdict",
+                    "description": "unjudged: no limit, or a fact is missing (its heat, or the thermal model of a part that gives off heat) and the temperature known without it is within the limit."
+                }
+            },
+            "required": [
+                "component",
+                "model"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "PartHeating": {
+            "type": "object",
+            "properties": {
+                "component": {
+                    "$ref": "#/$defs/ComponentRefString"
+                },
+                "rise_k": {
+                    "type": "number"
+                },
+                "by": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PartInfluence"
+                    },
+                    "description": "Every part of components, itself too."
+                },
+                "copper_loss_k": {
+                    "type": "number",
+                    "description": "Rise by the copper loss of the coupled DC analysis; 0 without one."
+                },
+                "held_k": {
+                    "type": "number",
+                    "description": "The rest: mounts, heatsinks and surroundings that are not at ambient."
+                }
+            },
+            "required": [
+                "component",
+                "rise_k",
+                "by",
+                "copper_loss_k",
+                "held_k"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "What is behind one part's rise above ambient, at its junction, else at the hottest place of the board under it. It holds for the settled board's cooling: with much more or less heat the air cools differently."
+        },
+        "NetTemperature": {
+            "type": "object",
+            "properties": {
+                "net": {
+                    "type": "string"
+                },
+                "max_temperature_c": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "net",
+                "max_temperature_c"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "FaceCoefficients": {
+            "type": "object",
+            "properties": {
+                "face": {
+                    "$ref": "#/$defs/BoardFace"
+                },
+                "convection_w_per_m2k": {
+                    "type": "number"
+                },
+                "radiation_w_per_m2k": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "face",
+                "convection_w_per_m2k",
+                "radiation_w_per_m2k"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Realised mean boundary coefficients on one face."
+        },
+        "SinkHeat": {
+            "type": "object",
+            "properties": {
+                "mount": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "thermal_environment.mounts id."
+                },
+                "component": {
+                    "$ref": "#/$defs/ComponentRefString",
+                    "description": "The part a heatsink sits on."
+                },
+                "temperature_c": {
+                    "type": "number",
+                    "description": "What it is held at."
+                },
+                "heat_w": {
+                    "type": "number",
+                    "description": "Out of the board; negative where it heats the board."
+                },
+                "contact_max_c": {
+                    "type": "number",
+                    "description": "Highest temperature it touches."
+                }
+            },
+            "required": [
+                "temperature_c",
+                "heat_w",
+                "contact_max_c"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Heat that leaves through one mount or heatsink. Exactly one of mount and component is given."
+        },
+        "ThermalCoupling": {
+            "type": "object",
+            "properties": {
+                "iterations": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                },
+                "converged": {
+                    "type": "boolean"
+                },
+                "dc": {
+                    "$ref": "#/$defs/DcDropSummary"
+                }
+            },
+            "required": [
+                "iterations",
+                "converged",
+                "dc"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "The DC solve of a coupled run."
+        },
+        "ThermalOverTimeSummary": {
+            "type": "object",
+            "properties": {
+                "start": {
+                    "$ref": "#/$defs/ThermalStart"
+                },
+                "duration_s": {
+                    "type": "number"
+                },
+                "board": {
+                    "$ref": "#/$defs/BoardPeak"
+                },
+                "components": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ComponentPeak"
+                    }
+                },
+                "phases": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PhaseResult"
+                    }
+                },
+                "cycle_drift_k": {
+                    "type": "number",
+                    "description": "Largest change of a reported temperature from the end of the last cycle but one to the end of the last; absent unless the sequence repeats."
+                }
+            },
+            "required": [
+                "start",
+                "duration_s",
+                "board",
+                "components",
+                "phases"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "The answer to over_time."
+        },
+        "LoopSummary": {
+            "type": "object",
+            "properties": {
+                "loop": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "dc_resistance_ohm": {
+                    "type": "number"
+                },
+                "low_frequency_inductance_h": {
+                    "type": "number"
+                },
+                "high_frequency_inductance_h": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "loop",
+                "dc_resistance_ohm",
+                "low_frequency_inductance_h",
+                "high_frequency_inductance_h"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "ConverterLoop": {
+            "type": "object",
+            "properties": {
+                "loop": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "The converter's id, with -2, -3 and so on for its further phases."
+                },
+                "converter": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "topology": {
+                    "$ref": "#/$defs/LoopTopology"
+                },
+                "hot_net": {
+                    "$ref": "#/$defs/NetRefString",
+                    "description": "The rail the switch node is chopped from: the input of a buck, the output of a boost."
+                },
+                "switch_net": {
+                    "$ref": "#/$defs/NetRefString"
+                },
+                "return_net": {
+                    "$ref": "#/$defs/NetRefString"
+                },
+                "parts": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/LoopPart"
+                    }
+                },
+                "capacitors": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/LoopCapacitor"
+                    },
+                    "description": "By inductance through each alone, lowest first."
+                },
+                "shares_with_parts": {
+                    "type": "boolean",
+                    "description": "The shares include the capacitors' own impedance. Only when every one of them has a model; otherwise the copper alone divides the current."
+                },
+                "impedance": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/LoopImpedance"
+                    }
+                },
+                "limit_h": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "The power tree's limit for the loop's inductance; absent when it gives none."
+                },
+                "verdict": {
+                    "$ref": "#/$defs/PiVerdict",
+                    "description": "The inductance at the highest frequency solved against the limit; unjudged without one."
+                },
+                "switch_node_area_m2": {
+                    "type": "number",
+                    "description": "Copper of the switch node over all layers (m2)."
+                },
+                "cell_m": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Cell size at the switches and nearest capacitors (m)."
+                },
+                "branches": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                },
+                "left_out_slices": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Slices with copper of the loop's nets left out to stay within the branch budget; those nearest the parts are kept."
+                },
+                "left_out_capacitors": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ComponentRefString"
+                    },
+                    "description": "Capacitors on the same nets too far from the switches to be part of the loop."
+                },
+                "field_paths": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Paths of this loop's quantity packs: the current density at field_f_hz for one ampere of loop current, and its X and Y components in phase with that current."
+                },
+                "field_f_hz": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "loop",
+                "converter",
+                "topology",
+                "hot_net",
+                "switch_net",
+                "return_net",
+                "parts",
+                "capacitors",
+                "shares_with_parts",
+                "impedance",
+                "cell_m",
+                "branches"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "The commutation loop of one phase of a switching converter: the capacitors, the switches and the copper between them."
+        },
+        "Quantity": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]*$"
+                },
+                "unit": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Unit symbol, e.g. V, A, degC, A/m^2."
+                }
+            },
+            "required": [
+                "name",
+                "unit"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A named physical quantity. The unit is also the suffix of the name, as everywhere in prism contracts (voltage_v, temperature_c, current_density_a_per_m2)."
+        },
+        "Axis": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "$ref": "#/$defs/AxisName"
+                },
+                "unit": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Unit symbol, e.g. Hz or s."
+                },
+                "values": {
+                    "type": "array",
+                    "items": {
+                        "type": "number"
+                    },
+                    "minItems": 1
+                }
+            },
+            "required": [
+                "name",
+                "unit",
+                "values"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A named axis of a field: the values a field is given at (sim-adr-0018)."
+        },
+        "SeriesValues": {
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/RealSeriesValues"
+                },
+                {
+                    "$ref": "#/$defs/ComplexSeriesValues"
+                }
+            ]
+        },
+        "PointRole": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "hot-spot"
+                },
+                {
+                    "type": "string",
+                    "const": "suggested-site"
+                },
+                {
+                    "type": "string",
+                    "const": "path",
+                    "description": "The points in order are a route, e.g. the path of a loop's current."
+                }
+            ]
+        },
+        "AxisName": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "frequency"
+                },
+                {
+                    "type": "string",
+                    "const": "time"
+                }
+            ]
+        },
+        "FieldPoint": {
+            "type": "object",
+            "properties": {
+                "x_m": {
+                    "type": "number",
+                    "description": "Board frame, metres."
+                },
+                "y_m": {
+                    "type": "number"
+                },
+                "slice_key": {
+                    "type": "string"
+                },
+                "value": {
+                    "type": "number"
+                },
+                "axis_value": {
+                    "type": "number",
+                    "description": "Position on the field's axis."
+                },
+                "refs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Entities at the point, e.g. a component or port id."
+                }
+            },
+            "required": [
+                "x_m",
+                "y_m"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "DcDropSettings": {
+            "type": "object",
+            "properties": {
+                "lowering": {
+                    "$ref": "#/$defs/LoweringSettings"
+                },
+                "linear_solver": {
+                    "$ref": "#/$defs/LinearSolverSettings"
+                },
+                "outputs": {
+                    "$ref": "#/$defs/OutputSettings"
+                },
+                "mesh": {
+                    "$ref": "#/$defs/DcMeshSettings"
+                },
+                "copper_cleanup": {
+                    "$ref": "#/$defs/DcCopperCleanupSettings"
+                },
+                "vias": {
+                    "$ref": "#/$defs/DcViaSettings"
+                },
+                "terminals": {
+                    "$ref": "#/$defs/DcTerminalSettings"
+                },
+                "temperature": {
+                    "$ref": "#/$defs/DcTemperatureSettings"
+                },
+                "engine_options": {
+                    "$ref": "#/$defs/RecordUnknown",
+                    "description": "Engine-specific extras, keyed by engine id."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Every field is optional; the engine chooses what is left out and records what it used (sim-adr-0016)."
+        },
+        "RealizedDefault": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "JSON Pointer into the analysis settings, e.g. /mesh/accuracy_level."
+                },
+                "value": {}
+            },
+            "required": [
+                "path",
+                "value"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One setting the setup left out, and the value the engine used."
+        },
+        "GridRealization": {
+            "type": "object",
+            "properties": {
+                "group": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "slice_keys": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "minItems": 1
+                },
+                "plane_count": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "bbox_area_m2": {
+                    "type": "number",
+                    "description": "Sum of the planes' axis-aligned bounding-box areas."
+                },
+                "budget": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "pitch_target_m": {
+                    "type": "number"
+                },
+                "pitch_min_m": {
+                    "type": "number"
+                },
+                "pitch_m": {
+                    "type": "number"
+                },
+                "pitch_rule": {
+                    "$ref": "#/$defs/PitchRule"
+                },
+                "dx_m": {
+                    "type": "number"
+                },
+                "dy_m": {
+                    "type": "number"
+                },
+                "nx": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "ny": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "origin_x_m": {
+                    "type": "number"
+                },
+                "origin_y_m": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "group",
+                "slice_keys",
+                "plane_count",
+                "bbox_area_m2",
+                "budget",
+                "pitch_target_m",
+                "pitch_min_m",
+                "pitch_m",
+                "pitch_rule",
+                "dx_m",
+                "dy_m",
+                "nx",
+                "ny",
+                "origin_x_m",
+                "origin_y_m"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One shared rectilinear background grid and the planes cut on it. Lengths in metres, board frame (X right, Y down)."
+        },
+        "MeshRealization": {
+            "type": "object",
+            "properties": {
+                "accuracy_level": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                },
+                "target_count": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "final_budget": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "count_metric": {
+                    "$ref": "#/$defs/CountMetric"
+                },
+                "measured_count": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "full_cells": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "boundary_fragments": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "discarded_fragments": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Fragments discarded by the area cutoff or the minimum extent."
+                },
+                "links": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "pads": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "via_contacts": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "unknowns": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "pad_association": {
+                    "$ref": "#/$defs/PadAssociation"
+                },
+                "geometry_factor": {
+                    "$ref": "#/$defs/GeometryFactorRule"
+                },
+                "area_cutoff_m2": {
+                    "type": "number"
+                },
+                "min_extent_m": {
+                    "type": "number"
+                },
+                "min_shared_edge_m": {
+                    "type": "number"
+                },
+                "chord_tolerance_m": {
+                    "type": "number"
+                },
+                "adaptive": {
+                    "$ref": "#/$defs/AdaptiveRealization",
+                    "description": "Present when the mesh was refined adaptively."
+                },
+                "reused": {
+                    "type": "boolean",
+                    "description": "True when this run solved on a mesh an earlier run built (SimJob.mesh_cache_dir); the adaptive passes are that run's."
+                }
+            },
+            "required": [
+                "accuracy_level",
+                "target_count",
+                "final_budget",
+                "count_metric",
+                "measured_count",
+                "full_cells",
+                "boundary_fragments",
+                "discarded_fragments",
+                "links",
+                "pads",
+                "via_contacts",
+                "unknowns",
+                "pad_association",
+                "geometry_factor",
+                "area_cutoff_m2",
+                "min_extent_m",
+                "min_shared_edge_m",
+                "chord_tolerance_m"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "ConductorRealization": {
+            "type": "object",
+            "properties": {
+                "slice_key": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "thickness_m": {
+                    "type": "number"
+                },
+                "thickness_source": {
+                    "$ref": "#/$defs/RealizedSource"
+                },
+                "base_resistivity_ohm_m": {
+                    "type": "number",
+                    "description": "Resistivity at the reference temperature."
+                },
+                "resistivity_source": {
+                    "$ref": "#/$defs/RealizedSource"
+                },
+                "reference_temperature_c": {
+                    "type": "number"
+                },
+                "temperature_coefficient_per_k": {
+                    "type": "number"
+                },
+                "board_temperature_c": {
+                    "type": "number"
+                },
+                "temperature_factor": {
+                    "type": "number",
+                    "description": "1 + temperature_coefficient_per_k * (board_temperature_c - reference_temperature_c)."
+                },
+                "effective_resistivity_ohm_m": {
+                    "type": "number",
+                    "description": "temperature_factor * base_resistivity_ohm_m."
+                },
+                "sheet_resistance_ohm_per_sq": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "slice_key",
+                "thickness_m",
+                "thickness_source",
+                "base_resistivity_ohm_m",
+                "resistivity_source",
+                "reference_temperature_c",
+                "temperature_coefficient_per_k",
+                "board_temperature_c",
+                "temperature_factor",
+                "effective_resistivity_ohm_m",
+                "sheet_resistance_ohm_per_sq"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "ViaRealization": {
+            "type": "object",
+            "properties": {
+                "barrels": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Barrel segments join the via's contact on consecutive conductor slices of its span."
+                },
+                "segments": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "plating_thickness_m": {
+                    "type": "number",
+                    "description": "Plating of holes no class takes."
+                },
+                "plating_source": {
+                    "$ref": "#/$defs/RealizedSource"
+                },
+                "plating_resistivity_ohm_m": {
+                    "type": "number"
+                },
+                "pad_to_barrel": {
+                    "$ref": "#/$defs/PadToBarrel"
+                },
+                "classes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ViaClassRealization"
+                    }
+                },
+                "unclassified_barrels": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Holes no class matched; they use the plating above and no fill."
+                },
+                "backdrilled_segments": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Barrel segments removed because a back-drill bores out their plating."
+                }
+            },
+            "required": [
+                "barrels",
+                "segments",
+                "plating_thickness_m",
+                "plating_source",
+                "plating_resistivity_ohm_m",
+                "pad_to_barrel"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "SolverRealization": {
+            "type": "object",
+            "properties": {
+                "method": {
+                    "$ref": "#/$defs/LinearSolverMethod"
+                },
+                "backend": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "ordering": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "formulation": {
+                    "$ref": "#/$defs/SystemFormulation"
+                },
+                "unknowns": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "nonzeros": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "relative_residual": {
+                    "type": "number",
+                    "description": "||A x - b|| / (||A|| ||x|| + ||b||), infinity norms."
+                },
+                "max_kcl_error_a": {
+                    "type": "number",
+                    "description": "Largest current imbalance at any unknown, amperes."
+                },
+                "source_pin_resistance_ohm": {
+                    "type": "number"
+                },
+                "dropped_islands": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Connected copper with no source and no load, removed before the solve."
+                },
+                "solves": {
+                    "type": "integer",
+                    "minimum": 1
+                }
+            },
+            "required": [
+                "method",
+                "backend",
+                "ordering",
+                "formulation",
+                "unknowns",
+                "nonzeros",
+                "relative_residual",
+                "max_kcl_error_a",
+                "source_pin_resistance_ohm",
+                "dropped_islands",
+                "solves"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "RegulatorRealization": {
+            "type": "object",
+            "properties": {
+                "source": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "target_v": {
+                    "type": "number"
+                },
+                "unregulated_v": {
+                    "type": "number",
+                    "description": "The sensed voltage with every source at its rail's voltage."
+                },
+                "source_gain": {
+                    "type": "number",
+                    "description": "Source setting as a multiple of the rail voltage."
+                }
+            },
+            "required": [
+                "source",
+                "target_v",
+                "unregulated_v",
+                "source_gain"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A source held at its sense terminal: its setting is moved until the voltage there is the rail's."
+        },
+        "ConvergenceStudyStatus": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "not-run",
+                    "description": "This run solved one mesh. Its accuracy level is not backed by a convergence study."
+                }
+            ]
+        },
+        "PiAcSettings": {
+            "type": "object",
+            "properties": {
+                "f_min_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Sweep start, Hz. Default 1 kHz."
+                },
+                "f_max_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Sweep end, Hz. Default 2 GHz."
+                },
+                "points": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 2147483647,
+                    "description": "Log-spaced points; the check adds its own around the peaks between them. Default 210."
+                },
+                "derate": {
+                    "type": "boolean",
+                    "description": "Apply the parts' derating tables. Default true."
+                },
+                "board_temperature_c": {
+                    "type": "number",
+                    "description": "Board temperature for temperature derating, degrees C. Default 25."
+                },
+                "peak_prominence_db": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Least prominence of a reported peak, dB. Default 3."
+                },
+                "redundant_db": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "A part is redundant when removing it keeps the margin and costs less than this, dB. Default 0.5."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "pi-ac settings. Every field has the default it names."
+        },
+        "DecouplingSettings": {
+            "type": "object",
+            "properties": {
+                "guard_db": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Margin to keep above the target, dB. Default 0."
+                },
+                "idle_db": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "A part is idle when removing it costs less than this, dB. Default 0.5."
+                },
+                "suggestions": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647,
+                    "description": "Changes to propose, one at a time: those that take off most of a missed target, or, with every target met, parts that can go. Default 5."
+                },
+                "use_unpopulated": {
+                    "type": "boolean",
+                    "description": "Unpopulated two-pin footprints on the rail are candidate sites. Default true."
+                },
+                "changes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/SiteChange"
+                    },
+                    "description": "What-if: evaluate the board with these changes first."
+                },
+                "optimiser": {
+                    "$ref": "#/$defs/DecouplingOptimiser"
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Every field has the default it names."
+        },
+        "PdnTransientSettings": {
+            "type": "object",
+            "properties": {
+                "fit_tolerance": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "RMS relative error allowed in the model fitted to the impedance. Default 1e-3, loosened to 1e-2 at most when the parts' models allow no better."
+                },
+                "max_order": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Order limit of the fit. Default 60."
+                },
+                "max_points": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 2147483647,
+                    "description": "Cap on output samples per waveform. Default 2000."
+                },
+                "t_stop_s": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "End of the response. Absent: until the slowest pole has decayed."
+                },
+                "worst_case": {
+                    "type": "boolean",
+                    "description": "Also find the worst load pattern within each load's step size and rise time. Default true."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Every field has the default it names."
+        },
+        "ThermalSettings": {
+            "type": "object",
+            "properties": {
+                "linear_solver": {
+                    "$ref": "#/$defs/LinearSolverSettings"
+                },
+                "mesh": {
+                    "$ref": "#/$defs/ThermalMeshSettings"
+                },
+                "nonlinear": {
+                    "$ref": "#/$defs/ThermalNonlinearSettings"
+                },
+                "coupling": {
+                    "$ref": "#/$defs/CouplingSettings"
+                },
+                "over_time": {
+                    "$ref": "#/$defs/ThermalOverTimeSettings"
+                },
+                "engine_options": {
+                    "$ref": "#/$defs/RecordUnknown"
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Every field has the default it names."
+        },
+        "ThermalSliceRealization": {
+            "type": "object",
+            "properties": {
+                "slice_key": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "kind": {
+                    "$ref": "#/$defs/ThermalRowKind"
+                },
+                "thickness_m": {
+                    "type": "number"
+                },
+                "rows": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Equal sub-rows the slice was split into."
+                },
+                "conductivity_w_per_mk": {
+                    "type": "number",
+                    "description": "Copper's on a conductor slice."
+                },
+                "conductivity_z_w_per_mk": {
+                    "type": "number"
+                },
+                "volumetric_heat_capacity_j_per_m3k": {
+                    "type": "number"
+                },
+                "source": {
+                    "$ref": "#/$defs/RealizedSource",
+                    "description": "Where the conductivity came from."
+                }
+            },
+            "required": [
+                "slice_key",
+                "kind",
+                "thickness_m",
+                "rows",
+                "conductivity_w_per_mk",
+                "conductivity_z_w_per_mk",
+                "volumetric_heat_capacity_j_per_m3k",
+                "source"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One stack slice of the thermal model and the properties it was solved with."
+        },
+        "ThermalMeshRealization": {
+            "type": "object",
+            "properties": {
+                "cells": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Cells across the board, each a column of `rows` nodes."
+                },
+                "rows": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                },
+                "pitch_m": {
+                    "type": "number",
+                    "description": "Edge of an unsplit cell."
+                },
+                "smallest_cell_m": {
+                    "type": "number"
+                },
+                "passes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ThermalMeshPass"
+                    }
+                },
+                "converged": {
+                    "type": "boolean",
+                    "description": "The last refinement moved the board's and every part's temperature rise by less than the engine's tolerance."
+                }
+            },
+            "required": [
+                "cells",
+                "rows",
+                "pitch_m",
+                "smallest_cell_m",
+                "passes",
+                "converged"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "ThermalOverTimeRealization": {
+            "type": "object",
+            "properties": {
+                "steps": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "rejected": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647,
+                    "description": "Steps taken again, shorter, for their error."
+                },
+                "factorizations": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                }
+            },
+            "required": [
+                "steps",
+                "rejected",
+                "factorizations"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "LoopInductanceSettings": {
+            "type": "object",
+            "properties": {
+                "dense_max_branches": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Dense assembly and LU up to this many branches. Default 6000."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "PinRefString": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,79}:[^:.\\s]+\\.[^:\\s]+$",
+            "description": "A pad reference: board_id:refdes.pad_number, e.g. main:U1.5."
+        },
+        "DcLoadCheck": {
+            "type": "object",
+            "properties": {
+                "load": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "rail": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "voltage_v": {
+                    "type": "number"
+                },
+                "drop_v": {
+                    "type": "number"
+                },
+                "supply_drop_v": {
+                    "type": "number",
+                    "description": "The parts of drop_v lost on the way out and on the way back."
+                },
+                "return_drop_v": {
+                    "type": "number"
+                },
+                "limit_drop_v": {
+                    "type": "number"
+                },
+                "min_v": {
+                    "type": "number"
+                },
+                "margin_v": {
+                    "type": "number"
+                },
+                "verdict": {
+                    "$ref": "#/$defs/PiVerdict"
+                },
+                "worst_pin": {
+                    "$ref": "#/$defs/PinRefString"
+                }
+            },
+            "required": [
+                "load",
+                "rail",
+                "voltage_v",
+                "drop_v",
+                "supply_drop_v",
+                "return_drop_v",
+                "verdict"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One load against its voltage limits."
+        },
+        "DropBudget": {
+            "type": "object",
+            "properties": {
+                "rail": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "load": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "The load drop_v is of; absent when the rail has several loads, so only shares are given."
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/DropShare"
+                    }
+                }
+            },
+            "required": [
+                "rail",
+                "items"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "DcHotSpot": {
+            "type": "object",
+            "properties": {
+                "net": {
+                    "type": "string"
+                },
+                "slice_key": {
+                    "type": "string"
+                },
+                "peak_a_per_mm2": {
+                    "type": "number"
+                },
+                "mean_a_per_mm2": {
+                    "type": "number"
+                },
+                "area_mm2": {
+                    "type": "number"
+                },
+                "width_mm": {
+                    "type": "number"
+                },
+                "current_a": {
+                    "type": "number"
+                },
+                "at": {
+                    "$ref": "#/$defs/FieldPoint"
+                },
+                "limit_a_per_mm2": {
+                    "type": "number"
+                },
+                "verdict": {
+                    "$ref": "#/$defs/PiVerdict"
+                }
+            },
+            "required": [
+                "net",
+                "slice_key",
+                "peak_a_per_mm2",
+                "mean_a_per_mm2",
+                "area_mm2",
+                "width_mm",
+                "current_a",
+                "at",
+                "verdict"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A connected area of copper over the density limit, or among the densest when there is no limit."
+        },
+        "DcViaCheck": {
+            "type": "object",
+            "properties": {
+                "operation_index": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647,
+                    "description": "The hole's operation index in the bundle."
+                },
+                "net": {
+                    "type": "string"
+                },
+                "at": {
+                    "$ref": "#/$defs/FieldPoint"
+                },
+                "current_a": {
+                    "type": "number"
+                },
+                "limit_a": {
+                    "type": "number"
+                },
+                "crowding": {
+                    "type": "number",
+                    "description": "Current over the mean of its parallel group; above 1 it carries more than its share."
+                },
+                "verdict": {
+                    "$ref": "#/$defs/PiVerdict"
+                }
+            },
+            "required": [
+                "operation_index",
+                "net",
+                "at",
+                "current_a",
+                "verdict"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "PiTreeTarget": {
+            "type": "object",
+            "properties": {
+                "z_ohm": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "f_max_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                }
+            },
+            "required": [
+                "z_ohm",
+                "f_max_hz"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A load's target as the power tree gives it: the rail's ripple limit over the step's amplitude, up to 0.35 over the rise time."
+        },
+        "PiRemoval": {
+            "type": "object",
+            "properties": {
+                "load": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "worst_margin_db": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "load"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One load's worst margin with a part removed."
+        },
+        "PiSeverity": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "fail"
+                },
+                {
+                    "type": "string",
+                    "const": "warn"
+                },
+                {
+                    "type": "string",
+                    "const": "info"
+                }
+            ]
+        },
+        "PiFix": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string"
+                },
+                "site": {
+                    "type": "string"
+                },
+                "predicted_margin_db": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "kind",
+                "site"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A change the stored solve predicts exactly, and the margin it gives."
+        },
+        "PiFieldPort": {
+            "type": "object",
+            "properties": {
+                "port": {
+                    "type": "string"
+                },
+                "v_re": {
+                    "type": "number"
+                },
+                "v_im": {
+                    "type": "number"
+                },
+                "i_re": {
+                    "type": "number"
+                },
+                "i_im": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "port",
+                "v_re",
+                "v_im",
+                "i_re",
+                "i_im"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "ComponentRefString": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,79}:[^:.\\s]+$",
+            "description": "A component reference: board_id:refdes, e.g. main:U7."
+        },
+        "PortInductance": {
+            "type": "object",
+            "properties": {
+                "port": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "inductance_h": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "port",
+                "inductance_h"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "SiteChange": {
+            "type": "object",
+            "properties": {
+                "site": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The site's reference designator."
+                },
+                "part": {
+                    "$ref": "#/$defs/Slug",
+                    "description": "A library part's id. Absent with no `like`: the site is emptied."
+                },
+                "like": {
+                    "type": "string",
+                    "description": "A part on the board whose model is used."
+                }
+            },
+            "required": [
+                "site"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "What to put on a site: a library part, a fitted part's designator to copy, or nothing."
+        },
+        "DecouplingObjective": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "min-cost",
+                    "description": "Meet every load's target at minimum cost, in priority order."
+                },
+                {
+                    "type": "string",
+                    "const": "min-violation",
+                    "description": "With at most `count` parts, the best worst margin."
+                }
+            ]
+        },
+        "ParetoPoint": {
+            "type": "object",
+            "properties": {
+                "changes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/SiteChange"
+                    }
+                },
+                "score": {
+                    "$ref": "#/$defs/DecouplingScore"
+                }
+            },
+            "required": [
+                "changes",
+                "score"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "Fix": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "For example add-capacitor, remove-capacitor, swap-capacitor, widen, add-via."
+                },
+                "objects": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "What to do, in one plain sentence."
+                },
+                "value": {
+                    "type": "number",
+                    "description": "The finding's value after it."
+                },
+                "estimate": {
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "kind",
+                "objects",
+                "text",
+                "estimate"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A change and the outcome predicted for it, exact when the stored solve covers it, else a first-order estimate."
+        },
+        "DroopExtreme": {
+            "type": "object",
+            "properties": {
+                "min_v": {
+                    "type": "number"
+                },
+                "max_v": {
+                    "type": "number"
+                },
+                "droop_v": {
+                    "type": "number",
+                    "description": "Largest dip below and rise above the voltage before the step."
+                },
+                "overshoot_v": {
+                    "type": "number"
+                },
+                "t_min_s": {
+                    "type": "number"
+                },
+                "t_max_s": {
+                    "type": "number"
+                },
+                "margin_v": {
+                    "type": "number",
+                    "description": "Smallest distance to the limits; negative is a violation."
+                },
+                "converter_limited_s": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "How long a converter of the rail ran its inductor's current up or down as fast as its input and output voltage let it, and still fell behind its control loop. 0 when it kept up; absent on a rail without such a model."
+                }
+            },
+            "required": [
+                "min_v",
+                "max_v",
+                "droop_v",
+                "overshoot_v"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "The rail's extremes at one load. Voltages include the DC voltage used."
+        },
+        "ResonanceContribution": {
+            "type": "object",
+            "properties": {
+                "frequency_hz": {
+                    "type": "number"
+                },
+                "q": {
+                    "type": "number"
+                },
+                "share": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "frequency_hz",
+                "q",
+                "share"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Approximate share of one conjugate pole pair in the integral of |h|."
+        },
+        "ComponentThermalModelUsed": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "uniform"
+                },
+                {
+                    "type": "string",
+                    "const": "two-resistor"
+                },
+                {
+                    "type": "string",
+                    "const": "pad-resolved"
+                }
+            ]
+        },
+        "HeatOrigin": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "override",
+                    "description": "The analysis's heat_sources."
+                },
+                {
+                    "type": "string",
+                    "const": "dissipation",
+                    "description": "part_facts.dissipation_w."
+                },
+                {
+                    "type": "string",
+                    "const": "loads",
+                    "description": "Its loads: rail voltage times current."
+                },
+                {
+                    "type": "string",
+                    "const": "converter",
+                    "description": "Its converters' loss."
+                }
+            ],
+            "description": "Which rule gave a part's heat (sim-adr-0023)."
+        },
+        "PartInfluence": {
+            "type": "object",
+            "properties": {
+                "component": {
+                    "$ref": "#/$defs/ComponentRefString"
+                },
+                "k_per_w": {
+                    "type": "number",
+                    "description": "Rise per watt in this part."
+                },
+                "rise_k": {
+                    "type": "number",
+                    "description": "Rise by the heat this part gives off now; 0 where that is unknown."
+                }
+            },
+            "required": [
+                "component",
+                "k_per_w",
+                "rise_k"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "How much one part's heat warms another place."
+        },
+        "BoardFace": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "top"
+                },
+                {
+                    "type": "string",
+                    "const": "bottom"
+                },
+                {
+                    "type": "string",
+                    "const": "edges"
+                }
+            ]
+        },
+        "ThermalStart": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "ambient",
+                    "description": "Everything at ambient_c: just switched on."
+                },
+                {
+                    "type": "string",
+                    "const": "steady",
+                    "description": "The steady state of the setup as it stands."
+                },
+                {
+                    "type": "string",
+                    "const": "average",
+                    "description": "The steady state of the phases' mean heat and surroundings: a cycle that has been running for long."
+                }
+            ]
+        },
+        "BoardPeak": {
+            "type": "object",
+            "properties": {
+                "max_temperature_c": {
+                    "type": "number"
+                },
+                "at_s": {
+                    "type": "number",
+                    "description": "When it is reached, from the start."
+                },
+                "margin_k": {
+                    "type": "number",
+                    "description": "Below limits.board_c; absent without that limit."
+                },
+                "verdict": {
+                    "$ref": "#/$defs/PiVerdict"
+                },
+                "over_limit_from_s": {
+                    "type": "number",
+                    "description": "When it first passes the limit; absent when it does not."
+                }
+            },
+            "required": [
+                "max_temperature_c",
+                "at_s"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "The board's highest temperature over time."
+        },
+        "ComponentPeak": {
+            "type": "object",
+            "properties": {
+                "component": {
+                    "$ref": "#/$defs/ComponentRefString"
+                },
+                "case_c": {
+                    "type": "number",
+                    "description": "Only for components with a case node."
+                },
+                "junction_c": {
+                    "type": "number",
+                    "description": "Only for components with a junction node."
+                },
+                "board_c": {
+                    "type": "number",
+                    "description": "Highest board temperature under the part."
+                },
+                "at_s": {
+                    "type": "number",
+                    "description": "When the hottest of these is reached, from the start."
+                },
+                "margin_k": {
+                    "type": "number"
+                },
+                "verdict": {
+                    "$ref": "#/$defs/PiVerdict"
+                },
+                "over_limit_from_s": {
+                    "type": "number",
+                    "description": "When it first passes a limit; absent when it does not."
+                }
+            },
+            "required": [
+                "component",
+                "board_c",
+                "at_s"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A part's highest temperatures over time, against the same limits as the steady ones."
+        },
+        "PhaseResult": {
+            "type": "object",
+            "properties": {
+                "phase": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "start_s": {
+                    "type": "number"
+                },
+                "end_s": {
+                    "type": "number"
+                },
+                "heat_w": {
+                    "type": "number",
+                    "description": "Heat given off at its end by the parts and the copper, W."
+                },
+                "board_c": {
+                    "type": "number",
+                    "description": "The board's highest temperature at its end."
+                }
+            },
+            "required": [
+                "phase",
+                "start_s",
+                "end_s",
+                "heat_w",
+                "board_c"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One phase as it was run, the last time when the sequence repeats."
+        },
+        "LoopTopology": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "buck",
+                    "description": "The loop is on the input: input capacitors and both switches."
+                },
+                {
+                    "type": "string",
+                    "const": "boost",
+                    "description": "The loop is on the output: output capacitors and both switches."
+                }
+            ]
+        },
+        "NetRefString": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,79}:\\S(.*\\S)?$",
+            "description": "A net reference: board_id:net_key, e.g. main:+3V3."
+        },
+        "LoopPart": {
+            "type": "object",
+            "properties": {
+                "component": {
+                    "$ref": "#/$defs/ComponentRefString"
+                },
+                "role": {
+                    "$ref": "#/$defs/LoopPartRole"
+                },
+                "share_pct": {
+                    "type": "number",
+                    "description": "Percent of the loop current, for switches in parallel."
+                }
+            },
+            "required": [
+                "component",
+                "role"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A part of a loop other than its capacitors, with its share of the loop current at the frequency of the current field."
+        },
+        "LoopCapacitor": {
+            "type": "object",
+            "properties": {
+                "component": {
+                    "$ref": "#/$defs/ComponentRefString"
+                },
+                "distance_m": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Shortest distance between its pads and the switches' in the plane of the board (m). It is 0 for a part on the other side, under the switches."
+                },
+                "inductance_h": {
+                    "type": "number",
+                    "description": "The copper loop through this capacitor alone, at the highest frequency solved."
+                },
+                "resistance_ohm": {
+                    "type": "number"
+                },
+                "if_removed_h": {
+                    "type": "number",
+                    "description": "The loop's inductance without this capacitor, at the same frequency; absent for the only one."
+                },
+                "modelled": {
+                    "type": "boolean",
+                    "description": "The setup has an impedance model of the part."
+                },
+                "shares": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/LoopShare"
+                    }
+                }
+            },
+            "required": [
+                "component",
+                "distance_m",
+                "inductance_h",
+                "resistance_ohm",
+                "modelled",
+                "shares"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "LoopImpedance": {
+            "type": "object",
+            "properties": {
+                "f_hz": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "resistance_ohm": {
+                    "type": "number"
+                },
+                "inductance_h": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "f_hz",
+                "resistance_ohm",
+                "inductance_h"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "The copper of a loop at one frequency, with every part standing as a flat short between its pads. What a part's own body adds to that is not in it."
+        },
+        "RealSeriesValues": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "real"
+                },
+                "values": {
+                    "type": "array",
+                    "items": {
+                        "type": "number"
+                    }
+                }
+            },
+            "required": [
+                "type",
+                "values"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "ComplexSeriesValues": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "complex"
+                },
+                "re": {
+                    "type": "array",
+                    "items": {
+                        "type": "number"
+                    }
+                },
+                "im": {
+                    "type": "array",
+                    "items": {
+                        "type": "number"
+                    }
+                }
+            },
+            "required": [
+                "type",
+                "re",
+                "im"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "LoweringSettings": {
+            "type": "object",
+            "properties": {
+                "chord_tolerance_um": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "min_feature_um": {
+                    "type": "number",
+                    "minimum": 0
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Shared: how analytic geometry is flattened for the solver."
+        },
+        "LinearSolverSettings": {
+            "type": "object",
+            "properties": {
+                "method": {
+                    "$ref": "#/$defs/LinearSolverMethod"
+                },
+                "backend": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "ordering": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "preconditioner": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "tolerance": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "max_iterations": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Shared: the sparse linear solve."
+        },
+        "OutputSettings": {
+            "type": "object",
+            "properties": {
+                "fields": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/OutputField"
+                    }
+                },
+                "field_pitch_um": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "via_currents": {
+                    "type": "boolean"
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Shared: what the result writes."
+        },
+        "DcMeshSettings": {
+            "type": "object",
+            "properties": {
+                "accuracy_level": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 16,
+                    "description": "Grid engines: mesh resolution level. It sets the nominal minimum pitch\n25.4 um / 2^max(level - 1, 0) and selects the cell budget. It is not a\nsolver tolerance and carries no accuracy guarantee by itself."
+                },
+                "max_element_um": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "min_element_um": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "min_angle_deg": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "exclusiveMaximum": 60
+                },
+                "refine_near_terminals": {
+                    "type": "boolean"
+                },
+                "refine_near_vias": {
+                    "type": "boolean"
+                },
+                "adaptive": {
+                    "type": "boolean",
+                    "description": "Grid engines: solution-adaptive refinement. The grid starts at one\nsixty-fourth of the accuracy level's budget; each pass splits\nthe cells carrying half of the estimated energy error, each net's error\nread against that net's own loss, until the drops have converged\n(convergence_tolerance), or the unknowns reach that budget,\nmax_adaptive_passes, or target_error."
+                },
+                "max_adaptive_passes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Solves, the first uniform one included."
+                },
+                "target_error": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Stop once the worst net's relative energy-error estimate is at or below this."
+                },
+                "convergence_tolerance": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 1,
+                    "description": "Stop once, for two passes running, no load's drop and no converter\ninput's drop moved by more than this share of the largest drop on the\nboard since the pass before: 0.03 is 3 %. Default 0.03."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "dc-drop: the conductor mesh. Triangle engines read the element fields; grid engines read accuracy_level and the refinement fields."
+        },
+        "DcCopperCleanupSettings": {
+            "type": "object",
+            "properties": {
+                "drop_floating_islands": {
+                    "type": "boolean"
+                },
+                "min_neck_um": {
+                    "type": "number",
+                    "minimum": 0
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "dc-drop: copper the solver keeps."
+        },
+        "DcViaSettings": {
+            "type": "object",
+            "properties": {
+                "plating_um": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Barrel plating thickness; KiCad does not record it. A class's plating_um wins over it."
+                },
+                "pad_to_barrel": {
+                    "$ref": "#/$defs/PadToBarrel"
+                },
+                "merge_arrays": {
+                    "type": "boolean"
+                },
+                "classes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/DcViaClass"
+                    },
+                    "description": "Hole classes, tried in order; a hole takes the first class it matches."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "dc-drop: plated holes."
+        },
+        "DcTerminalSettings": {
+            "type": "object",
+            "properties": {
+                "contact": {
+                    "$ref": "#/$defs/TerminalContact"
+                },
+                "source_pin_resistance_ohm": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Series resistance between each source pad and its ideal supply voltage."
+                },
+                "pad_association": {
+                    "$ref": "#/$defs/PadAssociation",
+                    "description": "Grid engines: which mesh pieces a pad's node takes."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "dc-drop: how terminals attach to copper."
+        },
+        "DcTemperatureSettings": {
+            "type": "object",
+            "properties": {
+                "board_c": {
+                    "type": "number"
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "dc-drop: uniform board temperature when not coupled to thermal."
+        },
+        "RecordUnknown": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {}
+        },
+        "PitchRule": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "nominal-minimum",
+                    "description": "The nominal minimum pitch was coarse enough for the budget."
+                },
+                {
+                    "type": "string",
+                    "const": "budget",
+                    "description": "The nominal minimum pitch would exceed the budget, so the budget pitch was used."
+                }
+            ]
+        },
+        "CountMetric": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "electrical-unknowns",
+                    "description": "Electrical unknowns: pad unknowns, via contact unknowns, and unmerged fragments."
+                }
+            ]
+        },
+        "PadAssociation": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "touch",
+                    "description": "Every piece the pad touches."
+                },
+                {
+                    "type": "string",
+                    "const": "majority",
+                    "description": "Pieces at least half covered by the pad, or the one it covers most; the pad no longer grows with the cell size."
+                }
+            ]
+        },
+        "GeometryFactorRule": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "normal-distance-over-shared-edge",
+                    "description": "alpha(i->j) = normal distance from i's centroid to the shared edge line / shared edge length."
+                }
+            ]
+        },
+        "AdaptiveRealization": {
+            "type": "object",
+            "properties": {
+                "start_budget": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "max_unknowns": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "max_passes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                },
+                "target_error": {
+                    "type": "number"
+                },
+                "convergence_tolerance": {
+                    "type": "number"
+                },
+                "bulk_fraction": {
+                    "type": "number"
+                },
+                "min_cell_m": {
+                    "type": "number"
+                },
+                "max_jump": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Largest refinement-level difference allowed across a cell side; 1 is 2:1 balance."
+                },
+                "merge": {
+                    "type": "boolean",
+                    "description": "Whether low-error families of leaves were merged back."
+                },
+                "indicator": {
+                    "$ref": "#/$defs/RefinementIndicator"
+                },
+                "hanging_faces": {
+                    "$ref": "#/$defs/HangingFaceRule"
+                },
+                "passes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/AdaptivePass"
+                    }
+                },
+                "stop": {
+                    "$ref": "#/$defs/AdaptiveStop"
+                }
+            },
+            "required": [
+                "start_budget",
+                "max_unknowns",
+                "max_passes",
+                "bulk_fraction",
+                "min_cell_m",
+                "indicator",
+                "hanging_faces",
+                "passes",
+                "stop"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "RealizedSource": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "setup",
+                    "description": "The setup gave it."
+                },
+                {
+                    "type": "string",
+                    "const": "bundle",
+                    "description": "The bundle's stackup gave it."
+                },
+                {
+                    "type": "string",
+                    "const": "engine-default",
+                    "description": "The setup left it out and the engine chose it."
+                }
+            ],
+            "description": "Where a realized value came from."
+        },
+        "PadToBarrel": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "annular-ring",
+                    "description": "The plating meets only the copper on the drill wall; the land's spreading resistance is meshed."
+                },
+                {
+                    "type": "string",
+                    "const": "ideal",
+                    "description": "Every piece of the via's land on a slice is one node."
+                }
+            ]
+        },
+        "ViaClassRealization": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "barrels": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "plating_thickness_m": {
+                    "type": "number"
+                },
+                "plating_source": {
+                    "$ref": "#/$defs/RealizedSource"
+                },
+                "plating_resistivity_ohm_m": {
+                    "type": "number"
+                },
+                "fill": {
+                    "$ref": "#/$defs/ViaFillKind"
+                },
+                "fill_resistivity_ohm_m": {
+                    "type": "number",
+                    "description": "Core resistivity with the temperature factor; conductive fill only."
+                }
+            },
+            "required": [
+                "id",
+                "barrels",
+                "plating_thickness_m",
+                "plating_source",
+                "plating_resistivity_ohm_m",
+                "fill"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "LinearSolverMethod": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "direct"
+                },
+                {
+                    "type": "string",
+                    "const": "iterative"
+                }
+            ]
+        },
+        "SystemFormulation": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "negative-laplacian-shunt",
+                    "description": "Nodal conductance matrix with the negative graph-Laplacian sign; sources are shunts -1/R on the diagonal and -V/R on the right-hand side."
+                }
+            ]
+        },
+        "DecouplingOptimiser": {
+            "type": "object",
+            "properties": {
+                "objective": {
+                    "$ref": "#/$defs/DecouplingObjective",
+                    "description": "Default min-cost."
+                },
+                "existing": {
+                    "$ref": "#/$defs/ExistingParts",
+                    "description": "Default removable."
+                },
+                "parts": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/Slug"
+                    },
+                    "minItems": 1,
+                    "description": "Library parts allowed. Absent: all of them."
+                },
+                "max_count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647,
+                    "description": "Absent: no limit."
+                },
+                "max_bom_lines": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Absent: no limit."
+                },
+                "priority": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/CostTerm"
+                    },
+                    "minItems": 1,
+                    "description": "min-cost: the cost order. Default count, then bom-lines."
+                },
+                "count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647,
+                    "description": "min-violation: the part limit; required for it."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Present: search for a better set of capacitors."
+        },
+        "ThermalMeshSettings": {
+            "type": "object",
+            "properties": {
+                "min_cells_across_footprint": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Footprints span at least this many cells across their short side. Default 4."
+                },
+                "source_power_fraction": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 1,
+                    "description": "Split a cell holding more than this share of total Joule power. Absent: the engine's, recorded in the realization."
+                },
+                "gradient_tolerance_k": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Split where the recovered temperature-gradient jump exceeds this. Absent: the engine's, recorded in the realization."
+                },
+                "coverage_low": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "description": "Copper-contrast refinement applies between these coverages. Default 0.1."
+                },
+                "coverage_high": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "description": "Default 0.9."
+                },
+                "coverage_contrast": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "description": "Neighbour coverage difference that triggers contrast refinement. Default 0.5."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "ThermalNonlinearSettings": {
+            "type": "object",
+            "properties": {
+                "tolerance_k": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Stop when max |dT| is below this. Default 0.05 K."
+                },
+                "relaxation": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 1,
+                    "description": "Boundary coefficient under-relaxation on sign change. Default 0.7."
+                },
+                "initial_rise_k": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "First estimate above ambient. Default 20 K."
+                },
+                "max_iterations": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Reaching it is a failed result. Default 50."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "CouplingSettings": {
+            "type": "object",
+            "properties": {
+                "mode": {
+                    "$ref": "#/$defs/CouplingMode",
+                    "description": "Default two-way."
+                },
+                "relaxation": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 1,
+                    "description": "Fragment temperature relaxation, halved on a non-monotone residual. Default 1.0."
+                },
+                "voltage_tolerance": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Stop when load voltages change less than this share. Default 1e-4."
+                },
+                "max_iterations": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Reaching it is a failed result. Default 20."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "How the DC solve and the temperatures are iterated."
+        },
+        "ThermalOverTimeSettings": {
+            "type": "object",
+            "properties": {
+                "tolerance_k": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Largest error one time step may make, K. Absent: the engine's, recorded in the realization."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "ThermalRowKind": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "conductor"
+                },
+                {
+                    "type": "string",
+                    "const": "dielectric"
+                },
+                {
+                    "type": "string",
+                    "const": "solder-mask"
+                }
+            ]
+        },
+        "ThermalMeshPass": {
+            "type": "object",
+            "properties": {
+                "cells": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                },
+                "max_temperature_c": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "cells",
+                "max_temperature_c"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One mesh of the refinement and the highest temperature solved on it."
+        },
+        "DropShare": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "$ref": "#/$defs/DropElement"
+                },
+                "path": {
+                    "$ref": "#/$defs/DropPath"
+                },
+                "name": {
+                    "type": "string",
+                    "description": "The slice key, the series part, or the via's hole as board_id:hole-<operation index>."
+                },
+                "drop_v": {
+                    "type": "number"
+                },
+                "share": {
+                    "type": "number",
+                    "description": "Share of the rail's copper loss, 0 to 1."
+                },
+                "at": {
+                    "$ref": "#/$defs/FieldPoint"
+                }
+            },
+            "required": [
+                "kind",
+                "path",
+                "name",
+                "share"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One element's part of a rail's drop."
+        },
+        "LoopPartRole": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "high-side"
+                },
+                {
+                    "type": "string",
+                    "const": "low-side"
+                },
+                {
+                    "type": "string",
+                    "const": "switch-pair",
+                    "description": "Both switches in one package."
+                },
+                {
+                    "type": "string",
+                    "const": "inductor",
+                    "description": "On the switch node, outside the loop."
+                }
+            ]
+        },
+        "LoopShare": {
+            "type": "object",
+            "properties": {
+                "f_hz": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "percent": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "phase_deg": {
+                    "type": "number",
+                    "description": "Phase against the loop current."
+                }
+            },
+            "required": [
+                "f_hz",
+                "percent",
+                "phase_deg"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One capacitor's part of the loop current at one frequency. Shares can exceed 100 when capacitors resonate against each other."
+        },
+        "OutputField": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "voltage"
+                },
+                {
+                    "type": "string",
+                    "const": "current-density"
+                },
+                {
+                    "type": "string",
+                    "const": "power-density"
+                },
+                {
+                    "type": "string",
+                    "const": "joule-loss",
+                    "description": "Ohmic loss per unit copper area (joule_loss_w_per_m2) on each slice, the per-via barrel loss (via_power_w), and the summary's power_balance."
+                }
+            ]
+        },
+        "DcViaClass": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "match": {
+                    "$ref": "#/$defs/DcViaMatch"
+                },
+                "plating_um": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "plating_conductivity_s_per_m": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Plating conductivity at the reference temperature; engine-default copper when absent."
+                },
+                "fill": {
+                    "$ref": "#/$defs/DcViaFill"
+                }
+            },
+            "required": [
+                "id"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "dc-drop: properties of a group of plated holes."
+        },
+        "TerminalContact": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "ideal-pad",
+                    "description": "Each pad is one equipotential node."
+                },
+                {
+                    "type": "string",
+                    "const": "distributed",
+                    "description": "Current enters over the pad's copper area."
+                }
+            ]
+        },
+        "RefinementIndicator": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "recovered-gradient-energy",
+                    "description": "Recovered-gradient energy error on every link, plus the energy contact merges hide in their uncovered copper."
+                }
+            ]
+        },
+        "HangingFaceRule": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "weighted-mean-coupling",
+                    "description": "A coarse cell couples to the conductance-weighted mean of the finer cells across a side."
+                }
+            ]
+        },
+        "AdaptivePass": {
+            "type": "object",
+            "properties": {
+                "unknowns": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "max_level": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647,
+                    "description": "Deepest quadtree level; 0 is the background grid."
+                },
+                "relative_estimate": {
+                    "type": "number",
+                    "description": "Square root of the indicator total over the copper loss: an estimate, not a bound."
+                },
+                "split_cells": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Cells split after this pass."
+                },
+                "merged_cells": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Families of four leaves merged back after this pass."
+                },
+                "max_drop_change": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Largest change of a load's or converter input's drop since the previous pass, as a share of the largest drop."
+                }
+            },
+            "required": [
+                "unknowns",
+                "max_level",
+                "relative_estimate",
+                "split_cells"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "AdaptiveStop": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "target-error"
+                },
+                {
+                    "type": "string",
+                    "const": "converged",
+                    "description": "The drops moved less than convergence_tolerance on two passes running."
+                },
+                {
+                    "type": "string",
+                    "const": "unknown-budget"
+                },
+                {
+                    "type": "string",
+                    "const": "max-passes"
+                },
+                {
+                    "type": "string",
+                    "const": "nothing-to-refine",
+                    "description": "Every remaining cell was at the smallest size."
+                }
+            ]
+        },
+        "ViaFillKind": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "none",
+                    "description": "Empty, or filled with something that carries no current."
+                },
+                {
+                    "type": "string",
+                    "const": "non-conductive",
+                    "description": "Resin or another non-conductive plug: no current, recorded for thermal use."
+                },
+                {
+                    "type": "string",
+                    "const": "conductive",
+                    "description": "A conductive core (copper, silver epoxy) in parallel with the plating."
+                }
+            ]
+        },
+        "ExistingParts": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "fixed",
+                    "description": "The fitted parts stay; parts are only added."
+                },
+                {
+                    "type": "string",
+                    "const": "swappable"
+                },
+                {
+                    "type": "string",
+                    "const": "removable"
+                }
+            ]
+        },
+        "CostTerm": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "count"
+                },
+                {
+                    "type": "string",
+                    "const": "bom-lines"
+                },
+                {
+                    "type": "string",
+                    "const": "area"
+                },
+                {
+                    "type": "string",
+                    "const": "cost"
+                }
+            ]
+        },
+        "CouplingMode": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "two-way"
+                },
+                {
+                    "type": "string",
+                    "const": "one-way",
+                    "description": "DC once, then thermal; resistivity is not updated."
+                }
+            ]
+        },
+        "DropElement": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "copper"
+                },
+                {
+                    "type": "string",
+                    "const": "via"
+                },
+                {
+                    "type": "string",
+                    "const": "series"
+                }
+            ]
+        },
+        "DropPath": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "supply"
+                },
+                {
+                    "type": "string",
+                    "const": "return"
+                }
+            ]
+        },
+        "DcViaMatch": {
+            "type": "object",
+            "properties": {
+                "sources": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ViaSource"
+                    }
+                },
+                "spans": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ViaSpan"
+                    }
+                },
+                "min_layers": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 2147483647,
+                    "description": "Number of conductor slices the plating spans, inclusive bounds."
+                },
+                "max_layers": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 2147483647
+                },
+                "min_drill_um": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Finished hole diameter bounds, inclusive."
+                },
+                "max_drill_um": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "nets": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Net names or keys."
+                },
+                "filled": {
+                    "type": "boolean",
+                    "description": "The bundle's filled flag."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Which holes a via class takes. Every given field must match; an empty match takes every plated hole."
+        },
+        "DcViaFill": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "$ref": "#/$defs/ViaFillKind"
+                },
+                "conductivity_s_per_m": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Core conductivity at the reference temperature; required for conductive fill."
+                }
+            },
+            "required": [
+                "kind"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "ViaSource": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "via",
+                    "description": "A free via."
+                },
+                {
+                    "type": "string",
+                    "const": "pad",
+                    "description": "The hole of a plated through-hole pad."
+                }
+            ]
+        },
+        "ViaSpan": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "through",
+                    "description": "From the first conductor slice to the last."
+                },
+                {
+                    "type": "string",
+                    "const": "blind",
+                    "description": "From one outer conductor slice to an inner one."
+                },
+                {
+                    "type": "string",
+                    "const": "buried",
+                    "description": "Between inner conductor slices only."
+                }
+            ]
+        }
+    }
+}

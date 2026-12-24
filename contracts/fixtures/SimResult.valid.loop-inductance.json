@@ -1,0 +1,193 @@
+{
+  "schema": "prism.sim.result",
+  "version": "a0",
+  "job_id": "job-0001",
+  "status": "succeeded",
+  "engine": {
+    "id": "peec-loop",
+    "engine_version": "0.1.0",
+    "runner": "process"
+  },
+  "summary": {
+    "kind": "loop-inductance",
+    "loops": [
+      {
+        "loop": "input",
+        "dc_resistance_ohm": 0.0031,
+        "low_frequency_inductance_h": 2.4e-09,
+        "high_frequency_inductance_h": 1.9e-09
+      },
+      {
+        "loop": "u3",
+        "dc_resistance_ohm": 0.0021,
+        "low_frequency_inductance_h": 1.6e-09,
+        "high_frequency_inductance_h": 1.1e-09
+      }
+    ],
+    "converters": [
+      {
+        "loop": "u3",
+        "converter": "u3",
+        "topology": "buck",
+        "hot_net": "main:+12V",
+        "switch_net": "main:SW",
+        "return_net": "main:GND",
+        "parts": [
+          {
+            "component": "main:U3",
+            "role": "switch-pair",
+            "share_pct": 100.0
+          },
+          {
+            "component": "main:L1",
+            "role": "inductor"
+          }
+        ],
+        "capacitors": [
+          {
+            "component": "main:C1",
+            "distance_m": 0.0009,
+            "inductance_h": 1.2e-09,
+            "resistance_ohm": 0.004,
+            "if_removed_h": 2.6e-09,
+            "modelled": true,
+            "shares": [
+              {
+                "f_hz": 500000.0,
+                "percent": 61.0,
+                "phase_deg": 2.5
+              },
+              {
+                "f_hz": 50000000.0,
+                "percent": 92.0,
+                "phase_deg": -0.4
+              }
+            ]
+          },
+          {
+            "component": "main:C2",
+            "distance_m": 0.0041,
+            "inductance_h": 2.6e-09,
+            "resistance_ohm": 0.006,
+            "if_removed_h": 1.2e-09,
+            "modelled": true,
+            "shares": [
+              {
+                "f_hz": 500000.0,
+                "percent": 39.0,
+                "phase_deg": -3.9
+              },
+              {
+                "f_hz": 50000000.0,
+                "percent": 8.0,
+                "phase_deg": 4.1
+              }
+            ]
+          }
+        ],
+        "shares_with_parts": true,
+        "impedance": [
+          {
+            "f_hz": 0,
+            "resistance_ohm": 0.0021,
+            "inductance_h": 1.6e-09
+          },
+          {
+            "f_hz": 500000.0,
+            "resistance_ohm": 0.0028,
+            "inductance_h": 1.3e-09
+          },
+          {
+            "f_hz": 50000000.0,
+            "resistance_ohm": 0.0181,
+            "inductance_h": 1.1e-09
+          }
+        ],
+        "limit_h": 1e-09,
+        "verdict": "fail",
+        "switch_node_area_m2": 2.4e-05,
+        "cell_m": 0.00012,
+        "branches": 4210,
+        "left_out_slices": [
+          "copper.in4"
+        ],
+        "left_out_capacitors": [
+          "main:C40"
+        ],
+        "field_paths": [
+          "out/loop/u3/current_density_a_per_m2.qpack"
+        ],
+        "field_f_hz": 500000.0
+      }
+    ],
+    "findings": [
+      {
+        "check": "loop",
+        "kind": "few-return-vias",
+        "severity": "warn",
+        "text": "Three more vias at the capacitors' return pads would lower the loop from 1.10 nH to 0.92 nH.",
+        "loop": "u3",
+        "value": 1.1e-09,
+        "unit": "H",
+        "at_hz": 50000000.0,
+        "objects": [
+          "main:U3",
+          "main:C1"
+        ],
+        "fixes": [
+          {
+            "kind": "add-via",
+            "objects": [
+              "main:GND"
+            ],
+            "text": "Add 3 vias at the marked places.",
+            "value": 9.2e-10,
+            "estimate": false
+          }
+        ]
+      }
+    ]
+  },
+  "artifacts": [],
+  "bundle": {
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "board_id": "main"
+  },
+  "setup": {
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "analysis_id": "hot-loop"
+  },
+  "realization": {
+    "kind": "loop-inductance",
+    "settings": {},
+    "defaults": [
+      {
+        "path": "/arc_max_angle_deg",
+        "value": 15
+      }
+    ]
+  },
+  "fields": [
+    {
+      "discretization": "points",
+      "id": "path-u3",
+      "quantity": {
+        "name": "loop_path",
+        "unit": "1"
+      },
+      "role": "path",
+      "points": [
+        {
+          "x_m": 0.1,
+          "y_m": 0.05,
+          "slice_key": "copper.f"
+        },
+        {
+          "x_m": 0.101,
+          "y_m": 0.05,
+          "slice_key": "copper.f"
+        }
+      ]
+    }
+  ]
+}

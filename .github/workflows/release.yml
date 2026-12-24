@@ -1,0 +1,160 @@
+name: release
+
+# Engine releases for hosts (KiCAD Prism and others). A tag `v<version>` builds
+# the engine binaries for every host platform, packs each as one archive and
+# publishes them with a manifest as GitHub release assets. Hosts pin a release
+# by tag and the manifest's sha256s, so engine development never has to move
+# in step with a host. See docs/releases/README.md.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to (re)build and publish
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  BINARIES: sim-worker prism-bundle
+
+jobs:
+  build:
+    name: build (${{ matrix.platform }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # Linux builds run in Debian bookworm (glibc 2.36), so they run on any
+          # newer glibc, including the KiCad base images Prism builds on.
+          - platform: linux-x64
+            runner: ubuntu-latest
+            container: rust:1.98.0-bookworm
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            container: rust:1.98.0-bookworm
+          - platform: macos-arm64
+            runner: macos-latest
+            container: ""
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container || null }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Install the pinned toolchain
+        run: |
+          channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal
+          rustup override set "$channel"
+          rustc --version
+
+      - name: Build
+        run: |
+          args=()
+          for bin in $BINARIES; do args+=(-p "$bin"); done
+          cargo build --release --locked "${args[@]}"
+
+      - name: Pack
+        id: pack
+        run: |
+          name="prism-sim-${TAG}-${{ matrix.platform }}"
+          mkdir -p "dist/$name/bin"
+          for bin in $BINARIES; do cp "target/release/$bin" "dist/$name/bin/"; done
+          cp LICENSE THIRD-PARTY-NOTICES.md "dist/$name/"
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          python3 .github/licences.py "$host" $BINARIES > "dist/$name/THIRD-PARTY-LICENCES.txt"
+          ./target/release/sim-worker engines > "dist/$name/engines.json"
+          cat > "dist/$name/build.json" <<EOF
+          {
+            "schema": "prism.sim.release-build.a0",
+            "tag": "${TAG}",
+            "commit": "$(git rev-parse HEAD)",
+            "platform": "${{ matrix.platform }}",
+            "rustc": "$(rustc --version)",
+            "binaries": [$(printf '"%s",' $BINARIES | sed 's/,$//')]
+          }
+          EOF
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          if command -v sha256sum >/dev/null; then sum=$(sha256sum "dist/$name.tar.gz" | cut -d' ' -f1); else sum=$(shasum -a 256 "dist/$name.tar.gz" | cut -d' ' -f1); fi
+          echo "$sum  $name.tar.gz" > "dist/$name.tar.gz.sha256"
+          echo "archive=$name.tar.gz" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: |
+            dist/${{ steps.pack.outputs.archive }}
+            dist/${{ steps.pack.outputs.archive }}.sha256
+            dist/prism-sim-*/engines.json
+          if-no-files-found: error
+
+  publish:
+    name: publish
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Manifest
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess
+          tag = os.environ["TAG"]
+          root = pathlib.Path("artifacts")
+          assets = {}
+          engines = None
+          for platform_dir in sorted(p for p in root.iterdir() if p.is_dir()):
+              archive = next(platform_dir.glob("*.tar.gz"))
+              sha = (platform_dir / f"{archive.name}.sha256").read_text().split()[0]
+              assets[platform_dir.name] = {
+                  "archive": archive.name,
+                  "sha256": sha,
+                  "executables": [f"bin/{name}" for name in os.environ["BINARIES"].split()],
+              }
+              if platform_dir.name == "linux-x64":
+                  engines = json.loads(next(platform_dir.glob("*/engines.json")).read_text())
+          manifest = {
+              "schema": "prism.sim.release.a0",
+              "tag": tag,
+              "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+              "assets": assets,
+              "engines": engines,
+          }
+          pathlib.Path("manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+          print(json.dumps(manifest, indent=2, sort_keys=True))
+          PY
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=(manifest.json artifacts/*/*.tar.gz artifacts/*/*.tar.gz.sha256)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+          else
+            gh release create "$TAG" "${files[@]}" --title "Simulation engines $TAG" \
+              --notes "Engine binaries for hosts. Pin by tag and by the sha256s in manifest.json; see docs/releases/README.md."
+          fi

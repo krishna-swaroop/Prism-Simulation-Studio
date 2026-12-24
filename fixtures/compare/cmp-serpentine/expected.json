@@ -1,0 +1,63 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "cmp-serpentine",
+  "kind": "ac",
+  "description": "50 x 40 mm four-layer board: VDD on In2.Cu is a 2 mm serpentine (7 runs at 5 mm, 310 mm long) in a GND flood 0.3 mm away on the same layer, GND planes on In1.Cu and B.Cu, the flood stitched between the runs; ports U1 (start), U3 (middle) and U2 (end)",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.edge_cases.cmp_serpentine"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "cmp-serpentine.kicad_pcb",
+      "sha256": "b9edf1dafd5789f289dbc39db2537c757aa4ec9842c51d94b28cb3f5cb42718c"
+    },
+    "kicad_pro": {
+      "path": "cmp-serpentine.kicad_pro",
+      "sha256": "102baad3cf8367962ccba94f4929e18ac8b4f29656a8937cea24ef09f6399524"
+    },
+    "kicad_sch": {
+      "path": "cmp-serpentine.kicad_sch",
+      "sha256": "44855ff802661d5912bf4d3befedea9e24387487f015b64bb8fece86724603ca"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "4b93b4a7087ffe6e9f1db52eee71c4a8c5019391bb573b8d5b6938d90684c9c0",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build cmp-serpentine.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "oracle": null,
+    "parameters": {
+      "board_mm": [
+        50.0,
+        40.0
+      ],
+      "width_mm": 2.0,
+      "length_mm": 310.0,
+      "dielectrics_mm": [
+        0.1,
+        0.2,
+        0.2
+      ]
+    },
+    "notes": [
+      "Each port is a part: pin 1 on the rail, pin 2 on GND, a 0.6 mm via (0.3 mm drill) in each 0.8 mm pad, pins 1 mm apart; the part is the port, with its rail and ground pins.",
+      "Planes clear other nets by 0.2 mm, so every through via leaves an antipad in the planes it passes.",
+      "The VDD trace couples to the GND flood beside it as well as to the planes above and below."
+    ]
+  },
+  "tolerance": {
+    "relative": 0.0,
+    "basis": "no closed form: regression golden (fixtures/golden/ac-cell)"
+  }
+}

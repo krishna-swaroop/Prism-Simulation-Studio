@@ -1,0 +1,23 @@
+[package]
+name = "peec-loop"
+description = "Quasi-static loop-inductance engine (PEEC) for switching converters"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["pcb", "simulation", "inductance"]
+categories = ["science"]
+
+[dependencies]
+thiserror.workspace = true
+faer = { version = "0.24.4", default-features = false, features = ["std", "linalg"] }
+rayon = "1.12"
+sim-numerics = { path = "../sim-numerics" }
+board-model = { path = "../board-model" }
+dc-grid = { path = "../dc-grid" }
+
+[lints]
+workspace = true

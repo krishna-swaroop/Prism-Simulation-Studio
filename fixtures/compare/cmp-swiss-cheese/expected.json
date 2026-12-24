@@ -1,0 +1,60 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "cmp-swiss-cheese",
+  "kind": "ac",
+  "description": "40 x 30 mm four-layer board: a 14 x 8 field of signal vias at 0.8 x 1.3 mm whose antipads merge into slots (1.05 mm antipads) with 0.25 mm webs between rows, an 11 x 9 field at 1.15 mm leaving 0.1 mm webs, VDD halves joined by a 0.4 mm neck, GND vias 0.7 mm from the edge; ports U1, U2 either side of the fields and U3 past the neck",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.edge_cases.cmp_swiss_cheese"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "cmp-swiss-cheese.kicad_pcb",
+      "sha256": "d123b2e1d186a2e562181199afb4f4fe5ff8c0e84e73ba3ee695798d7509856b"
+    },
+    "kicad_pro": {
+      "path": "cmp-swiss-cheese.kicad_pro",
+      "sha256": "e1284279c65c57d3110633ee060d3161c406ac2aadc5afd357b7c32a0701a461"
+    },
+    "kicad_sch": {
+      "path": "cmp-swiss-cheese.kicad_sch",
+      "sha256": "747249f3b11f075957ba5288cc1a9c11d444e42eaaaf03536322412f5a196265"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "a0f534c8ff66cdae3d26d362b5bdfadcb89fb4d016152a6000d0d04b71b9271a",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build cmp-swiss-cheese.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "oracle": null,
+    "parameters": {
+      "board_mm": [
+        40.0,
+        30.0
+      ],
+      "dielectrics_mm": [
+        0.1,
+        0.8,
+        0.1
+      ]
+    },
+    "notes": [
+      "Each port is a part: pin 1 on the rail, pin 2 on GND, a 0.6 mm via (0.3 mm drill) in each 0.8 mm pad, pins 1 mm apart; the part is the port, with its rail and ground pins.",
+      "Planes clear other nets by 0.2 mm, so every through via leaves an antipad in the planes it passes."
+    ]
+  },
+  "tolerance": {
+    "relative": 0.0,
+    "basis": "no closed form: regression golden (fixtures/golden/ac-cell)"
+  }
+}

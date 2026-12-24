@@ -1,0 +1,14 @@
+{
+  "schema": "prism.sim.engine",
+  "version": "a0",
+  "id": "dc-drop-ref",
+  "engine_version": "0.1.0",
+  "runner": "process",
+  "display_name": "Reference DC drop",
+  "analyses": [
+    "dc-drop"
+  ],
+  "materialization_schemas": [
+    "kicad_monkey.materialization.a0"
+  ]
+}

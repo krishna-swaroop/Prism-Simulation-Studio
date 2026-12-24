@@ -1,0 +1,57 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "cmp-usb-pd",
+  "kind": "ac",
+  "description": "usb-pd-trigger with part ports: 40 x 20 mm four-layer (0.1 / 1.4 / 0.1 mm, eps_r 4.5), GND pour on In1.Cu over a VBUS pour on In2.Cu that runs through a neck, 18 GND vias through the VBUS pour; U1 at the input end, U2 at the load end",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.compare_cases.cmp_usb_pd"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "cmp-usb-pd.kicad_pcb",
+      "sha256": "fceebb69ed54840c3e0ffd9d355d662d1cb344f050b5c365bb0b9db018858e64"
+    },
+    "kicad_pro": {
+      "path": "cmp-usb-pd.kicad_pro",
+      "sha256": "18828aa1d0594ca28179c45c44b3ca6bf8eb37725f4225a2182dc38cb5aadf28"
+    },
+    "kicad_sch": {
+      "path": "cmp-usb-pd.kicad_sch",
+      "sha256": "18e454d284f709c5713ef481258c54e05c05fbac7a8a63cc8db40262f88b2658"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "15a5d24932ae931c056f72e1ad4b6dd51c4da2d7102739b71ff5cb94e1880660",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build cmp-usb-pd.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "oracle": null,
+    "parameters": {
+      "board_mm": [
+        40.0,
+        20.0
+      ],
+      "gnd_vias": 18
+    },
+    "notes": [
+      "Each port is a part: pin 1 on the rail, pin 2 on GND, a 0.6 mm via (0.3 mm drill) in each 0.8 mm pad, pins 1 mm apart; the part is the port, with its rail and ground pins.",
+      "Planes clear other nets by 0.2 mm, so every through via leaves an antipad in the planes it passes.",
+      "The GND plane lies between each part and its rail plane, and the parts sit on an outer layer with no plane, so each rail via crosses the GND plane (the cell engine's port rule)."
+    ]
+  },
+  "tolerance": {
+    "relative": 0.0,
+    "basis": "no closed form: regression golden (fixtures/golden/ac-cell)"
+  }
+}

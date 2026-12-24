@@ -1,0 +1,106 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "plane-pair",
+  "kind": "ac",
+  "description": "100 x 80 mm plane pair, 100 um dielectric (eps_r 4.3, tan d 0.02), two 0.25 mm radius ports at the oracle's positions, axis-aligned (the oracle case rotates the same plane by 27 degrees in the engine frame)",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.ac_cases.plane_pair"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "plane-pair.kicad_pcb",
+      "sha256": "82b60f46b98446e6d16c82195002313f4087fcc07e4aab8022be947d0de9a89d"
+    },
+    "kicad_pro": {
+      "path": "plane-pair.kicad_pro",
+      "sha256": "48cf9814f183d678b78fd1640f70de059dcf294dec6efbf17c22d7e5e80a1c60"
+    },
+    "kicad_sch": {
+      "path": "plane-pair.kicad_sch",
+      "sha256": "51fd202d0a21b44bfa9c6ba2706a365077b493daca80923072e97bfa1453798f"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "727330656881ba7087eda0d702e9f158dd59bb4ffe2de6d61eac146d4fc0e611",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build plane-pair.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "capacitance_f": 3.0458406076032e-09,
+    "first_resonance_hz": 722863805.0566238,
+    "resonances": [
+      {
+        "f_hz": 722863805.0566238,
+        "m": 1,
+        "n": 0
+      },
+      {
+        "f_hz": 903579756.3207798,
+        "m": 0,
+        "n": 1
+      },
+      {
+        "f_hz": 1157146687.6302505,
+        "m": 1,
+        "n": 1
+      },
+      {
+        "f_hz": 1445727610.1132476,
+        "m": 2,
+        "n": 0
+      },
+      {
+        "f_hz": 1704870874.487708,
+        "m": 2,
+        "n": 1
+      },
+      {
+        "f_hz": 1807159512.6415596,
+        "m": 0,
+        "n": 2
+      }
+    ],
+    "formula": "C = eps0 eps_r a b / d;  f_mn = c0 / (2 sqrt(eps_r)) sqrt((m/a)^2 + (n/b)^2), first (1,0)",
+    "source": "parallel-plate capacitor; magnetic-wall cavity model",
+    "oracle": "pi_oracles.cavity.rect_cavity_resonances",
+    "oracle_status": "verified",
+    "impedance_fixture": "fixtures/oracles/ac-pdn/rect-circular-ports-surface-impedance.csv",
+    "parameters": {
+      "a_mm": 100.0,
+      "b_mm": 80.0,
+      "d_um": 100.00000000000001,
+      "eps_r": 4.3,
+      "tan_d": 0.02,
+      "port_xy_mm": [
+        [
+          22.0,
+          17.0
+        ],
+        [
+          70.99999999999999,
+          58.0
+        ]
+      ],
+      "port_radius_mm": 0.25
+    },
+    "notes": [
+      "Fringing is neglected (magnetic-wall edges); its relative effect on C is of order d/a = 1e-3.",
+      "Resonances are lossless TM_mn0 modes; f_10 is the first.",
+      "Z(f) at the ports is the referenced oracle fixture (rotation does not change it); that fixture assumes thick plates, the board has 35 um copper, which matters only where the skin depth exceeds the copper."
+    ]
+  },
+  "tolerance": {
+    "relative": 0.0,
+    "basis": "cavity model: compared by the plane_pair_tests of src/ac-cell"
+  }
+}

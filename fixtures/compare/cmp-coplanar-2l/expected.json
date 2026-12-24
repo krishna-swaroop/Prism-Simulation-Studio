@@ -1,0 +1,61 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "cmp-coplanar-2l",
+  "kind": "ac",
+  "description": "40 x 30 mm two-layer board (1.6 mm core): VDD and GND interleaved on F.Cu as 1.7 mm fingers 0.3 mm apart (12 fingers on two spines), GND on B.Cu under the left half only; ports U1 (over the B.Cu GND) and U2 (not), each across a VDD finger and the GND finger beside it, 2 mm apart",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.edge_cases.cmp_coplanar_2l"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "cmp-coplanar-2l.kicad_pcb",
+      "sha256": "b22612a26bf7fc3a197fbc70808de28a273c9aacf3f6bd754ae12bfeb8f512fb"
+    },
+    "kicad_pro": {
+      "path": "cmp-coplanar-2l.kicad_pro",
+      "sha256": "1c9c75aa80b5ace65ab57682ab90eedd07174111af2a9a2d4b9bc107a615f7b4"
+    },
+    "kicad_sch": {
+      "path": "cmp-coplanar-2l.kicad_sch",
+      "sha256": "6152aaca4e36eea974448533b8ee132bf4b142aca156b25d7e3eada7639dffb3"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "7acd9c420551a2b2fe5278996070dfad645a57d1bf2f5ebdc4b03b4f20629338",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build cmp-coplanar-2l.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "oracle": null,
+    "parameters": {
+      "board_mm": [
+        40.0,
+        30.0
+      ],
+      "finger_mm": [
+        1.7,
+        0.3
+      ],
+      "core_mm": 1.6
+    },
+    "notes": [
+      "Each port is a part: pin 1 on the rail, pin 2 on GND, a 0.6 mm via (0.3 mm drill) in each 0.8 mm pad, pins 1 mm apart; the part is the port, with its rail and ground pins.",
+      "Planes clear other nets by 0.2 mm, so every through via leaves an antipad in the planes it passes.",
+      "The rail and reference are coplanar on F.Cu: their coupling is across the 0.3 mm gaps."
+    ]
+  },
+  "tolerance": {
+    "relative": 0.0,
+    "basis": "no closed form: regression golden (fixtures/golden/ac-cell)"
+  }
+}

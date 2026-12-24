@@ -1,0 +1,62 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "cmp-stitched-stack",
+  "kind": "ac",
+  "description": "40 x 30 mm four-layer (0.1 / 1.2 / 0.1 mm, eps_r 4.5, tan d 0.02): parts on F.Cu, GND on In1.Cu and B.Cu stitched at 5 mm round the edge, VDD on In2.Cu (2 mm margin); U1 and U4 two-pin parts with crossed pins (a 2 x 2 rail/ground via checkerboard at 1 mm), U2 and U3 two-pin ports",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.compare_cases.cmp_stitched_stack"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "cmp-stitched-stack.kicad_pcb",
+      "sha256": "ed44839e213629eb4d3da3d643e7d3883ae56093df09d8b81685b925d1ae5ef4"
+    },
+    "kicad_pro": {
+      "path": "cmp-stitched-stack.kicad_pro",
+      "sha256": "8f2f56451c65f41d7e22f55b7ef67710afdfd27528b6fabd79d865e927ec640f"
+    },
+    "kicad_sch": {
+      "path": "cmp-stitched-stack.kicad_sch",
+      "sha256": "be066b0737514ff8ae5f5d5eab3c35e1995366c3bbcec8ff6d785e83cc39aba5"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "09f6474f3b70eef1a014c489c921b5e6f9efeb1abf35be623681aa4ece400b62",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build cmp-stitched-stack.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "oracle": null,
+    "parameters": {
+      "board_mm": [
+        40.0,
+        30.0
+      ],
+      "dielectrics_mm": [
+        0.1,
+        1.2,
+        0.1
+      ],
+      "stitching_vias": 26
+    },
+    "notes": [
+      "Each port is a part: pin 1 on the rail, pin 2 on GND, a 0.6 mm via (0.3 mm drill) in each 0.8 mm pad, pins 1 mm apart; the part is the port, with its rail and ground pins.",
+      "Planes clear other nets by 0.2 mm, so every through via leaves an antipad in the planes it passes.",
+      "The GND plane lies between each part and its rail plane, and the parts sit on an outer layer with no plane, so each rail via crosses the GND plane (the cell engine's port rule)."
+    ]
+  },
+  "tolerance": {
+    "relative": 0.0,
+    "basis": "no closed form: regression golden (fixtures/golden/ac-cell)"
+  }
+}

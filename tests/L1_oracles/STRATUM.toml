@@ -1,0 +1,76 @@
+name = "Oracles"
+order = 1
+description = "Closed-form reference oracles and their committed fixtures"
+enabled = true
+concerns = ["behavior"]
+objectives = [
+    "Every closed form has an oracle that meets its own limits and cross-checks",
+    "Committed oracle fixtures are complete, hashed, and reproduce from the oracle library",
+]
+
+[dependencies]
+strata = []
+
+[[subtests]]
+id = "L1_001"
+file = "test_L1_001_cavity.py"
+name = "Plane-Pair Cavity"
+description = "Modal-sum port impedance, truncation and acceleration, resonances, via annulus DtN"
+concerns = ["behavior"]
+test_case_type = "unit"
+
+[[subtests]]
+id = "L1_002"
+file = "test_L1_002_lines_resistance.py"
+name = "Lines And Resistance"
+description = "Surface impedance, parallel-plate line, strip, radial and image-method spreading resistance"
+concerns = ["behavior"]
+test_case_type = "unit"
+
+[[subtests]]
+id = "L1_003"
+file = "test_L1_003_inductance.py"
+name = "Inductance"
+description = "Rectangular bar, filaments, rectangular wire loop, busbar"
+concerns = ["behavior"]
+test_case_type = "unit"
+
+[[subtests]]
+id = "L1_004"
+file = "test_L1_004_thermal_circuits.py"
+name = "Thermal And Circuits"
+description = "Slab, plate, disk source, lumped RC; R-L-C impedance and single-resonance worst case"
+concerns = ["behavior"]
+test_case_type = "unit"
+
+[[subtests]]
+id = "L1_005"
+file = "test_L1_005_fixtures.py"
+name = "Oracle Fixtures"
+description = "Fixture sidecars, hashes, and reproduction of the committed AC PDN fixtures"
+concerns = ["behavior"]
+test_case_type = "fixture"
+
+[[subtests]]
+id = "L1_006"
+file = "test_L1_006_corner.py"
+name = "Right-Angle Corner"
+description = "Converged finite-difference corner value of an L-shaped strip (the 0.56-square rule)"
+concerns = ["behavior"]
+test_case_type = "unit"
+
+[[subtests]]
+id = "L1_007"
+file = "test_L1_007_thermal_fixtures.py"
+name = "Thermal Fixtures"
+description = "Layered column and parallel-trace face-coverage oracles, and reproduction of the committed thermal fixtures"
+concerns = ["behavior"]
+test_case_type = "fixture"
+
+[[subtests]]
+id = "L1_008"
+file = "test_L1_008_peec_kernels.py"
+name = "PEEC Kernel Oracles"
+description = "Box-pair and barrel quadrature oracles, their limits, and the PEEC kernel fixtures"
+concerns = ["behavior"]
+test_case_type = "fixture"

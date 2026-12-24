@@ -1,0 +1,63 @@
+[workspace]
+resolver = "3"
+members = ["src/*"]
+
+[workspace.package]
+version = "0.5.0"
+edition = "2024"
+# The kicad_monkey fork (materializer, pack, design JSON) needs Rust 1.95.
+rust-version = "1.95"
+publish = false
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/krishna-swaroop/Prism-Simulation-Studio"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+# Same version and features as the kicad_monkey fork's lockfile.
+sha2 = { version = "0.11.0", default-features = false }
+# kicad_monkey fork, pinned to one revision of the analytic materializer
+# branch. Bump all three together.
+kicad-monkey-core = { git = "https://github.com/krishna-swaroop/kicad_monkey.git", rev = "b6316117901b344114385242b0ad13be45dfefae" }
+kicad-monkey-contracts = { git = "https://github.com/krishna-swaroop/kicad_monkey.git", rev = "b6316117901b344114385242b0ad13be45dfefae" }
+kicad-monkey-materialization-pack = { git = "https://github.com/krishna-swaroop/kicad_monkey.git", rev = "b6316117901b344114385242b0ad13be45dfefae" }
+prism-geometry = { path = "src/prism-geometry" }
+# Sparse direct solver of the impedance and thermal engines: v2.0.0, MIT, pure
+# Rust, on GitHub only. Its results change in the last digits between
+# releases; rerun the reference checks when moving it.
+rslab = { git = "https://github.com/milanofthe/rslab", rev = "140e8b94ff2fb33fd3024fa62e22c0d3b20b918c" }
+# DEFLATE for bundle members; pinned so identical members give identical archives.
+miniz_oxide = "=0.8.9"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+too_many_arguments = "deny"
+too_many_lines = "deny"
+cognitive_complexity = "deny"
+allow_attributes_without_reason = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+# The tests solve fields, which takes many times longer without optimisation.
+# Overflow checks and debug assertions stay on. Full debug info of every test
+# binary fills the disk of the smaller CI runners.
+[profile.test]
+opt-level = 2
+debug = "line-tables-only"
+
+# Panics keep file and line. Full debug info, and any for dependencies, only
+# costs disk and link memory; set CARGO_PROFILE_DEV_DEBUG=full to use a debugger.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+opt-level = 3

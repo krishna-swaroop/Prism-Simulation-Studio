@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Setup</title>
+</head>
+<body data-doc="setup" data-profile="rust-app">
+  <h1>Setup</h1>
+
+  <h2>Required Tools</h2>
+  <ul>
+    <li>Rust stable with rustfmt and Clippy (pinned through <code>rust-toolchain.toml</code>).</li>
+    <li><code>uv</code> for the Rack and dev-std tooling (<code>pyproject.toml</code>, Python 3.12+).</li>
+    <li>Node.js 22+ and npm for the TypeSpec contract unit under <code>contracts/</code>.</li>
+  </ul>
+
+  <h2>Development Commands</h2>
+  <pre><code>uv sync
+npm --prefix contracts ci
+cargo check --locked --workspace
+cargo test --locked --workspace
+uv run rack run --all</code></pre>
+
+  <h2>CI Order</h2>
+  <p>
+    Governance runs first (<code>uvx --from wn-dev-std==2026.10.8 dev-std audit .</code>);
+    every more expensive job depends on it. Then come the contract signoff,
+    the Cargo build and tests, and the <code>L99_signoff</code> stratum.
+  </p>
+
+  <h2>Lockfile Policy</h2>
+  <p>
+    <code>Cargo.lock</code>, <code>uv.lock</code>, and
+    <code>contracts/package-lock.json</code> are committed. Cargo commands run
+    with <code>--locked</code>.
+  </p>
+
+  <h2>Distribution</h2>
+  <p>
+    Nothing is published to a registry (<code>publish = false</code>). The
+    worker and engines ship as release archives for each platform
+    (<a href="releases/README.md">Engine releases</a>).
+  </p>
+</body>
+</html>

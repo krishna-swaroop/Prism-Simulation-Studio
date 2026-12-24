@@ -1,0 +1,105 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://kicad-prism.local/schemas/sim/run/a0.json",
+    "type": "object",
+    "properties": {
+        "schema": {
+            "type": "string",
+            "const": "prism.sim.run"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "run_id": {
+            "type": "string"
+        },
+        "job_id": {
+            "type": "string"
+        },
+        "setup_id": {
+            "type": "string"
+        },
+        "setup_revision": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647,
+            "description": "Setup revision the run froze."
+        },
+        "setup_sha256": {
+            "$ref": "#/$defs/Sha256"
+        },
+        "analysis_id": {
+            "$ref": "#/$defs/Slug"
+        },
+        "commit": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}$",
+            "description": "Full commit SHA the run materialized; absent for the working copy."
+        },
+        "status": {
+            "$ref": "#/$defs/RunStatus"
+        },
+        "message": {
+            "type": "string",
+            "description": "Why a failed run failed, or what a finished run reported; absent while queued."
+        },
+        "created_at": {
+            "type": "string",
+            "format": "date-time"
+        }
+    },
+    "required": [
+        "schema",
+        "version",
+        "run_id",
+        "job_id",
+        "setup_id",
+        "setup_revision",
+        "setup_sha256",
+        "analysis_id",
+        "status",
+        "created_at"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "A submitted analysis: one Prism job running one analysis of a pinned setup.",
+    "title": "Simulation run a0",
+    "$defs": {
+        "Sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Lowercase hex SHA-256 digest."
+        },
+        "Slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,79}$",
+            "description": "Stable identifier: lowercase letters, digits, '.', '_' and '-'."
+        },
+        "RunStatus": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "queued"
+                },
+                {
+                    "type": "string",
+                    "const": "running"
+                },
+                {
+                    "type": "string",
+                    "const": "succeeded"
+                },
+                {
+                    "type": "string",
+                    "const": "failed"
+                },
+                {
+                    "type": "string",
+                    "const": "cancelled"
+                }
+            ]
+        }
+    }
+}

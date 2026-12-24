@@ -1,0 +1,195 @@
+{
+  "schema": "prism.sim.result",
+  "version": "a0",
+  "job_id": "job-0001",
+  "status": "succeeded",
+  "engine": {
+    "id": "ac-cell",
+    "engine_version": "0.1.0",
+    "runner": "process"
+  },
+  "summary": {
+    "kind": "pi-ac",
+    "band": {
+      "f_min_hz": 30000.0,
+      "f_max_hz": 2000000000.0
+    },
+    "validity_limit_hz": 4100000000.0,
+    "extraction": {
+      "key": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "cached": false,
+      "ports": 4,
+      "unknowns": 17324,
+      "seconds": 5.2
+    },
+    "loads": [
+      {
+        "id": "mcu",
+        "part": "U1",
+        "rail": "3v3",
+        "target": "mcu-z",
+        "worst_margin_db": -1.8,
+        "worst_f_hz": 230000000.0,
+        "verdict": "fail"
+      }
+    ],
+    "parts": [
+      {
+        "part": "C4",
+        "site": "C4",
+        "model_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "derates": true,
+        "if_removed": [
+          {
+            "load": "mcu",
+            "worst_margin_db": -4.0
+          }
+        ]
+      },
+      {
+        "part": "C9",
+        "site": "C9",
+        "derates": false,
+        "if_removed": []
+      }
+    ],
+    "modes": [
+      {
+        "f_hz": 420000000.0,
+        "q": 18.0,
+        "port": "TP3",
+        "z_ohm": 2.1,
+        "antinodes": [
+          "TP3",
+          "U1"
+        ]
+      }
+    ],
+    "couplings": [
+      {
+        "a": "U1",
+        "b": "TP3",
+        "z_ohm": 0.4,
+        "f_hz": 420000000.0
+      }
+    ],
+    "findings": [
+      {
+        "check": "impedance",
+        "kind": "over_target",
+        "severity": "fail",
+        "load": "mcu",
+        "at_hz": 230000000.0,
+        "band_hz": [
+          200000000.0,
+          260000000.0
+        ],
+        "value_ohm": 0.037,
+        "limit_ohm": 0.03,
+        "margin_db": -1.8,
+        "objects": [
+          "U1"
+        ],
+        "fixes": []
+      },
+      {
+        "check": "impedance",
+        "kind": "redundant_part",
+        "severity": "info",
+        "load": "mcu",
+        "margin_db": 0.4,
+        "objects": [
+          "C7"
+        ],
+        "fixes": [
+          {
+            "kind": "remove_part",
+            "site": "C7",
+            "predicted_margin_db": 0.4
+          }
+        ]
+      }
+    ]
+  },
+  "artifacts": [
+    {
+      "kind": "report",
+      "path": "out/pi-ac/extraction.json",
+      "media_type": "application/json",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    {
+      "kind": "touchstone",
+      "path": "out/z.s2p",
+      "media_type": "text/plain",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ],
+  "bundle": {
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "board_id": "main"
+  },
+  "setup": {
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "analysis_id": "pdn"
+  },
+  "fields": [
+    {
+      "discretization": "series",
+      "id": "z-mcu",
+      "quantity": {
+        "name": "impedance_ohm",
+        "unit": "ohm"
+      },
+      "axes": [
+        {
+          "name": "frequency",
+          "unit": "Hz",
+          "values": [
+            1000.0,
+            1000000.0,
+            1000000000.0
+          ]
+        }
+      ],
+      "refs": [
+        "mcu"
+      ],
+      "values": {
+        "type": "complex",
+        "re": [
+          0.01,
+          0.002,
+          0.5
+        ],
+        "im": [
+          -0.3,
+          0.001,
+          2.1
+        ]
+      }
+    }
+  ],
+  "realization": {
+    "kind": "pi-ac",
+    "settings": {
+      "f_min_hz": 30000.0,
+      "f_max_hz": 2000000000.0,
+      "points": 160,
+      "derate": true,
+      "board_temperature_c": 25.0,
+      "peak_prominence_db": 3.0,
+      "redundant_db": 0.5
+    },
+    "defaults": [
+      {
+        "path": "/points",
+        "value": 160
+      },
+      {
+        "path": "/materials/slices/dielectric.1/loss_tangent",
+        "value": 0.02
+      }
+    ]
+  }
+}

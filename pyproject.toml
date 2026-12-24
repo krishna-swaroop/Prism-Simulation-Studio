@@ -1,0 +1,19 @@
+[project]
+name = "prism-sim-studio-tooling"
+version = "0.0.0"
+description = "Governance and Rack signoff tooling for prism-sim-studio"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+  "numpy>=2.5.4",
+  "pytest",
+  "pytest-json-report",
+  "scipy>=1.18.1",
+  "wn-dev-std==2026.10.8",
+  "wn-rack",
+]
+
+[tool.uv]
+package = false

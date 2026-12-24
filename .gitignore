@@ -1,0 +1,11 @@
+/target
+.DS_Store
+.venv/
+__pycache__/
+/_build/
+/.rack/
+/tests/rack_results/
+.pytest_cache/
+*.kicad_prl
+fp-info-cache
+dist/

@@ -1,0 +1,272 @@
+//! Fields derived from the solved fragment voltages: local voltage
+//! gradient, current density, and Joule power.
+
+use crate::mesh::{Mesh, Neighbour};
+use crate::network::Branch;
+
+/// A fragment whose neighbours spread less than this share as far across a
+/// line as along it has no gradient across that line.
+pub const MIN_SPREAD: f64 = 0.03;
+
+/// Weighted least-squares sums for one fragment.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Moments {
+    pub a: f64,
+    pub b: f64,
+    pub c: f64,
+    pub p: f64,
+    pub q: f64,
+}
+
+/// The least-squares gradient from the sums; where the neighbours lie on
+/// one line ([`MIN_SPREAD`]), the smallest gradient that fits: along it.
+#[must_use]
+pub fn solve_moments(m: &Moments) -> [f64; 2] {
+    let Moments { a, b, c, p, q } = *m;
+    // the moment matrix's eigenvalues, the larger first
+    let (mean, half) = (0.5 * (a + c), (0.5 * (a - c)).hypot(b));
+    let (most, least) = (mean + half, mean - half);
+    if most <= 0.0 {
+        return [0.0, 0.0];
+    }
+    if least > MIN_SPREAD * MIN_SPREAD * most {
+        let det = a * c - b * b;
+        return [(p * c - q * b) / det, (q * a - p * b) / det];
+    }
+    // the unit vector along the line
+    let v = if a >= c { [most - c, b] } else { [b, most - a] };
+    let n = v[0].hypot(v[1]);
+    let v = [v[0] / n, v[1] / n];
+    let along = (v[0] * p + v[1] * q) / most;
+    [along * v[0], along * v[1]]
+}
+
+/// Voltage gradient at fragment `i`, V/m.
+#[must_use]
+pub fn gradient(mesh: &Mesh, voltages: &[f64], i: usize) -> [f64; 2] {
+    let here = mesh.fragments[i].point_m;
+    let mut m = Moments::default();
+    for n in &mesh.neighbours[i] {
+        let there = mesh.fragments[n.other as usize].point_m;
+        let (dx, dy) = (there[0] - here[0], there[1] - here[1]);
+        let dv = voltages[n.other as usize] - voltages[i];
+        let w = 1.0 / n.alpha_out;
+        m.a += w * dx * dx;
+        m.b += w * dx * dy;
+        m.c += w * dy * dy;
+        m.p += w * dx * dv;
+        m.q += w * dy * dv;
+    }
+    solve_moments(&m)
+}
+
+/// Gradient of every fragment.
+#[must_use]
+pub fn gradients(mesh: &Mesh, voltages: &[f64]) -> Vec<[f64; 2]> {
+    (0..mesh.fragments.len())
+        .map(|i| gradient(mesh, voltages, i))
+        .collect()
+}
+
+/// Current density magnitude, A/m^2: the area-weighted RMS gradient
+/// magnitude over the fragment and its one-ring neighbours, divided by the
+/// fragment's effective resistivity.
+#[must_use]
+pub fn current_density(mesh: &Mesh, gradients: &[[f64; 2]], resistivity_ohm_m: &[f64]) -> Vec<f64> {
+    (0..mesh.fragments.len())
+        .map(|i| {
+            if mesh.neighbours[i].is_empty() {
+                return 0.0;
+            }
+            let ring =
+                std::iter::once(i).chain(mesh.neighbours[i].iter().map(|n| n.other as usize));
+            let (mut weighted, mut area) = (0.0, 0.0);
+            for k in ring {
+                let g = gradients[k];
+                weighted += mesh.fragments[k].area_m2 * (g[0] * g[0] + g[1] * g[1]);
+                area += mesh.fragments[k].area_m2;
+            }
+            (weighted / area).sqrt() / resistivity_ohm_m[i]
+        })
+        .collect()
+}
+
+/// Half-resistances of a link seen from fragment `i`:
+/// `r_i = (rho_i/t) * alpha_j_to_i`, `r_j = (rho_j/t) * alpha_i_to_j`.
+#[must_use]
+pub fn half_resistances(sheet_i: f64, sheet_j: f64, n: &Neighbour) -> (f64, f64) {
+    (sheet_i * n.alpha_in, sheet_j * n.alpha_out)
+}
+
+/// Joule power assigned to each fragment, W:
+/// `Q_i = sum_j (V_j - V_i)^2 * r_i / (r_i + r_j)^2`, plus half of each
+/// (negative) hanging-face correction branch the fragment is on, so the
+/// fragments' powers add up to the conductor loss.
+#[must_use]
+pub fn joule_power(mesh: &Mesh, voltages: &[f64], sheet_of_plane: &[f64]) -> Vec<f64> {
+    joule_power_by_fragment(
+        mesh,
+        voltages,
+        &crate::network::fragment_sheets(mesh, sheet_of_plane, None),
+    )
+}
+
+/// [`joule_power`] with a sheet resistance per fragment.
+#[must_use]
+pub fn joule_power_by_fragment(
+    mesh: &Mesh,
+    voltages: &[f64],
+    sheet_of_fragment: &[f64],
+) -> Vec<f64> {
+    let mut power = link_power(mesh, voltages, sheet_of_fragment);
+    for face in &mesh.hanging {
+        let sheet = sheet_of_fragment[face.coarse as usize];
+        let total: f64 = face.fine.iter().map(|f| f.1).sum::<f64>() / sheet;
+        for (k, &(fk, gk)) in face.fine.iter().enumerate() {
+            for &(fl, gl) in &face.fine[k + 1..] {
+                let dv = voltages[fk as usize] - voltages[fl as usize];
+                let half = -0.5 * (gk / sheet) * (gl / sheet) / total * dv * dv;
+                power[fk as usize] += half;
+                power[fl as usize] += half;
+            }
+        }
+    }
+    power
+}
+
+fn link_power(mesh: &Mesh, voltages: &[f64], sheet_of_fragment: &[f64]) -> Vec<f64> {
+    (0..mesh.fragments.len())
+        .map(|i| {
+            let sheet_i = sheet_of_fragment[i];
+            mesh.neighbours[i]
+                .iter()
+                .map(|n| {
+                    let sheet_j = sheet_of_fragment[n.other as usize];
+                    let (ri, rj) = half_resistances(sheet_i, sheet_j, n);
+                    let dv = voltages[n.other as usize] - voltages[i];
+                    dv * dv * ri / ((ri + rj) * (ri + rj))
+                })
+                .sum()
+        })
+        .collect()
+}
+
+/// Joule power per fragment, W, apportioned from the solved conductor
+/// branches (the mesh links in [`crate::network::conductor_branches`]
+/// order, then the hanging corrections, then the barrel branches), so the
+/// fragments' sum plus the barrels' is the solution's `copper_loss_w`
+/// whatever share of the hanging corrections the solve kept. A link's
+/// `g dV^2` divides between its fragments as their half-resistances do; a
+/// hanging correction's (negative) power divides equally. `None` when the
+/// branches do not line up with the mesh.
+#[must_use]
+pub fn branch_joule_by_fragment(
+    mesh: &Mesh,
+    unknown_v: &[f64],
+    sheet_of_fragment: &[f64],
+    (branches, barrels): (&[Branch], usize),
+) -> Option<Vec<f64>> {
+    let mut power = vec![0.0; mesh.fragments.len()];
+    let mut k = 0;
+    let loss = |b: &Branch| {
+        let dv = unknown_v[b.a as usize] - unknown_v[b.b as usize];
+        let p = b.conductance_s * dv * dv;
+        if p.is_finite() { p } else { 0.0 }
+    };
+    for (i, neighbours) in mesh.neighbours.iter().enumerate() {
+        let sheet_i = sheet_of_fragment[i];
+        for n in neighbours.iter().filter(|n| (n.other as usize) > i) {
+            let j = n.other as usize;
+            if mesh.unknown_of[i] == mesh.unknown_of[j] {
+                continue;
+            }
+            let p = loss(branches.get(k)?);
+            k += 1;
+            let sheet_j = sheet_of_fragment[j];
+            let (ri, rj) = half_resistances(sheet_i, sheet_j, n);
+            power[i] += p * ri / (ri + rj);
+            power[j] += p * rj / (ri + rj);
+        }
+    }
+    for face in &mesh.hanging {
+        for (m, &(fk, _)) in face.fine.iter().enumerate() {
+            for &(fl, _) in &face.fine[m + 1..] {
+                if mesh.unknown_of[fk as usize] == mesh.unknown_of[fl as usize] {
+                    continue;
+                }
+                let half = 0.5 * loss(branches.get(k)?);
+                k += 1;
+                power[fk as usize] += half;
+                power[fl as usize] += half;
+            }
+        }
+    }
+    (k + barrels == branches.len()).then_some(power)
+}
+
+/// Areal loss density, W/m^2: `Q_i / area_i`, zero on a zero-area fragment.
+#[must_use]
+pub fn areal_density(mesh: &Mesh, joule_w: &[f64]) -> Vec<f64> {
+    mesh.fragments
+        .iter()
+        .zip(joule_w)
+        .map(|(f, q)| if f.area_m2 > 0.0 { q / f.area_m2 } else { 0.0 })
+        .collect()
+}
+
+/// Power density, W/m^3: `Q_i / (area_i * thickness)`, zero when either is zero.
+#[must_use]
+pub fn power_density(mesh: &Mesh, joule_w: &[f64], thickness_of_plane: &[f64]) -> Vec<f64> {
+    mesh.fragments
+        .iter()
+        .zip(joule_w)
+        .map(|(f, q)| {
+            let volume = f.area_m2 * thickness_of_plane[f.plane as usize];
+            if volume == 0.0 { 0.0 } else { q / volume }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn well_conditioned_moments_solve_the_normal_equations() {
+        // Exact plane V = 2x + 3y sampled at (1,0), (0,1), (-1,0), (0,-1), unit weights.
+        let m = Moments {
+            a: 2.0,
+            b: 0.0,
+            c: 2.0,
+            p: 4.0,
+            q: 6.0,
+        };
+        assert_eq!(solve_moments(&m), [2.0, 3.0]);
+    }
+
+    #[test]
+    fn neighbours_on_one_line_give_the_gradient_along_it() {
+        // V = 2x + 3y seen at (±1, 0), then at (0, ±1), then at ±(1, 1)
+        let sums = |at: [f64; 2]| {
+            let mut m = Moments::default();
+            for s in [1.0, -1.0] {
+                let (x, y) = (s * at[0], s * at[1]);
+                let v = 2.0 * x + 3.0 * y;
+                m.a += x * x;
+                m.b += x * y;
+                m.c += y * y;
+                m.p += x * v;
+                m.q += y * v;
+            }
+            solve_moments(&m)
+        };
+        assert_eq!(sums([1.0, 0.0]), [2.0, 0.0]);
+        assert_eq!(sums([0.0, 1.0]), [0.0, 3.0]);
+        let g = sums([1.0, 1.0]);
+        assert!(
+            (g[0] - 2.5).abs() < 1e-12 && (g[1] - 2.5).abs() < 1e-12,
+            "{g:?}"
+        );
+        assert_eq!(solve_moments(&Moments::default()), [0.0, 0.0]);
+    }
+}

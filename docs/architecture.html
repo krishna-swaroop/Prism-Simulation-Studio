@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Architecture</title>
+</head>
+<body data-doc="architecture" data-package="prism_sim_studio" data-doc-status="draft">
+  <h1>Architecture</h1>
+
+  <h2>Boundaries</h2>
+  <p>
+    The workspace is split so that simulation setup and the Prism UI never
+    depend on a particular solver. Prism, which is open source, owns
+    project import, the Simulation Studio tab, and the job queue. This
+    repository owns the <code>.prism</code> bundle, the setup and result contracts, the job runner, and the engines. Board geometry comes
+    from the materializer on the kicad_monkey fork, which Prism's 3D viewer
+    also uses: <code>board_materialization</code> in
+    <code>kicad-monkey-core</code>, its contract in
+    <code>kicad-monkey-contracts</code>, and the packed encoding in
+    <code>kicad-monkey-materialization-pack</code>, pinned to one git
+    revision in the workspace <code>Cargo.toml</code>.
+  </p>
+  <ul>
+    <li><code>contracts/</code>: the TypeSpec authority for every JSON payload
+      that crosses a process boundary. Rust types, TypeScript declarations,
+      and JSON Schema are projections of it.</li>
+    <li><code>src/prism-bundle</code>: builds the <code>.prism</code> archive
+      (<code>prism-bundle build</code>): source collection, zone refill,
+      materialization, design JSON, the binding/design cross-check, and the
+      hashed manifest; and reads it back with every member hash
+      verified.</li>
+    <li><code>src/prism-geometry</code>: opens the materialization pack for
+      engines, rejects schema and pack versions it does not accept, serves
+      the header and single (slice, tile) chunks, and converts nanometres to
+      SI metres on load.</li>
+    <li><code>src/board-model</code>: the copper of each slice and net with
+      its contacts and barrels, lowered from the analytic shapes. Every
+      engine starts from it.</li>
+    <li><code>src/sim-numerics</code>: sparse solves (on
+      <a href="https://github.com/milanofthe/rslab">rslab</a>, which the
+      thermal engine uses too), network parameters, Touchstone files and
+      rational fits.</li>
+    <li><code>src/sim-contracts</code>: the Rust types of the contracts, the
+      quantity pack, and the recording of filled-in defaults.
+      <code>src/mesh-pack</code> writes meshes for the viewer.</li>
+    <li><code>src/sim-worker</code>: runs one job: stages the workspace,
+      starts the engine, relays progress, and publishes the result manifest.</li>
+  </ul>
+
+  <h2>Engines</h2>
+  <table>
+    <thead><tr><th>Engine id</th><th>Analysis</th><th>Answers</th><th>Code</th></tr></thead>
+    <tbody>
+      <tr><td><code>dc-drop-grid</code></td><td><code>dc-drop</code></td>
+        <td>Rail voltages, drops, current density, copper loss</td>
+        <td><code>src/dc-grid</code></td></tr>
+      <tr><td><code>ac-cell</code></td><td><code>pi-ac</code></td>
+        <td>Impedance at the loads against their targets, plane noise</td>
+        <td><code>src/ac-cell</code>, judged by <code>src/pdn</code></td></tr>
+      <tr><td><code>pi-decoupling</code></td><td><code>decoupling</code></td>
+        <td>What each capacitor is worth, the next best change, the cheapest set</td>
+        <td><code>src/pdn</code> on the <code>ac-cell</code> extraction</td></tr>
+      <tr><td><code>pdn-transient</code></td><td><code>pdn-transient</code></td>
+        <td>Droop for load steps, the worst load pattern, capacitor ripple current</td>
+        <td><code>src/pdn</code> on the <code>ac-cell</code> extraction</td></tr>
+      <tr><td><code>peec-loop</code></td><td><code>loop-inductance</code></td>
+        <td>Hot loops of the switching converters</td>
+        <td><code>src/peec-loop</code></td></tr>
+      <tr><td><code>board-thermal</code></td><td><code>thermal</code></td>
+        <td>Board and part temperatures, alone or coupled to the copper loss</td>
+        <td><code>src/board-thermal</code></td></tr>
+      <tr><td><code>dc-drop-synthetic</code></td><td><code>dc-drop</code></td>
+        <td>Nothing physical: tests the pipeline</td>
+        <td><code>src/sim-worker</code></td></tr>
+    </tbody>
+  </table>
+  <p>
+    Every engine reads the same power tree in the setup (sim-adr-0023). The
+    impedance, decoupling and droop of a rail share one solve of the board,
+    kept in the job's cache (sim-adr-0024). Each result states the settings
+    it ran with and every value assumed because the board or the setup did
+    not give it (<code>realization</code>, sim-adr-0016).
+  </p>
+
+  <h2>Data Flow</h2>
+  <ol>
+    <li>The sources are the KiCad project, board, and schematic.
+      <code>kicad-cli</code> refills the zones. If it is not available, the
+      fills saved in the file are used.</li>
+    <li>The materializer produces the complete analytic materialization and
+      the binding table. kicad_monkey produces the design JSON from the
+      schematic.</li>
+    <li>These are packed into a <code>.prism</code> bundle with a
+      <code>prism.bundle.manifest</code>. Building the bundle checks that
+      reference designators, pad numbers, and net names agree between the
+      binding table and the design JSON, and records the result. A failed
+      check, or no schematic to check against, still yields a bundle; the
+      worker refuses to simulate it (sim-adr-0020).</li>
+    <li>In the Simulation Studio tab, the user builds a setup file for each
+      scenario: material mapping, component models from the Component
+      Database, rails, terminals, ports, sources, loads, the thermal
+      environment, and analyses.</li>
+    <li>Prism enqueues one job for each analysis. The worker runs the engine
+      against the bundle and the setup file. Progress streams back as JSONL,
+      and the result manifest and its artifacts are stored as Prism
+      artifacts.</li>
+  </ol>
+
+  <h2>Board Model</h2>
+  <p>
+    The board model is the materialized bundle. It holds analytic shapes,
+    holes, an ordered material stack, and the net that owns each piece of
+    copper. Coordinates are integer nanometres in KiCad's frame, packed by
+    slice and tile. The bundle also holds a binding table back to components
+    and pads, and the design JSON. Version 1 has one board for each bundle,
+    and every reference names its board. The specification is
+    <a href="sim/design/board-model.html">Board Model And Simulation Setup</a>.
+  </p>
+
+  <h2>Jobs And Workers</h2>
+  <p>
+    Prism already runs long-lived worker services that lease jobs from a
+    PostgreSQL queue and start a child process per job. Simulation follows the
+    same model:
+  </p>
+  <ul>
+    <li>Prism adds a <code>sim</code> worker pool.</li>
+    <li>Prism's job handler, which is open source and behind the feature gate,
+      runs the <code>sim-worker</code> CLI with a <code>prism.sim.job</code>
+      request and a staged workspace.</li>
+    <li><code>sim-worker</code> writes <code>prism.sim.progress</code> events
+      to stdout as JSONL. The handler maps them to Prism job events.</li>
+    <li>When it finishes, <code>sim-worker</code> writes a
+      <code>prism.sim.result</code> manifest.</li>
+  </ul>
+  <p>
+    Cancellation is SIGTERM to the process group, as for existing jobs.
+  </p>
+
+  <h2>Runners</h2>
+  <p>
+    Every engine publishes a <code>prism.sim.engine</code> descriptor: its
+    identity, version, the analyses it supports, and the materializer schema
+    versions it accepts. Engines run as a <code>process</code> inside the
+    simulation worker. A container per engine would need access to the
+    host's container daemon, so there is none.
+  </p>
+
+  <h2>Accuracy</h2>
+  <p>
+    Engines are checked against closed forms (<code>fixtures/oracles</code>),
+    hand-calculation boards (<code>fixtures/handcalc</code>) and other solvers
+    (<code>fixtures/compare</code>, whose results are not committed). The
+    thermal engine is also checked against 28 published test boards measured
+    on the bench (<code>fixtures/measured</code>). Impedance, droop and loop
+    inductance have not been compared with a measured board yet.
+  </p>
+
+  <h2>UI Integration</h2>
+  <p>
+    Prism exposes the Simulation Studio tab only when
+    <code>PRISM_SIM_STUDIO_ENABLED=true</code>; the gate is off by default. The
+    frontend reads the flag from a backend config endpoint. Setup is
+    authored there, with a flow tailored to each analysis, through one
+    setup API, which the setup UI's in-page script API also drives (sim-adr-0017). The power-tree
+    canvas reuses the node-graph library Prism already depends on. All UI
+    payloads use the TypeScript projection from <code>contracts/</code>.
+  </p>
+
+  <h2>Quality Model</h2>
+  <p>
+    Rack strata gate the workspace. <code>L0_foundation</code> builds and tests
+    every crate. <code>L99_signoff</code> runs fmt, Clippy, rustdoc, structural
+    hygiene, contract freshness and conformance, and the dev-std audit. See
+    <a href="test-strategy.html">Test Strategy</a> and
+    <a href="sim/design/index.html">Simulation Domain</a>.
+  </p>
+</body>
+</html>

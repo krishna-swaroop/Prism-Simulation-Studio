@@ -1,0 +1,33 @@
+[package]
+name = "board-thermal"
+description = "Layered finite-volume board thermal engine on the DC engine's quadtree"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["pcb", "simulation"]
+categories = ["science"]
+
+[dependencies]
+board-model = { path = "../board-model" }
+# The quadtree, its lattice, the budget model and the background cut.
+dc-grid = { path = "../dc-grid" }
+faer = { version = "0.24.4", default-features = false, features = ["std", "linalg"] }
+mesh-pack = { path = "../mesh-pack" }
+prism-geometry.workspace = true
+rayon = "1.12"
+rslab.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sim-contracts = { path = "../sim-contracts" }
+thiserror.workspace = true
+
+[dev-dependencies]
+prism-bundle = { path = "../prism-bundle" }
+sim-contracts = { path = "../sim-contracts" }
+
+[lints]
+workspace = true

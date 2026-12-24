@@ -1,0 +1,55 @@
+{
+  "schema": "prism.sim.handcalc-case",
+  "version": 1,
+  "case": "cmp-loop-2l",
+  "kind": "ac",
+  "description": "coplanar strip loop on F.Cu, 2 mm strips 0.5 mm apart, port U1 at x = 101, short R1 at x = 129, nothing on B.Cu",
+  "generator": {
+    "name": "pi_handcalc",
+    "version": "0.1.0",
+    "board": "pi_handcalc.compare_cases.cmp_loop_2l"
+  },
+  "sources": {
+    "kicad_pcb": {
+      "path": "cmp-loop-2l.kicad_pcb",
+      "sha256": "044d435e63cfe2044e530ae7e5ee9bcfa174be4a9d2b7d62cd125bf4e5421c1c"
+    },
+    "kicad_pro": {
+      "path": "cmp-loop-2l.kicad_pro",
+      "sha256": "1fa3d57d99558429d87389eb3f82ce2e228277400b9936616d6d282840f87a58"
+    },
+    "kicad_sch": {
+      "path": "cmp-loop-2l.kicad_sch",
+      "sha256": "57f9f5e971853e67ecddae09301f2fc1616ecc1cca67f1af3b3df56ec04b473f"
+    }
+  },
+  "bundle": {
+    "path": "board.prism",
+    "sha256": "7ff35ecfb499488b93993fff3d3d6f1b00ecb396e4651528cd83cba32dfb7a4f",
+    "builder": {
+      "prism_bundle": "0.1.0",
+      "manifest": "a1",
+      "materializer_revision": "b6316117901b344114385242b0ad13be45dfefae",
+      "design_engine": "2026.9.7"
+    },
+    "builder_command": "prism-bundle build cmp-loop-2l.kicad_pro -o board.prism --kicad-cli <kicad-cli>",
+    "zone_refill": "10.0.8"
+  },
+  "expected": {
+    "oracle": "fasthenry",
+    "parameters": {
+      "strip_mm": 2.0,
+      "gap_mm": 0.5,
+      "short": "R1",
+      "port": "U1"
+    },
+    "notes": [
+      "R1 is a zero-ohm short in the run, so the port sees the loop.",
+      "FastHenry: 14.49 nH at 1 MHz (two 35 um strips, open space, converged)."
+    ]
+  },
+  "tolerance": {
+    "relative": 0.0,
+    "basis": "compared with FastHenry in open space (loop inductance at 1 MHz)"
+  }
+}

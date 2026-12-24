@@ -1,0 +1,164 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://kicad-prism.local/schemas/sim/oracle-fixture/1.json",
+    "type": "object",
+    "properties": {
+        "schema": {
+            "type": "string",
+            "const": "prism.sim.oracle-fixture"
+        },
+        "version": {
+            "type": "number",
+            "const": 1
+        },
+        "case": {
+            "type": "string"
+        },
+        "description": {
+            "type": "string"
+        },
+        "oracle": {
+            "type": "string",
+            "description": "Dotted name of the oracle function."
+        },
+        "parameters": {
+            "$ref": "#/$defs/RecordOracleParameter"
+        },
+        "columns": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/OracleColumn"
+            }
+        },
+        "generator": {
+            "$ref": "#/$defs/OracleGenerator"
+        },
+        "date": {
+            "type": "string",
+            "format": "date",
+            "description": "ISO date of generation."
+        },
+        "input_hash": {
+            "$ref": "#/$defs/Sha256",
+            "description": "SHA-256 of the canonical JSON (sorted keys, no spaces) of parameters."
+        },
+        "csv_sha256": {
+            "$ref": "#/$defs/Sha256",
+            "description": "SHA-256 of the CSV bytes."
+        },
+        "convergence": {
+            "$ref": "#/$defs/RecordUnknown",
+            "description": "Truncation or other convergence evidence; free form."
+        },
+        "notes": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "schema",
+        "version",
+        "case",
+        "description",
+        "oracle",
+        "parameters",
+        "columns",
+        "generator",
+        "date",
+        "input_hash",
+        "csv_sha256",
+        "convergence",
+        "notes"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Provenance of an oracle CSV fixture `<name>.csv`, written beside it as\n`<name>.json`. The CSV has one header row of the column names, then rows\nprinted with 17 significant digits.",
+    "title": "Oracle fixture sidecar 1",
+    "$defs": {
+        "RecordOracleParameter": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "$ref": "#/$defs/OracleParameter"
+            }
+        },
+        "OracleColumn": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string"
+                },
+                "unit": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "name",
+                "unit"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "OracleGenerator": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                },
+                "python": {
+                    "type": "string"
+                },
+                "numpy": {
+                    "type": "string"
+                },
+                "scipy": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "name",
+                "version",
+                "python",
+                "numpy",
+                "scipy"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        },
+        "Sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Lowercase hex SHA-256 digest."
+        },
+        "RecordUnknown": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {}
+        },
+        "OracleParameter": {
+            "type": "object",
+            "properties": {
+                "value": {},
+                "unit": {
+                    "type": "string",
+                    "description": "Unit, or '-' for a dimensionless value; may carry a note."
+                }
+            },
+            "required": [
+                "value",
+                "unit"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            }
+        }
+    }
+}

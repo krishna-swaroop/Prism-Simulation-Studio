@@ -1,0 +1,117 @@
+{
+  "schema": "prism.bundle.manifest",
+  "version": "a1",
+  "board_id": "main",
+  "created_by": {
+    "name": "prism-bundle",
+    "version": "0.1.0"
+  },
+  "members": [
+    {
+      "role": "design",
+      "path": "design.json",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bytes": 1024,
+      "member_schema": "kicad_monkey.design.a0"
+    },
+    {
+      "role": "materialization",
+      "path": "materialization/board.kmpack",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bytes": 1024,
+      "member_schema": "kicad_monkey.materialization.a0"
+    },
+    {
+      "role": "refilled-board",
+      "path": "refilled/demo.kicad_pcb",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bytes": 1024
+    },
+    {
+      "role": "source-board",
+      "path": "sources/demo.kicad_pcb",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bytes": 1024
+    },
+    {
+      "role": "source-project",
+      "path": "sources/demo.kicad_pro",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bytes": 1024
+    },
+    {
+      "role": "source-schematic",
+      "path": "sources/demo.kicad_sch",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bytes": 1024
+    },
+    {
+      "role": "source-schematic",
+      "path": "sources/sub/power.kicad_sch",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bytes": 1024
+    },
+    {
+      "role": "viewer-asset",
+      "path": "viewer/board.glb",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bytes": 1024
+    }
+  ],
+  "materializer": {
+    "schema": "kicad_monkey.materialization.a0",
+    "pack_format_version": 0,
+    "producer": {
+      "name": "kicad-monkey-core.board_materialization",
+      "version": "2026.9.7"
+    },
+    "repository": "https://github.com/krishna-swaroop/kicad_monkey.git",
+    "revision": "3502e9a6a2f82cf36a9b82e4a6619200c65cbd1f",
+    "tile_size_nm": 10000000
+  },
+  "design": {
+    "name": "kicad_monkey",
+    "version": "2026.9.7"
+  },
+  "fill_provenance": "refilled",
+  "kicad_cli_version": "10.0.6",
+  "source_board": {
+    "path": "sources/demo.kicad_pcb",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "refilled_board": {
+    "path": "refilled/demo.kicad_pcb",
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "fill_check": {
+    "saved_operations": 4,
+    "refilled_operations": 4,
+    "differing_operations": 0,
+    "stale": false
+  },
+  "cross_check": {
+    "status": "passed-with-warnings",
+    "components_compared": 3,
+    "pads_compared": 6,
+    "nets_compared": 4,
+    "mappings": [
+      {
+        "kind": "single-pin-net-name",
+        "board": "unconnected-(U1-Pad3)",
+        "design": "Net-(U1-Pad3)"
+      }
+    ],
+    "warnings": [
+      {
+        "code": "board-only-component",
+        "message": "LOGO1 is on the board but not in the schematic"
+      }
+    ]
+  },
+  "warnings": [
+    {
+      "code": "board-only-component",
+      "message": "LOGO1 is on the board but not in the schematic"
+    }
+  ]
+}
