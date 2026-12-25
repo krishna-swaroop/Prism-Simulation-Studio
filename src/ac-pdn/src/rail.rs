@@ -1,6 +1,7 @@
 //! One rail end to end: the board, its mesh, the system, the sweep.
 
 use crate::assembly::holes::Holes;
+use crate::assembly::rims::Rims;
 use crate::assembly::slots::Slots;
 use crate::assembly::via::{Stitch, close_pairs, stitch_matrices};
 use crate::assembly::{self, MlPost, Prefer, transfer};
@@ -72,8 +73,10 @@ pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
         extra.extend(transfer::entries(cp, &c));
     }
     extra.extend(holes.entries(&c));
-    let slots = Slots::new(&core, &c, &m.openings, &m.gaps)?;
+    let slots = Slots::new(&core, &c, &m.openings, (&m.gaps, s.threads))?;
     extra.extend(slots.entries());
+    let rims = Rims::new(&core, &c, (&regions, &m.gaps, &m.conductors), &posts);
+    extra.extend(rims.entries());
     let blocks = assembly::assemble_with(&core, &c, m.gaps.len(), &extra).map_err(text)?;
     let stitch = stitch_matrices(&blocks.pattern, &barrels, &m.stitches).map_err(text)?;
     let coupled = classes
@@ -88,10 +91,12 @@ pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
         .collect();
     let hole_terms = holes.terms(&c, &blocks.pattern).map_err(text)?;
     let slot_terms = slots.terms(&blocks.pattern).map_err(text)?;
+    let rim_terms = rims.terms(&blocks.pattern, s.threads).map_err(text)?;
     let elements = mesh.t.len();
     let sys = Operator::new(blocks, &m.gaps, stitch, coupled.as_ref())
         .with_holes(&holes, hole_terms)
-        .with_slots(slot_terms);
+        .with_slots(slot_terms)
+        .with_rims(rim_terms);
     let nodes: Vec<Vec<usize>> = m.parts.iter().map(|p| p.1.clone()).collect();
     let paths: Vec<_> = m.zones.iter().map(|z| &z.path).collect();
     let above = solve_all(&paths, s.threads)?;

@@ -8,7 +8,7 @@ use crate::assembly::via::BarrelKind;
 use crate::assembly::{Gap, MlBlocks};
 use crate::kernel::cut::par_map_items;
 use crate::material::{Series, wall_impedance};
-use crate::policy::COPPER_SIGMA;
+use crate::policy::{COPPER_SIGMA, MU0};
 use crate::terms::Term;
 use sim_numerics::Complex64;
 use sim_numerics::matrix::CMatrix;
@@ -34,6 +34,8 @@ enum Weight {
     Hole(usize, Part),
     /// Bridged openings, by cavity.
     Slot(slots::Part),
+    /// The field outside the board between the edges of two gaps.
+    Rim(usize, usize),
 }
 
 /// The affine operator.
@@ -90,6 +92,14 @@ impl<'a> Operator<'a> {
         self
     }
 
+    /// Adds the outlines' terms ([`crate::assembly::rims`]).
+    #[must_use]
+    pub fn with_rims(mut self, terms: Vec<((usize, usize), Term)>) -> Self {
+        self.terms
+            .extend(terms.into_iter().map(|((i, j), t)| (Weight::Rim(i, j), t)));
+        self
+    }
+
     /// Unknowns.
     #[must_use]
     pub fn n(&self) -> usize {
@@ -100,6 +110,10 @@ impl<'a> Operator<'a> {
         match k {
             Weight::Stiffness(g) => self.gaps[g].stack.series(w).inv(),
             Weight::Mass(g) | Weight::Slot(slots::Part::Shunt(g)) => self.gaps[g].stack.shunt(w),
+            Weight::Rim(i, j) => {
+                let y = |g: usize| self.gaps[g].stack.h / self.gaps[g].stack.series(w);
+                Complex64::new(0.0, w * MU0) * y(i) * y(j)
+            }
             Weight::Slot(slots::Part::Series(i, j)) => {
                 let y = |g: usize| self.gaps[g].stack.series(w).inv();
                 if i == j { y(i) } else { (y(i) * y(j)).sqrt() }

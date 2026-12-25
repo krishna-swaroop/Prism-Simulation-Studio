@@ -412,6 +412,31 @@ pub fn apply(core: &mut Core, regions: &Regions, gaps: &[Gap], cs: &[Conductor])
     stats
 }
 
+/// The pieces of the gaps' boundaries where every plane ends: nothing but
+/// air beside them. `(gap piece, curve)`.
+#[must_use]
+pub fn ends_together(
+    core: &Core,
+    (regions, gaps, cs): (&Regions, &[Gap], &[Conductor]),
+) -> Vec<(usize, Curve)> {
+    let tol = crate::kernel::region::COINCIDE * regions.scale;
+    let (edges, grid) = conductor_edges(cs, tol);
+    let mut out = Vec::new();
+    for (i, gp) in core.pieces.iter().enumerate() {
+        let g = &gaps[gp.gap as usize];
+        for c in split_at_edges(&gp.bnd, (&edges, &grid), tol) {
+            let (x, n) = mid_out(&c);
+            let at = |s: f64| [x[0] + s * n[0], x[1] + s * n[1]];
+            // a gap with a plane inside it is no cavity
+            let inside = (g.upper + 1..g.lower).any(|k| cs[k].contains(at(-SIDE)));
+            if !inside && !cs.iter().any(|k| k.contains(at(SIDE))) {
+                out.push((i, c));
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::deltas;

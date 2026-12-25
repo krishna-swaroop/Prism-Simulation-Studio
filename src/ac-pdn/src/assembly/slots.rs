@@ -20,19 +20,22 @@
 use crate::aperture::aperture;
 use crate::assembly::{Core, Gap, MlConstraint, local_basis};
 use crate::kernel::curve::Pt;
+use crate::kernel::cut::par_map_items;
 use crate::kernel::poly::{basis, basis_at, deta, dxi, eval};
 use crate::perforation::Opening;
 use crate::terms::{Term, TermBuilder};
-use faer::linalg::solvers::Solve;
-use faer::{Mat, Side as Triangle};
+use faer::linalg::triangular_solve::solve_lower_triangular_in_place;
+use faer::{Mat, MatRef, Par, Side as Triangle};
 use sim_numerics::Complex64;
 use sim_numerics::sparse::{SparseError, SymPattern};
 use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
-/// Cells across an opening's mean width: a fifth is within 1–3 % of a tenth.
-const ACROSS: f64 = 5.0;
+/// Cells across an opening's mean width. The field is singular at the rim, so
+/// the opening's part converges slowly: 5, 8 and 14 across read 76, 80 and
+/// 84 pH where a 3D field solve has 88 pH, in a loop of 3853 pH.
+const ACROSS: f64 = 8.0;
 /// Euler's constant.
 const EULER: f64 = 0.577_215_664_901_532_9;
 
@@ -77,7 +80,7 @@ impl Slots {
         core: &Core,
         c: &MlConstraint,
         openings: &[Opening],
-        gaps: &[Gap],
+        (gaps, threads): (&[Gap], usize),
     ) -> Result<Self, String> {
         let mut out = Self::default();
         if openings.is_empty() {
@@ -85,7 +88,7 @@ impl Slots {
         }
         let at = Locator::new(core);
         for g in groups(openings) {
-            g.solve((core, c, &at), gaps, &mut out)?;
+            g.solve((core, c, &at), (gaps, threads), &mut out)?;
         }
         Ok(out)
     }
@@ -320,7 +323,7 @@ impl Group<'_> {
     fn solve(
         &self,
         (core, c, at): (&Core, &MlConstraint, &Locator),
-        gaps: &[Gap],
+        (gaps, threads): (&[Gap], usize),
         out: &mut Slots,
     ) -> Result<(), String> {
         let a = self.a;
@@ -488,7 +491,11 @@ impl Group<'_> {
         let x: Vec<Mat<f64>> = (0..chain.len())
             .map(|n| dense(ne, cols[n].len(), &drive[n]))
             .collect();
-        let y: Vec<Mat<f64>> = x.iter().map(|x| factor.solve(x)).collect();
+        // Xᵀ Q⁻¹ X = (L⁻¹ X)ᵀ (L⁻¹ X)
+        let y: Vec<Mat<f64>> = x
+            .iter()
+            .map(|x| half_solve(factor.L(), x, threads))
+            .collect();
         let names: Vec<Vec<u32>> = cols
             .iter()
             .map(|m| {
@@ -511,7 +518,7 @@ impl Group<'_> {
                     part: Part::Series(chain[i], chain[j]),
                     rows: names[i].clone(),
                     columns: names[j].clone(),
-                    values: faer::Scale(-k) * (x[i].transpose() * &y[j]),
+                    values: product(&y[i], &y[j], -k, threads),
                 });
             }
             if lost[i] > 0.0 {
@@ -610,6 +617,33 @@ impl Group<'_> {
         }
         out
     }
+}
+
+/// Columns a thread takes at once.
+const CHUNK: usize = 48;
+
+fn starts(n: usize) -> Vec<usize> {
+    (0..n).step_by(CHUNK).collect()
+}
+
+/// `L⁻¹ X`.
+fn half_solve(l: MatRef<'_, f64>, x: &Mat<f64>, threads: usize) -> Mat<f64> {
+    let n = x.ncols();
+    let parts = par_map_items(&starts(n), threads, &|&from| {
+        let mut y = x.subcols(from, CHUNK.min(n - from)).to_owned();
+        solve_lower_triangular_in_place(l, y.as_mut(), Par::Seq);
+        y
+    });
+    Mat::from_fn(x.nrows(), n, |i, j| parts[j / CHUNK][(i, j % CHUNK)])
+}
+
+/// `k Aᵀ B`.
+fn product(a: &Mat<f64>, b: &Mat<f64>, k: f64, threads: usize) -> Mat<f64> {
+    let n = b.ncols();
+    let parts = par_map_items(&starts(n), threads, &|&from| {
+        faer::Scale(k) * (a.transpose() * b.subcols(from, CHUNK.min(n - from)))
+    });
+    Mat::from_fn(a.ncols(), n, |i, j| parts[j / CHUNK][(i, j % CHUNK)])
 }
 
 /// What the flux of an opening meets on one side.

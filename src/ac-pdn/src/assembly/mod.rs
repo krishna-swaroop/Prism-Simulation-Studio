@@ -6,6 +6,7 @@ pub mod core;
 pub mod edges;
 pub mod holes;
 pub mod ports;
+pub mod rims;
 pub mod slots;
 pub mod transfer;
 pub mod via;
