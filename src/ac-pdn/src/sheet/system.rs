@@ -829,7 +829,8 @@ impl<'a> System<'a> {
         let mut by: BTreeMap<(usize, usize), Vec<(Cavity, usize)>> = BTreeMap::new();
         for t in under.into_iter().map(|t| t as usize) {
             for c in self.cavities(t) {
-                if self.turns(c, t).next().is_some() {
+                // not one between openings of another group
+                if self.turns(c, t).next().is_some_and(|x| name.contains_key(&x.1)) {
                     by.entry((c.upper, c.lower)).or_default().push((c, t));
                 }
             }
