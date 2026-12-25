@@ -181,7 +181,7 @@ pub fn run_sheet(
             }
         }
         tell(&format!("{} triangles", plan.t.len()));
-        if more.len() == before {
+        if more.len() < before + before / 10 + 20 {
             break (plan, missing);
         }
     };
@@ -191,6 +191,9 @@ pub fn run_sheet(
         "{} unknowns, {groups} openings of up to {most} edges, {sparse} edges besides",
         sys.n()
     ));
+    if std::env::var_os("SIZES").is_some() {
+        return Err("sizes only".into());
+    }
     let span = |p: &MlPost| (layers.of[p.upper], layers.of[p.lower]);
     let barrels = m
         .stitches

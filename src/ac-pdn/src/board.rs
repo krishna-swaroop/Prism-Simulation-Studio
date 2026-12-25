@@ -260,6 +260,28 @@ fn is_fill(s: &Solid) -> bool {
         && (b[1][0] - b[0][0]).max(b[1][1] - b[0][1]) >= MIN_PLANE_SIZE
 }
 
+/// A layer's planes with the pieces of copper that some pads are part of.
+fn with_pads(
+    c: &Conductor,
+    (piece, _): &Pieces,
+    (planes, pads): (&Conductor, &[&board_region::Region]),
+) -> Conductor {
+    let held = |s: &Solid| {
+        pads.iter().any(|pad| {
+            let mut rim = s.shape.loops.iter().flatten();
+            rim.any(|c| board_region::contains(pad, c.at(0.5)))
+                || board_region::corner(pad).is_some_and(|p| s.shape.contains(p))
+        })
+    };
+    let all = || c.solids.iter().zip(piece);
+    let mine: BTreeSet<usize> = all().filter(|(s, _)| held(s)).filter_map(|(_, p)| *p).collect();
+    let mut solids = planes.solids.clone();
+    let there = |s: &Solid| planes.solids.iter().any(|o| o.shape.bbox == s.shape.bbox);
+    let more = all().filter(|(s, p)| p.is_some_and(|p| mine.contains(&p)) && !there(s));
+    solids.extend(more.map(|(s, _)| s.clone()));
+    Conductor::new(solids)
+}
+
 /// The copper a pad is part of: its barrels on that copper, those in the
 /// pad alone where there are any, and whether the copper is a plane.
 fn reached(
@@ -412,8 +434,12 @@ fn build(
             if pads().any(|(k, pad)| reached((&bars, &conductors, &parts), *k, pad).1) {
                 let on = |k: usize| pads().any(|p| m.layers[p.0].0 == m.layers[k].0);
                 for k in (0..m.layers.len()).filter(|&k| on(k)) {
+                    let mine: Vec<_> = pads().filter(|p| p.0 == k).map(|p| &p.1).collect();
+                    if mine.is_empty() && !planes.contains(&k) {
+                        continue;
+                    }
                     planes.insert(k);
-                    whole[k] = conductors[k].clone();
+                    whole[k] = with_pads(&conductors[k], &parts[k], (&whole[k], &mine));
                 }
             }
         }

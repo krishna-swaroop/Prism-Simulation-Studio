@@ -2,11 +2,83 @@
 
 use super::plan::{NONE, Plan};
 use crate::assembly::Gap;
-use crate::kernel::curve::Curve;
+use crate::kernel::curve::{Curve, Pt, cross, dist, sub};
 use crate::kernel::region::{Clause, Region, scale_of};
 use crate::kernel::shape::Conductor;
 use crate::policy::COPPER_THICKNESS;
 use pi_board::material::Stack;
+use std::collections::BTreeMap;
+
+/// How far a simpler outline may leave the drawn one (m).
+const OFF: f64 = 5e-6;
+
+/// Closed outlines as few straight lines, each within [`OFF`] of the drawn
+/// one: fills are drawn with thousands of short steps. The same outline comes
+/// out the same wherever its curves start.
+fn simpler(curves: &[Curve]) -> Vec<Curve> {
+    let key = |p: Pt| p.map(|x| (x * 1e8).round() as i64);
+    let mut from: BTreeMap<[i64; 2], Vec<usize>> = BTreeMap::new();
+    for (i, c) in curves.iter().enumerate() {
+        from.entry(key(c.start())).or_default().push(i);
+    }
+    let mut used = vec![false; curves.len()];
+    let mut out = Vec::new();
+    for first in 0..curves.len() {
+        let mut loops: Vec<Pt> = Vec::new();
+        let mut next = Some(first).filter(|&i| !used[i]);
+        while let Some(i) = next {
+            used[i] = true;
+            let c = &curves[i];
+            let n = match c {
+                Curve::Line { .. } => 1,
+                Curve::Arc { r, sweep, .. } => {
+                    let step = 2.0 * (1.0 - (0.5 * OFF / r).min(0.5)).acos();
+                    (sweep.abs() / step).ceil().max(1.0) as usize
+                }
+            };
+            loops.extend((0..n).map(|k| c.at(k as f64 / n as f64)));
+            let near = from.get(&key(c.end()));
+            next = near.and_then(|v| v.iter().copied().find(|&j| !used[j]));
+        }
+        if loops.len() < 3 {
+            continue;
+        }
+        let low = |a: &usize, b: &usize| {
+            loops[*a]
+                .partial_cmp(&loops[*b])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        };
+        let start = (0..loops.len()).min_by(low).unwrap_or(0);
+        loops.rotate_left(start);
+        // the two ends of the outline stay
+        let far = (0..loops.len())
+            .max_by(|&a, &b| dist(loops[a], loops[0]).total_cmp(&dist(loops[b], loops[0])))
+            .unwrap_or(0);
+        loops.push(loops[0]);
+        let mut kept = vec![0];
+        fewer(&loops, (0, far), &mut kept);
+        fewer(&loops, (far, loops.len() - 1), &mut kept);
+        out.extend(kept.windows(2).map(|w| Curve::Line {
+            a: loops[w[0]],
+            b: loops[w[1]],
+        }));
+    }
+    out
+}
+
+/// The points between two that a line does not come within [`OFF`] of.
+fn fewer(p: &[Pt], (a, b): (usize, usize), kept: &mut Vec<usize>) {
+    let mut stack = vec![(a, b)];
+    while let Some((a, b)) = stack.pop() {
+        let d = sub(p[b], p[a]);
+        let l = d[0].hypot(d[1]).max(1e-12);
+        let off = |i: usize| (cross(sub(p[i], p[a]), d) / l).abs();
+        match (a + 1..b).max_by(|&i, &j| off(i).total_cmp(&off(j))) {
+            Some(i) if off(i) > OFF => stack.extend([(i, b), (a, i)]),
+            _ => kept.push(b),
+        }
+    }
+}
 
 /// The copper layers from the top and the cavities between them.
 pub struct Layers {
@@ -109,7 +181,7 @@ impl Layers {
         let found = crate::kernel::cut::par_map_items(&all, threads, &one);
         let mut out = vec![Vec::new(); self.len()];
         for (k, c) in found.into_iter().enumerate() {
-            out[self.of[k]].extend(c);
+            out[self.of[k]].extend(simpler(&c));
         }
         out
     }

@@ -848,51 +848,65 @@ impl<'a> System<'a> {
                     })
                     .collect();
                 let weight = Weight::Face(l, c.unwrap_or(0).min(nl - 2));
+                // each shape's flux through the cells felt here
+                let felt = Mat::from_fn(mine.len(), r, |m, i| {
+                    mine[m].2 / std::f64::consts::TAU * flux[mine[m].0][i]
+                });
                 let one = |some: &&[usize]| {
                     let mut part = Loss::new(r);
+                    let mut rows: Vec<Row> = Vec::new();
+                    let (mut taken, mut slopes) = (Vec::new(), Vec::new());
                     for &t in *some {
                         let missing = self.missing[l][t];
                         if missing && cavity.is_none() {
                             continue;
                         }
                         let here = Cell::new(self.plan.corners(t));
-                        let close: Vec<&(usize, bool, f64)> = if missing {
-                            Vec::new()
-                        } else {
-                            let d = |m: &&(usize, bool, f64)| {
-                                crate::kernel::curve::dist(cells[m.0].centre, here.centre)
-                                    < reach + cells[m.0].size
-                            };
-                            mine.iter().filter(d).collect()
-                        };
-                        if close.is_empty() && !missing {
+                        let even = cavity.map(|c| self.even(c, t, shapes, name));
+                        let w = self.plan.area[t] / 3.0;
+                        if missing {
+                            // unless it is another group's opening
+                            if even.as_ref().is_some_and(|e| !e.1.is_empty()) {
+                                let points = here.points().iter();
+                                let at = |x: &Pt| (w, even.as_ref().map(|e| at_point(e, &here, *x)));
+                                taken.extend(points.map(at));
+                            }
                             continue;
                         }
-                        let even = cavity.map(|c| self.even(c, t, shapes, name));
-                        if missing && even.as_ref().is_some_and(|e| e.1.is_empty()) {
-                            // another group's opening
+                        let d = |m: &(usize, bool, f64)| {
+                            crate::kernel::curve::dist(cells[m.0].centre, here.centre)
+                        };
+                        if !mine.iter().any(|m| d(m) < reach + cells[m.0].size) {
                             continue;
                         }
                         for x in here.points() {
-                            let mut own = vec![[0.0; 2]; r];
-                            for &&(m, over, sign) in &close {
-                                let s = cells[m].slope(*x, side, over);
-                                let k = sign / std::f64::consts::TAU;
-                                for (h, f) in own.iter_mut().zip(&flux[m]) {
-                                    h[0] += k * f * s[1];
-                                    h[1] -= k * f * s[0];
+                            slopes.extend(mine.iter().map(|m| {
+                                if d(m) < reach + cells[m.0].size {
+                                    cells[m.0].slope(*x, side, m.1)
+                                } else {
+                                    [0.0; 2]
                                 }
-                            }
-                            let w = self.plan.area[t] / 3.0;
-                            part.add(w, missing, &own, even.as_ref().map(|e| at_point(e, &here, *x)));
+                            }));
+                            rows.push((w, even.as_ref().map(|e| at_point(e, &here, *x))));
                         }
                     }
+                    let n = mine.len();
+                    let turned = Mat::from_fn(2 * rows.len(), n, |i, m| {
+                        let s = slopes[i / 2 * n + m];
+                        if i % 2 == 0 { s[1] } else { -s[0] }
+                    });
+                    part.copper(&rows, &(turned * &felt));
+                    part.missing(&taken);
                     part
                 };
                 let chunks: Vec<&[usize]> = around.chunks(64).collect();
                 let mut own = vec![0.0; r * r];
                 for part in par_map_items(&chunks, threads, &one) {
-                    own.iter_mut().zip(part.shapes).for_each(|(s, p)| *s += p);
+                    for i in 0..r {
+                        for j in i..r {
+                            own[i * r + j] += part.shapes[(i, j)];
+                        }
+                    }
                     let mixed = part.mixed.into_iter();
                     out.drives.extend(mixed.map(|((i, f), v)| (weight, i, f, v)));
                     let volts = part.voltages.into_iter();
@@ -1025,51 +1039,72 @@ fn at_point(e: &Even, t: &Cell, x: Pt) -> (Vec<(u32, Pt)>, Vec<Pt>) {
 /// `∫ |H|²` over some faces, less the even current's where that is counted
 /// already.
 struct Loss {
-    r: usize,
-    shapes: Vec<f64>,
+    /// The upper triangle counts.
+    shapes: Mat<f64>,
     mixed: HashMap<(u32, u32), f64>,
     voltages: HashMap<(u32, u32), f64>,
+}
+
+/// A point's weight and the even current there.
+type Row = (f64, Option<(Vec<(u32, Pt)>, Vec<Pt>)>);
+
+/// The even current of each shape at each point, `x` and `y` below each
+/// other, times `f` of the point's weight.
+fn by_shape(rows: &[Row], r: usize, f: impl Fn(f64) -> f64) -> Mat<f64> {
+    Mat::from_fn(2 * rows.len(), r, |i, j| {
+        let (w, even) = &rows[i / 2];
+        let v = even.as_ref().and_then(|e| e.1.get(j));
+        v.map_or(0.0, |v| f(*w) * v[i % 2])
+    })
 }
 
 impl Loss {
     fn new(r: usize) -> Self {
         Self {
-            r,
-            shapes: vec![0.0; r * r],
+            shapes: Mat::zeros(r, r),
             mixed: HashMap::new(),
             voltages: HashMap::new(),
         }
     }
 
-    fn add(&mut self, w: f64, missing: bool, own: &[Pt], even: Option<(Vec<(u32, Pt)>, Vec<Pt>)>) {
-        let dot = |a: Pt, b: Pt| a[0] * b[0] + a[1] * b[1];
-        let r = self.r;
-        let (volts, mut by_shape) = even.unwrap_or_default();
-        by_shape.resize(r, [0.0; 2]);
-        if missing {
-            // no copper: the even current's loss is taken back
-            for i in 0..r {
-                for j in i..r {
-                    self.shapes[i * r + j] -= w * dot(by_shape[i], by_shape[j]);
-                }
-                for &(f, v) in &volts {
-                    *self.mixed.entry((i as u32, f)).or_default() -= w * dot(by_shape[i], v);
+    fn mix(&mut self, rows: &[Row], of: &Mat<f64>) {
+        for (n, (w, even)) in rows.iter().enumerate() {
+            for (f, v) in even.iter().flat_map(|e| &e.0) {
+                for i in 0..of.ncols() {
+                    let x = of[(2 * n, i)] * v[0] + of[(2 * n + 1, i)] * v[1];
+                    *self.mixed.entry((i as u32, *f)).or_default() += w * x;
                 }
             }
-            for &(f, v) in &volts {
-                for &(e, u) in volts.iter().filter(|x| f <= x.0) {
-                    *self.voltages.entry((f, e)).or_default() -= w * dot(v, u);
-                }
-            }
-            return;
         }
-        for i in 0..r {
-            for j in i..r {
-                self.shapes[i * r + j] += w
-                    * (dot(own[i], own[j]) + dot(own[i], by_shape[j]) + dot(by_shape[i], own[j]));
+    }
+
+    /// On copper: the shapes' own current, and it with the even one.
+    fn copper(&mut self, rows: &[Row], own: &Mat<f64>) {
+        let r = self.shapes.ncols();
+        let mut scaled = own.clone();
+        for (n, (w, _)) in rows.iter().enumerate() {
+            for i in 0..r {
+                scaled[(2 * n, i)] *= w;
+                scaled[(2 * n + 1, i)] *= w;
             }
-            for &(f, v) in &volts {
-                *self.mixed.entry((i as u32, f)).or_default() += w * dot(own[i], v);
+        }
+        let cross = by_shape(rows, r, |_| 1.0).transpose() * &scaled;
+        self.shapes += own.transpose() * &scaled + &cross + cross.transpose();
+        self.mix(rows, own);
+    }
+
+    /// No copper: the even current's loss is taken back.
+    fn missing(&mut self, rows: &[Row]) {
+        let r = self.shapes.ncols();
+        let even = by_shape(rows, r, |_| 1.0);
+        self.shapes -= even.transpose() * by_shape(rows, r, |w| w);
+        self.mix(rows, &(faer::Scale(-1.0) * &even));
+        for (w, even) in rows {
+            let volts = even.iter().flat_map(|e| &e.0);
+            for (f, v) in volts.clone() {
+                for (e, u) in volts.clone().filter(|x| f <= &x.0) {
+                    *self.voltages.entry((*f, *e)).or_default() -= w * (v[0] * u[0] + v[1] * u[1]);
+                }
             }
         }
     }
