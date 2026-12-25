@@ -59,11 +59,12 @@ stratum = "L99_signoff"
 concerns = ["signoff"]
 command = "cargo clippy --locked --workspace --all-targets -- -D warnings"
 
+# The pages go again: the audit takes one named Plan.html for a stray plan document.
 [[subtests]]
 id = "cargo-doc"
 stratum = "L99_signoff"
 concerns = ["signoff"]
-command = "RUSTDOCFLAGS=\"-D warnings\" cargo doc --locked --workspace --no-deps"
+command = "RUSTDOCFLAGS=\"-D warnings\" cargo doc --locked --workspace --no-deps && cargo clean --doc"
 
 [[subtests]]
 id = "contracts-signoff"
