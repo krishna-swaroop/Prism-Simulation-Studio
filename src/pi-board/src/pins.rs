@@ -29,7 +29,7 @@
 //!   differs).
 
 use super::pieces::{Piece, Pieces, Role, Via};
-use crate::board::shape::Shape;
+use crate::shape::Shape;
 use board_model::classify::GeometryClass;
 use board_model::poly::{self, Rect, Region};
 use prism_geometry::Geometry;

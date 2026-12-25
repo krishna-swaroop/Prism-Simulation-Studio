@@ -7,16 +7,16 @@ use prism_geometry::model::SliceRole;
 const NM: f64 = 1e-9;
 
 /// A dielectric whose permittivity and loss the stack leaves unset.
-pub(crate) const UNSTATED: (f64, f64) = (4.3, 0.02);
+pub const UNSTATED: (f64, f64) = (4.3, 0.02);
 
 /// The fill under copper: a copper slot between two walls counts in the
 /// cavity as this dielectric, `(er, tand)`. Empirical, and near a prepreg's
 /// (the resin that fills the slot beside the copper).
-pub(crate) const COPPER_FILL: (f64, f64) = (3.8, 0.02);
+pub const COPPER_FILL: (f64, f64) = (3.8, 0.02);
 
 /// The slots strictly between slices `a` and `b` as a cavity's stack: each
 /// dielectric, and each copper slot as [`COPPER_FILL`] of its thickness.
-pub(crate) fn cavity_layers(geometry: &Geometry<'_>, a: &str, b: &str) -> Vec<(f64, f64, f64)> {
+pub fn cavity_layers(geometry: &Geometry<'_>, a: &str, b: &str) -> Vec<(f64, f64, f64)> {
     let slices = &geometry.stack().slices;
     let order = |k: &str| slices.iter().find(|s| s.key == k).map_or(0, |s| s.order);
     let (lo, hi) = (order(a).min(order(b)), order(a).max(order(b)));

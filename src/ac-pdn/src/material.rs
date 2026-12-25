@@ -1,8 +1,8 @@
-//! A gap's frequency weights from its material ([`ac_cell::material`]).
+//! A gap's frequency weights from its material ([`pi_board::material`]).
 
 use crate::policy::MU0;
-use ac_cell::material::Stack;
-use ac_cell::material::copper::plane_surface_impedance;
+use pi_board::material::Stack;
+use pi_board::material::copper::plane_surface_impedance;
 use sim_numerics::Complex64;
 
 /// Surface impedance per square of a conductor of thickness `t`, seen from

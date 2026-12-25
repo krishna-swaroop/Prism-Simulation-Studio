@@ -36,6 +36,14 @@ fn main() -> Result<(), String> {
         m.posts.iter_mut().for_each(|p| p.r = r * 1e-3);
         m.stitches.iter_mut().for_each(|p| p.post.r = r * 1e-3);
     }
+    // WINDOW_MM=x0,y0,x1,y1 (board coordinates): keep the copper inside
+    if let Ok(w) = std::env::var("WINDOW_MM") {
+        let w: Vec<f64> = w
+            .split(',')
+            .map(|x| num(x).map(|v| v * 1e-3))
+            .collect::<Result<_, _>>()?;
+        crop(&mut m, [[w[0], w[1]], [w[2], w[3]]]);
+    }
     if std::env::var_os("SHOW").is_some() {
         println!("{:?}\n{:?}", m.posts, m.stitches);
         for (k, c) in m.conductors.iter().enumerate() {
@@ -95,4 +103,44 @@ fn main() -> Result<(), String> {
         f.write_all(&b).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// Cuts every plane at the edges of `w` and drops the barrels outside.
+fn crop(m: &mut ac_pdn::board::Model, w: [[f64; 2]; 2]) {
+    use ac_pdn::kernel::curve::{Curve, bbox_union};
+    use ac_pdn::kernel::shape::{Conductor, Role, Shape, Solid};
+    let rect = |[lo, hi]: [[f64; 2]; 2]| -> Vec<Curve> {
+        let p = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]];
+        (0..4)
+            .map(|k| Curve::Line {
+                a: p[k],
+                b: p[(k + 1) % 4],
+            })
+            .collect()
+    };
+    let all = m
+        .conductors
+        .iter()
+        .flat_map(|c| c.solids.iter().map(|s| s.shape.bbox))
+        .reduce(bbox_union)
+        .unwrap_or(w);
+    let w = [
+        [w[0][0].max(all[0][0] - 0.1e-3), w[0][1].max(all[0][1] - 0.1e-3)],
+        [w[1][0].min(all[1][0] + 0.1e-3), w[1][1].min(all[1][1] + 0.1e-3)],
+    ];
+    let out = [all[0].map(|x| x - 0.5e-3), all[1].map(|x| x + 0.5e-3)];
+    let frame = Solid {
+        shape: Shape::new(vec![rect(out), rect(w)]),
+        role: Role::Cutout,
+        group: 0,
+    };
+    for c in &mut m.conductors {
+        let mut s = c.solids.clone();
+        s.push(frame.clone());
+        *c = Conductor::new(s);
+    }
+    m.stitches.retain(|s| {
+        let p = s.post.centre;
+        (0..2).all(|k| w[0][k] < p[k] && p[k] < w[1][k])
+    });
 }

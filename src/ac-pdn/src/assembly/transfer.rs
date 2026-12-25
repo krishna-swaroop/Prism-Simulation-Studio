@@ -256,7 +256,7 @@ pub fn carries_weight(gaps: &[Gap]) -> bool {
 fn transfer_of(a: &Gap, w: f64) -> Complex64 {
     a.stack.thickness[1]
         .and_then(|t| {
-            ac_cell::material::copper::plane_surface_impedance(1.0 / a.stack.sigma, t, w).ok()
+            pi_board::material::copper::plane_surface_impedance(1.0 / a.stack.sigma, t, w).ok()
         })
         .map_or(Complex64::new(0.0, 0.0), |z| z.z_tr)
 }
@@ -285,7 +285,7 @@ pub fn column_admittance(chain: &[usize], gaps: &[Gap], w: f64) -> Vec<Complex64
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ac_cell::material::{Dielectric, Stack};
+    use pi_board::material::{Dielectric, Stack};
 
     fn gap(upper: usize, lower: usize) -> Gap {
         Gap {
@@ -314,7 +314,7 @@ mod tests {
         );
         // well above the skin-depth crossover: Z_t → 0, Z_s → (1+j) ρ/δ
         let w = std::f64::consts::TAU * 1e10;
-        let hf = ac_cell::material::copper::plane_surface_impedance(rho, t, w)
+        let hf = pi_board::material::copper::plane_surface_impedance(rho, t, w)
             .unwrap_or_else(|e| panic!("{e:?}"));
         let delta = (2.0 * rho / (w * 4e-7 * std::f64::consts::PI)).sqrt();
         assert!(hf.z_tr.norm() < 1e-6 * hf.z_self.norm());
@@ -339,7 +339,7 @@ mod tests {
             1,
         )
         .unwrap_or_default();
-        let zs = ac_cell::material::copper::plane_surface_impedance(1.0 / 5.8e7, 35e-6, w)
+        let zs = pi_board::material::copper::plane_surface_impedance(1.0 / 5.8e7, 35e-6, w)
             .unwrap_or_else(|e| panic!("{e:?}"));
         let expect = Complex64::new(0.0, w * 4e-7 * std::f64::consts::PI * 100e-6) + zs.z_self;
         // z = Z_col · [1, 1]: each row is Z_ser − Z_t = jωμ₀h + Z_s(own face) + Z_s − Z_t

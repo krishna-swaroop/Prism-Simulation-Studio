@@ -11,7 +11,7 @@
 //! A conductor's copper is `∪ add − ∪ cut` per geometry class, united over
 //! classes, minus cut-outs that apply to every class.
 
-use crate::board::curve::{Bbox, BoxGrid, Curve, Pt, bbox_contains, bbox_union, cross, sub};
+use crate::curve::{Bbox, BoxGrid, Curve, Pt, bbox_contains, bbox_union, cross, sub};
 
 #[derive(Clone, Copy, Debug)]
 enum MonoKind {

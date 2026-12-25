@@ -1,6 +1,6 @@
 //! Every constant of the model, with where it comes from.
 
-pub use ac_cell::policy::{COPPER_SIGMA, EPS0, MU0, PLATING_M};
+pub use pi_board::policy::{COPPER_SIGMA, EPS0, MU0, PLATING_M};
 
 /// Copper of one net on a slice is a plane from this extent (m): the smallest
 /// zone fill that carries a cavity. Smaller copper belongs to the pad path.

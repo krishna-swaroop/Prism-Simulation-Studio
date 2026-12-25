@@ -10,6 +10,7 @@ dependencies = [
  "faer",
  "mesh-pack",
  "mimalloc",
+ "pi-board",
  "prism-bundle",
  "prism-geometry",
  "serde",
@@ -21,7 +22,7 @@ dependencies = [
 name = "ac-pdn"
 version = "0.5.0"
 dependencies = [
- "ac-cell",
+ "pi-board",
  "prism-bundle",
  "serde",
  "serde_json",
@@ -885,6 +886,19 @@ dependencies = [
  "rayon",
  "sim-numerics",
  "thiserror 2.0.20",
+]
+
+[[package]]
+name = "pi-board"
+version = "0.5.0"
+dependencies = [
+ "board-model",
+ "mesh-pack",
+ "prism-bundle",
+ "prism-geometry",
+ "serde",
+ "serde_json",
+ "sim-numerics",
 ]
 
 [[package]]

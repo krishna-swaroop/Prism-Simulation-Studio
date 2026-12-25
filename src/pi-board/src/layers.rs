@@ -1,9 +1,9 @@
 //! Every pair of the analysed conductors as a gap with the dielectric
 //! between their facing surfaces.
 
-use crate::board::Gap;
-use crate::board::sheets::{UNSTATED, cavity_layers, compose, sub_layers};
+use crate::Gap;
 use crate::material::{Dielectric, Stack};
+use crate::sheets::{UNSTATED, cavity_layers, compose, sub_layers};
 
 /// Every gap's dielectric as a wideband Debye model
 /// fitted to its `er` and `tand` at `f_ref_hz` ([`Stack::debye`]).
@@ -20,7 +20,7 @@ pub fn debye(gaps: &mut [Gap], f_ref_hz: f64) -> Result<(), String> {
 /// Every pair of `layers` (stack order) as a gap with the dielectric
 /// between them: the gap's height is the dielectric slices' thickness, a
 /// copper slice in between filled, where they have one.
-pub(crate) fn gaps_of(
+pub fn gaps_of(
     geometry: &prism_geometry::Geometry<'_>,
     stack: &[board_model::model::ConductorSlice],
     layers: &[(String, String)],

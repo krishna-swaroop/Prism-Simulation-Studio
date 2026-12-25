@@ -20,7 +20,7 @@ use board_model::poly::{self, Pt, Ring};
 use std::collections::HashMap;
 
 /// The synthetic outer pad: the hole radius times this.
-pub(crate) const OUTER_PAD_SCALE: f64 = 1.01;
+pub const OUTER_PAD_SCALE: f64 = 1.01;
 
 /// Sampling tolerance of the copper rings (nm).
 const RING_TOLERANCE_NM: f64 = 1e3;
@@ -37,10 +37,10 @@ struct Piece {
 }
 
 /// The copper of `input` (its added and cut pieces), by slice.
-pub(crate) struct CopperIndex(HashMap<String, Vec<Piece>>);
+pub struct CopperIndex(HashMap<String, Vec<Piece>>);
 
 impl CopperIndex {
-    pub(crate) fn of(input: &Pieces) -> Self {
+    pub fn of(input: &Pieces) -> Self {
         let mut by: HashMap<String, Vec<Piece>> = HashMap::new();
         let mut slices: HashMap<&str, Vec<&pieces::Piece>> = HashMap::new();
         for p in &input.pieces {
@@ -135,7 +135,7 @@ fn bounds(ring: &Ring) -> Option<[Pt; 2]> {
 /// whether it carries a pad, and the slices the completion adds metal on
 /// with their pad radius (nm; `None`: a filler, the barrel's own disc).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Padstack {
+pub struct Padstack {
     pub pads: Vec<bool>,
     pub added: Vec<(String, Option<f64>)>,
 }
@@ -227,7 +227,7 @@ impl Draft {
 
 /// `v`'s completed padstack, its hole radius `hole_nm` (the finished hole
 /// before plating).
-pub(crate) fn padstack(v: &Via, copper: &CopperIndex, hole_nm: f64) -> Padstack {
+pub fn padstack(v: &Via, copper: &CopperIndex, hole_nm: f64) -> Padstack {
     let mut draft = Draft::of(v, copper);
     draft.missed(v, copper, hole_nm);
     draft.between(v);
@@ -238,13 +238,13 @@ pub(crate) fn padstack(v: &Via, copper: &CopperIndex, hole_nm: f64) -> Padstack 
 }
 
 /// Per barrel (by hole), the slices its completed padstack holds a pad on.
-pub(crate) type PadSlices = HashMap<u32, Vec<String>>;
+pub type PadSlices = HashMap<u32, Vec<String>>;
 
 /// Completes the padstacks of the barrels of `nets` (the analysed nets) in
 /// `input`, adding the pads the completion makes as via-land copper: the
 /// import's outer pad at its radius, a filler at the barrel's (`holes`:
 /// hole radius and plating, m). Returns every such barrel's pad slices (a slot's: its own pads, not completed).
-pub(crate) fn complete(
+pub fn complete(
     input: &mut Pieces,
     holes: &super::rail::Holes,
     nets: &[&str],

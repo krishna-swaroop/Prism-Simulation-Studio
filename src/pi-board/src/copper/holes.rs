@@ -7,7 +7,7 @@ use super::*;
 /// island it belongs to, the innermost netted fill `Add` of the same fill
 /// operation whose outline holds the hole's first vertex. `None` for every
 /// other piece and for a hole no island holds (that one cuts as before).
-pub(crate) fn island_of_holes(pieces: &[&Piece]) -> Vec<Option<usize>> {
+pub fn island_of_holes(pieces: &[&Piece]) -> Vec<Option<usize>> {
     let fill = |p: &Piece, role: pieces::Role| {
         p.class == GeometryClass::ZoneFill && p.role == role && p.net.is_some()
     };
@@ -51,7 +51,7 @@ pub(crate) fn island_of_holes(pieces: &[&Piece]) -> Vec<Option<usize>> {
 /// metal whose x-extent is strictly below `min` (m) is not collected, so
 /// the fill is solid there. Its voids are the fills' stored holes (netted
 /// zone-fill cuts) and the inner loops of copper; no barrel exception.
-pub(crate) fn ignore_small_holes(input: &mut Pieces, min: f64) {
+pub fn ignore_small_holes(input: &mut Pieces, min: f64) {
     let tol = 0.001 * min / NM;
     let small = |l: &board_model::curve::Loop| {
         let ring = l.sample(tol);

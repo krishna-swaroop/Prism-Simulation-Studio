@@ -3,15 +3,15 @@
 //! cuts acting within their class group.
 
 use super::pieces::{self, Piece, Pieces};
-use crate::board::curve::Curve;
-use crate::board::shape::{Conductor, Role, Shape, Solid};
+use crate::curve::Curve;
+use crate::shape::{Conductor, Role, Shape, Solid};
 use board_model::classify::GeometryClass;
 use board_model::curve::{CurvedPolygon, EdgeKind, Loop};
 use std::collections::BTreeMap;
 
 mod holes;
-pub(crate) use holes::ignore_small_holes;
-pub(crate) use holes::island_of_holes;
+pub use holes::ignore_small_holes;
+pub use holes::island_of_holes;
 
 const NM: f64 = 1e-9;
 
@@ -43,7 +43,7 @@ fn to_curves(l: &Loop) -> Vec<Curve> {
         .collect()
 }
 
-pub(crate) fn shape_of(p: &CurvedPolygon) -> Shape {
+pub fn shape_of(p: &CurvedPolygon) -> Shape {
     let mut loops = vec![to_curves(&p.outer)];
     loops.extend(p.holes.iter().map(to_curves));
     Shape::new(loops)
@@ -107,7 +107,7 @@ pub fn conductor(input: &Pieces, slice: &str, net: &str) -> Conductor {
     Conductor::new(solids)
 }
 
-pub(crate) fn new_piece(
+pub fn new_piece(
     slice: &str,
     net: Option<&str>,
     class: GeometryClass,

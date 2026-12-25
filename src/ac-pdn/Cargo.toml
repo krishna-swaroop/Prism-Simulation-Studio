@@ -9,8 +9,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-# Its board reader and copper model, until both move to a shared crate.
-ac-cell = { path = "../ac-cell" }
+pi-board = { path = "../pi-board" }
 prism-bundle = { path = "../prism-bundle" }
 serde.workspace = true
 serde_json.workspace = true

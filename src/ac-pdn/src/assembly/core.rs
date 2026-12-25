@@ -26,7 +26,7 @@ use crate::kernel::mesh::BgMesh;
 use crate::kernel::poly::{element_integrals, full_element, physical};
 use crate::kernel::region::Region;
 use crate::kernel::shape::{Conductor, Shape};
-use ac_cell::material::Stack;
+use pi_board::material::Stack;
 use std::collections::BTreeMap;
 
 /// Breadth-first search depth when looking for a root (pieces).

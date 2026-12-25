@@ -15,6 +15,7 @@ categories = ["science"]
 board-model = { path = "../board-model" }
 faer = { version = "0.24.4", default-features = false, features = ["std", "linalg"] }
 mesh-pack = { path = "../mesh-pack" }
+pi-board = { path = "../pi-board" }
 prism-bundle = { path = "../prism-bundle" }
 prism-geometry.workspace = true
 serde.workspace = true

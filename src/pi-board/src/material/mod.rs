@@ -105,8 +105,8 @@ fn debye_fit(er: f64, tand: f64, f_ref_hz: f64) -> Result<Dielectric, String> {
 }
 
 impl Stack {
-    /// 100 µm of er 4.3, tan δ 0.02 between thick copper plates.
-    #[cfg(test)]
+    /// 100 µm of er 4.3, tan δ 0.02 between thick copper plates, for tests.
+    #[must_use]
     pub fn plain() -> Self {
         Self {
             h: 100e-6,
@@ -205,12 +205,11 @@ mod tests {
         let (ha, hb) = (60e-6, 40e-6);
         let mut st = Stack::plain();
         st.h = ha + hb;
-        let (er, tand) = crate::board::sheets::compose(&[(ha, 4.6, 0.004), (hb, 3.2, 0.03)])
-            .unwrap_or((0.0, 0.0));
+        let (er, tand) =
+            crate::sheets::compose(&[(ha, 4.6, 0.004), (hb, 3.2, 0.03)]).unwrap_or((0.0, 0.0));
         st.er = er;
         st.tand = tand;
-        st.layers =
-            crate::board::sheets::sub_layers(&[(ha / 1e-9, 4.6, 0.004), (hb / 1e-9, 3.2, 0.03)]);
+        st.layers = crate::sheets::sub_layers(&[(ha / 1e-9, 4.6, 0.004), (hb / 1e-9, 3.2, 0.03)]);
         let layered = st.clone().debye(1e9).unwrap_or_else(|e| panic!("{e}"));
         let mut flat = st.clone();
         flat.layers.clear();

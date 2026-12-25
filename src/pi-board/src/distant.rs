@@ -5,9 +5,9 @@
 //! the gaps from every analysed layer out to those planes, and between the
 //! two planes through the whole board.
 
-use crate::board::sheets::{cavity_layers, compose, sub_layers};
-use crate::board::source::Board;
 use crate::material::{Dielectric, Stack};
+use crate::sheets::{cavity_layers, compose, sub_layers};
+use crate::source::Board;
 use board_model::model::ConductorSlice;
 use prism_geometry::Geometry;
 
@@ -38,7 +38,7 @@ fn height(subs: &[(f64, f64, f64)]) -> f64 {
 
 /// A copper slot between a cavity's walls, as a fill of its thickness.
 fn copper_slot(c: &ConductorSlice) -> Option<(f64, f64, f64)> {
-    let (er, tand) = crate::board::sheets::COPPER_FILL;
+    let (er, tand) = crate::sheets::COPPER_FILL;
     c.thickness_m.map(|t| (t * 1e9, er, tand))
 }
 /// A stack of the sheets `subs`: its height is theirs.

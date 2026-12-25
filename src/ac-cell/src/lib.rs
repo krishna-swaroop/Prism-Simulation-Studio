@@ -9,19 +9,21 @@
 //! overlapping cells of two layers form cavity elements (series inductance
 //! and resistance through the cavity, shunt capacitance across it); vias,
 //! ports and parts are circuit elements; one sparse direct solve per
-//! frequency. Board, stack, ports and parts come from `board` and
-//! `material`, read from the design bundle.
+//! frequency. Board, stack, ports and parts come from `pi-board`, read from
+//! the design bundle.
 //!
 //! `docs/research/ac-cell-modelling.md` gives the physics of each modelling
 //! step and its measured error, and why the cell size must not change on
 //! its own.
+
+use pi_board as board;
+use pi_board::material;
 
 mod adapter;
 pub mod api;
 mod assembly;
 mod assumed;
 mod bem;
-pub mod board;
 mod cavity;
 mod cells;
 mod circuit;
@@ -33,7 +35,6 @@ pub mod field;
 mod field_run;
 mod floating;
 mod grouptie;
-pub mod material;
 mod memory;
 mod network;
 mod offsets;
@@ -44,7 +45,7 @@ mod paths;
 mod pipeline;
 #[cfg(test)]
 mod plane_pair_tests;
-pub mod policy;
+mod policy;
 mod pool;
 mod prep;
 mod refine;

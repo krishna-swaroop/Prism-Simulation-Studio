@@ -1,14 +1,18 @@
-//! From the design bundle to the board model: planes and gaps, pads and pins, barrels, tracks and ports.
+//! From the design bundle to the board model the impedance engines solve:
+//! planes and gaps with their materials, pads and pins, barrels, tracks and
+//! ports.
 
 pub mod copper;
 pub mod curve;
 pub mod distant;
-mod fillers;
+pub mod fillers;
 pub mod layers;
+pub mod material;
 pub mod outline;
 pub mod padports;
 pub mod pieces;
 pub mod pins;
+pub mod policy;
 pub mod rail;
 pub mod shape;
 pub mod sheets;

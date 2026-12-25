@@ -16,11 +16,11 @@ use crate::assembly::{Gap, MlPost};
 use crate::kernel::curve::{Curve, Pt, dist};
 use crate::kernel::shape::{Conductor, Role, Shape, Solid};
 use crate::policy::{CLOSE_MAX, MIN_HOLE, MIN_PLANE_SIZE, PLATING_M};
-use ac_cell::board as cell;
+use pi_board as cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 const NM: f64 = 1e-9;
-/// Class group of a zone fill in `ac_cell::board::copper`.
+/// Class group of a zone fill in `pi_board::copper`.
 const FILL_GROUP: u32 = 3;
 /// Class group of the discs that close clearances: no cut acts on it.
 const DISC_GROUP: u32 = 5;

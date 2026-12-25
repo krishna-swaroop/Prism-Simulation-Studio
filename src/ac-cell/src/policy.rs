@@ -29,21 +29,11 @@ pub const BEM_OUTLINE: f64 = 0.01;
 /// Boundary edges shorter than this times the smaller side are dropped.
 pub const BEM_CLEANUP: f64 = 1e-5;
 
-// ---- physics (standard) ----
+// ---- physics (standard) and copper (assumed) ----
 
-/// Vacuum permeability, H/m.
-pub const MU0: f64 = 4e-7 * std::f64::consts::PI;
-/// Vacuum permittivity, F/m.
-pub const EPS0: f64 = 8.854_187_812_8e-12;
+pub use pi_board::policy::{COPPER_SIGMA, MU0, PLATING_M};
 /// Speed of light in vacuum, m/s.
 pub const C0: f64 = 299_792_458.0;
-
-// ---- copper (assumed; the DC engine's defaults) ----
-
-pub use prism_geometry::gaps::DEFAULT_COPPER_CONDUCTIVITY_S_PER_M as COPPER_SIGMA;
-/// Barrel plating when the bundle records none, m (assumed; the DC engine's
-/// default).
-pub const PLATING_M: f64 = 25e-6;
 
 // ---- geometry and mesh ----
 

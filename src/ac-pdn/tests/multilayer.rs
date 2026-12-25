@@ -2,7 +2,7 @@
 //! (each equal to its pair alone), and the port matrix does not depend on
 //! which unknown is the reference.
 
-use ac_cell::material::{Dielectric, Stack};
+use pi_board::material::{Dielectric, Stack};
 use ac_pdn::assembly::{self, Gap, MlPort, Prefer};
 use ac_pdn::kernel::agg::ETA;
 use ac_pdn::kernel::curve::{Curve, Pt};

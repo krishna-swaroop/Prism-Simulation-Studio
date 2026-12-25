@@ -8,7 +8,7 @@ use super::shape::Conductor;
 use super::{Gap, Stitch};
 use std::collections::BTreeMap;
 
-pub(crate) const NM: f64 = 1e-9;
+pub const NM: f64 = 1e-9;
 pub use crate::policy::PLATING_M;
 
 /// The analysed copper, its barrels and its ports.
@@ -30,7 +30,7 @@ pub struct RailModel {
 }
 
 /// Barrel data per hole: finished radius and plating (m).
-pub(crate) type Holes = BTreeMap<u32, (f64, Option<f64>)>;
+pub type Holes = BTreeMap<u32, (f64, Option<f64>)>;
 
 /// One named port: the pads it takes in.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -49,7 +49,7 @@ pub enum PadSet {
 }
 
 impl PadSet {
-    pub(crate) fn has(&self, pad: &str) -> bool {
+    pub fn has(&self, pad: &str) -> bool {
         match self {
             Self::Pads(ps) => ps.iter().any(|p| p == pad),
             Self::Component(r) => pad.split('.').next() == Some(r.as_str()),
