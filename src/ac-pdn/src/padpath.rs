@@ -708,9 +708,14 @@ impl System {
         for a in boxes(0) {
             let best = others
                 .iter()
-                .filter_map(|b| bridge(&a, b))
+                .filter_map(|b| {
+                    let (axis, gap, across) = bridge(&a, b)?;
+                    // to the middle of each pad
+                    let deep = [&a, b].map(|p| 0.5 * (p[1][axis] - p[0][axis]));
+                    Some((axis, gap, across, deep))
+                })
                 .min_by(|p, q| (p.1[0] - p.1[1]).abs().total_cmp(&(q.1[0] - q.1[1]).abs()));
-            let Some((axis, gap, across)) = best else {
+            let Some((axis, gap, across, deep)) = best else {
                 continue;
             };
             let near = |at: f64| {
@@ -732,19 +737,34 @@ impl System {
                     continue;
                 }
                 for side in 0..2 {
-                    let node = |i: usize| {
-                        let mut p = [0; 2];
-                        p[axis] = i;
-                        p[other] = j + side;
-                        net.nodes.get(&(TOP, p[0], p[1])).copied()
+                    // a round pad's copper starts behind its box
+                    let node = |k: usize| {
+                        let up = ends[k] >= ends[1 - k];
+                        let lines = g.grid.x[axis].len();
+                        (0..lines)
+                            .map_while(|n| {
+                                if up {
+                                    Some(ends[k] + n).filter(|i| *i < lines)
+                                } else {
+                                    ends[k].checked_sub(n)
+                                }
+                            })
+                            .take_while(|&i| (g.grid.x[axis][i] - gap[k]).abs() <= deep[k])
+                            .find_map(|i| {
+                                let mut p = [0; 2];
+                                p[axis] = i;
+                                p[other] = j + side;
+                                let n = net.nodes.get(&(TOP, p[0], p[1])).copied();
+                                n.map(|n| (n, g.grid.x[axis][i]))
+                            })
                     };
-                    let (Some(from), Some(to)) = (node(ends[0]), node(ends[1])) else {
+                    let (Some((from, a)), Some((to, b))) = (node(0), node(1)) else {
                         continue;
                     };
                     let edge = g.grid.x[other][j + side];
                     let (mut lo, mut hi) = ([0.0; 2], [0.0; 2]);
-                    lo[axis] = gap[0].min(gap[1]);
-                    hi[axis] = gap[0].max(gap[1]);
+                    lo[axis] = a.min(b);
+                    hi[axis] = a.max(b);
                     lo[other] = edge.min(mid);
                     hi[other] = edge.max(mid);
                     let s = Strip {
