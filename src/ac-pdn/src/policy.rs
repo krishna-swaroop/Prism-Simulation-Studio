@@ -11,6 +11,8 @@ pub const MIN_HOLE: f64 = 0.2e-3;
 pub const CLOSE_FACTOR: f64 = 3.0;
 /// Elements across the clear distance of a close pair.
 pub const CLOSE_ELEMENTS: f64 = 3.0;
+/// Plane thickness where the stack-up states none (m).
+pub const COPPER_THICKNESS: f64 = 35e-6;
 /// Growth of the mesh size with distance from a size source.
 pub const GRADING: f64 = 0.35;
 /// The largest clearance closed round a port barrel (m).

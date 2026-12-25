@@ -86,3 +86,22 @@ fn a_net_without_a_plane_is_named() {
     let e = model(&bytes, ("GND", "NOT_A_NET"), &["U1".to_string()]).err();
     assert!(e.is_some_and(|e| e.contains("NOT_A_NET")));
 }
+
+/// 99 vias with a 1.05 mm hole in each of two planes 0.8 mm apart, and rows
+/// of vias whose holes merge into slots. Most of the field passes under the
+/// single holes, so they add far less than the copper they take away.
+#[test]
+fn holes_narrower_than_the_plane_spacing_hardly_block_the_planes() -> Result<(), String> {
+    let mut m = board("cmp-swiss-cheese", &["U1", "U2"])?;
+    let single = m.columns.iter().map(|c| c.discs.len()).sum::<usize>();
+    assert!(single > 100, "{single}");
+    let coarse = loop_ph(&solve(&m, 0.8, 0.4, &[60e6])?.z[0], (0, 1), 60e6);
+    let fine = loop_ph(&solve(&m, 0.4, 0.2, &[60e6])?.z[0], (0, 1), 60e6);
+    assert!((coarse / fine - 1.0).abs() < 0.01, "{coarse} pH, {fine} pH");
+    // the same planes, the single holes filled
+    m.columns.clear();
+    let solid = loop_ph(&solve(&m, 0.4, 0.2, &[60e6])?.z[0], (0, 1), 60e6);
+    let added = fine / solid - 1.0;
+    assert!(added > 0.05 && added < 0.25, "{added}");
+    Ok(())
+}

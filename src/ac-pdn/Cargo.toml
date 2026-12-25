@@ -13,6 +13,8 @@ pi-board = { path = "../pi-board" }
 prism-bundle = { path = "../prism-bundle" }
 serde.workspace = true
 serde_json.workspace = true
+# Bessel functions of the aperture kernel; already in the tree.
+libm = "0.2"
 sim-numerics = { path = "../sim-numerics" }
 # Same version mesh-pack pins.
 spade = { version = "=2.15.1", default-features = false, features = ["std"] }

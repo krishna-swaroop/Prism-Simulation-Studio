@@ -134,6 +134,7 @@ fn adjust(m: &mut ac_pdn::board::Model) -> Result<(), String> {
     }
     // SOLID=1: every plane without its holes, to see what they add
     if std::env::var_os("SOLID").is_some() {
+        m.columns.clear();
         for c in &mut m.conductors {
             let mut s = c.solids.clone();
             s.retain(|x| x.role != ac_pdn::kernel::shape::Role::Cut);
@@ -167,6 +168,30 @@ fn adjust(m: &mut ac_pdn::board::Model) -> Result<(), String> {
                 m.planes[k],
                 c.solids.len()
             );
+        }
+        for c in &m.columns {
+            println!(
+                "column {:?} {:?} discs {}",
+                c.planes,
+                c.holes,
+                c.discs.len()
+            );
+        }
+        for (k, c) in m.conductors.iter().enumerate() {
+            for l in c.solids.iter().flat_map(|s| match s.role {
+                ac_pdn::kernel::shape::Role::Add => &s.shape.loops[1.min(s.shape.loops.len())..],
+                _ => &s.shape.loops[..],
+            }) {
+                use ac_pdn::kernel::curve::Curve;
+                let p: f64 = l.iter().map(Curve::length).sum();
+                let a = l.iter().map(Curve::x_dy).sum::<f64>().abs();
+                println!(
+                    "left open: plane {k} area {:.3} mm2 length {:.3} mm at {:?}",
+                    a * 1e6,
+                    p * 1e3,
+                    l[0].start()
+                );
+            }
         }
         for g in &m.gaps {
             println!(

@@ -140,7 +140,7 @@ impl ClassPieces {
 }
 
 /// `Σ (wa_u)ᵢ K_ij (wb_u)_j`, `u` = upper − lower of the twelve local weights.
-fn uq(wa: &[f64; 12], k: &[[f64; 6]; 6], wb: &[f64; 12]) -> f64 {
+pub(crate) fn uq(wa: &[f64; 12], k: &[[f64; 6]; 6], wb: &[f64; 12]) -> f64 {
     let mut s = 0.0;
     for i in 0..6 {
         let a = wa[i] - wa[6 + i];
@@ -232,8 +232,8 @@ impl Transfer {
         let Some((ci, i, j, _)) = self.terms.get(t) else {
             return Complex64::new(0.0, 0.0);
         };
-        let y = column_admittance(&self.classes[*ci], gaps, w);
         let m = self.classes[*ci].len();
+        let y = column_admittance(&self.classes[*ci], gaps, (&vec![0.0; m + 1], w));
         let mut v = y[i * m + j];
         if i == j {
             v -= 1.0 / gaps[self.classes[*ci][*i]].stack.series(w);
@@ -261,9 +261,14 @@ fn transfer_of(a: &Gap, w: f64) -> Complex64 {
         .map_or(Complex64::new(0.0, 0.0), |z| z.z_tr)
 }
 
-/// `Z_col⁻¹` of a chain of gaps (row-major).
+/// `Z_col⁻¹` of a chain of gaps (row-major), each plane with the extra sheet
+/// inductance over `μ₀` of [`crate::assembly::holes`].
 #[must_use]
-pub fn column_admittance(chain: &[usize], gaps: &[Gap], w: f64) -> Vec<Complex64> {
+pub fn column_admittance(
+    chain: &[usize],
+    gaps: &[Gap],
+    (sheet, w): (&[f64], f64),
+) -> Vec<Complex64> {
     let m = chain.len();
     let mut z = vec![Complex64::new(0.0, 0.0); m * m];
     for (i, &g) in chain.iter().enumerate() {
@@ -274,6 +279,7 @@ pub fn column_admittance(chain: &[usize], gaps: &[Gap], w: f64) -> Vec<Complex64
             z[(i + 1) * m + i] = -zt;
         }
     }
+    super::holes::add_sheets(&mut z, m, sheet, w);
     let mut eye = vec![Complex64::new(0.0, 0.0); m * m];
     for i in 0..m {
         eye[i * m + i] = Complex64::new(1.0, 0.0);
@@ -330,7 +336,7 @@ mod tests {
         // shared plane's resistance: Σ_j Z_col[i][j] = jωμ₀h + Z_s(other face)
         let gaps = vec![gap(0, 1), gap(1, 2)];
         let w = std::f64::consts::TAU * 1.0;
-        let y = column_admittance(&[0, 1], &gaps, w);
+        let y = column_admittance(&[0, 1], &gaps, (&[0.0; 3], w));
         // invert back: Z_col = Y⁻¹, row sums
         let z = sim_numerics::dense::solve(
             y,

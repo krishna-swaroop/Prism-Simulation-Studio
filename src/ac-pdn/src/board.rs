@@ -10,6 +10,7 @@
 //!   part, ending on a plane of the other net. The clearances it passes are
 //!   closed, so the post drives the full cavity; the clearance itself is part
 //!   of the pad path.
+//! - Round holes are bridged by the field under them ([`crate::perforation`]).
 
 use crate::assembly::via::Stitch;
 use crate::assembly::{Gap, MlPost};
@@ -43,6 +44,8 @@ pub struct Model {
     /// Each part and its chains, tied at one voltage.
     pub parts: Vec<(String, Vec<usize>)>,
     pub stitches: Vec<Stitch>,
+    /// The bridged holes ([`Model::bridge_holes`]).
+    pub columns: Vec<crate::perforation::Column>,
 }
 
 /// A drilled barrel: what it is made of and which conductors it meets.
@@ -340,7 +343,7 @@ pub fn model(
         );
         Conductor::new(solids)
     });
-    Ok(Model {
+    let mut model = Model {
         planes: planes.iter().map(|&k| m.layers[k].clone()).collect(),
         conductors: closed.collect(),
         gaps: m
@@ -357,7 +360,10 @@ pub fn model(
         chains,
         parts: named,
         stitches: stitches(&bars, &planes, &new),
-    })
+        columns: Vec::new(),
+    };
+    model.bridge_holes();
+    Ok(model)
 }
 
 fn stitches(
@@ -380,6 +386,7 @@ fn stitches(
                 centre: b.centre,
                 r: b.r,
             },
+            through: Vec::new(),
             length: w[1].1 - w[0].1,
             plating: PLATING_M,
         }));

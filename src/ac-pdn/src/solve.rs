@@ -1,6 +1,7 @@
 //! The sweep: `Z(ω) = Bᵀ A(ω)⁻¹ B` with `A(ω) = Σ θ_t(ω) A_t`, one sparse
 //! direct solve per frequency, several frequencies at once.
 
+use crate::assembly::holes::{Holes, Part};
 use crate::assembly::transfer::Transfer;
 use crate::assembly::via::BarrelKind;
 use crate::assembly::{Gap, MlBlocks};
@@ -28,6 +29,8 @@ enum Weight {
     Barrel(BarrelKind),
     /// A pair of gaps coupled through the plane between them.
     Transfer(usize),
+    /// A part of a column of bridged holes.
+    Hole(usize, Part),
 }
 
 /// The affine operator.
@@ -35,6 +38,7 @@ pub struct Operator<'a> {
     pattern: Arc<SymPattern>,
     gaps: &'a [Gap],
     transfer: Option<&'a Transfer>,
+    holes: Option<&'a Holes>,
     terms: Vec<(Weight, Term)>,
 }
 
@@ -60,8 +64,19 @@ impl<'a> Operator<'a> {
             pattern: blocks.pattern,
             gaps,
             transfer,
+            holes: None,
             terms,
         }
+    }
+
+    /// Adds the bridged holes' terms.
+    #[must_use]
+    pub fn with_holes(mut self, holes: &'a Holes, terms: Vec<(usize, Part, Term)>) -> Self {
+        let kept = terms.into_iter().filter(|(_, _, t)| !t.is_empty());
+        self.terms
+            .extend(kept.map(|(c, p, t)| (Weight::Hole(c, p), t)));
+        self.holes = Some(holes);
+        self
     }
 
     /// Unknowns.
@@ -78,6 +93,9 @@ impl<'a> Operator<'a> {
             Weight::Transfer(t) => self
                 .transfer
                 .map_or(Complex64::new(0.0, 0.0), |x| x.weight(t, self.gaps, w)),
+            Weight::Hole(c, p) => self
+                .holes
+                .map_or(Complex64::new(0.0, 0.0), |x| x.weight((c, p), self.gaps, w)),
         }
     }
 

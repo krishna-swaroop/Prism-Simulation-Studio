@@ -1,0 +1,200 @@
+//! The round holes of a model's planes, bridged by the field of
+//! [`crate::aperture`] instead of ending it.
+//!
+//! Every round hole becomes copper, and [`Column`] says what that copper
+//! lacks. Openings of any other shape, merged clearances among them, stay
+//! open: they are wide against the plane spacing where it matters.
+
+use crate::aperture::{Aperture, aperture};
+use crate::board::Model;
+use crate::kernel::curve::{Curve, Pt, dist};
+use crate::kernel::shape::{Conductor, Role, Shape, Solid};
+use std::collections::BTreeMap;
+
+/// `4π area / perimeter²` from which an outline is round.
+const ROUND: f64 = 0.97;
+
+/// Discs that share the planes present and what each plane lacks there.
+pub struct Column {
+    /// The planes present, top first.
+    pub planes: Vec<usize>,
+    /// Per plane, its aperture where it has the hole.
+    pub holes: Vec<Option<Aperture>>,
+    /// `(centre, outer radius, inner radius)`.
+    pub discs: Vec<(Pt, f64, f64)>,
+}
+
+/// A round hole of one plane.
+#[derive(Clone, Copy, Debug)]
+struct Hole {
+    plane: usize,
+    centre: Pt,
+    r: f64,
+}
+
+/// Centre and radius of a round loop (of the circle of its area).
+fn round(l: &[Curve]) -> Option<(Pt, f64)> {
+    let area = l.iter().map(Curve::x_dy).sum::<f64>().abs();
+    let length: f64 = l.iter().map(Curve::length).sum();
+    let pi = std::f64::consts::PI;
+    if area <= 0.0 || 4.0 * pi * area < ROUND * length * length {
+        return None;
+    }
+    let b = l
+        .iter()
+        .map(Curve::bbox)
+        .reduce(crate::kernel::curve::bbox_union)?;
+    let mid = [0, 1].map(|k| 0.5 * (b[0][k] + b[1][k]));
+    Some((mid, (area / pi).sqrt()))
+}
+
+/// `c` with its round holes filled, and the holes. A hole with copper of the
+/// plane at its centre (a closed port clearance, a thermal land) stays.
+fn fill(plane: usize, c: &Conductor) -> (Conductor, Vec<Hole>) {
+    let mut holes = Vec::new();
+    let mut take = |l: &[Curve]| {
+        let Some((centre, r)) = round(l).filter(|(p, _)| !c.contains(*p)) else {
+            return false;
+        };
+        holes.push(Hole { plane, centre, r });
+        true
+    };
+    let mut solids = Vec::new();
+    for s in &c.solids {
+        match s.role {
+            Role::Cut if s.shape.loops.len() == 1 && take(&s.shape.loops[0]) => {}
+            Role::Add if s.shape.loops.len() > 1 => {
+                let mut loops = s.shape.loops.clone();
+                // the outline is the longest loop
+                let length = |l: &[Curve]| l.iter().map(Curve::length).sum::<f64>();
+                let outer = (0..loops.len())
+                    .max_by(|&a, &b| length(&loops[a]).total_cmp(&length(&loops[b])))
+                    .unwrap_or(0);
+                loops.swap(0, outer);
+                let mut keep = vec![loops[0].clone()];
+                keep.extend(loops[1..].iter().filter(|l| !take(l)).cloned());
+                solids.push(Solid {
+                    shape: Shape::new(keep),
+                    ..s.clone()
+                });
+            }
+            _ => solids.push(s.clone()),
+        }
+    }
+    let filled = Conductor::new(solids);
+    // another cut may still hold the place open
+    holes.retain(|h| filled.contains(h.centre));
+    holes.sort_by(|a, b| {
+        (a.centre, a.r)
+            .partial_cmp(&(b.centre, b.r))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    holes.dedup_by(|a, b| dist(a.centre, b.centre) < 1e-6);
+    (filled, holes)
+}
+
+impl Model {
+    /// Fills every round hole and records what its copper lacks; a barrel
+    /// then crosses the planes it passes cavity by cavity.
+    pub fn bridge_holes(&mut self) {
+        let mut holes = Vec::new();
+        for (k, c) in self.conductors.iter_mut().enumerate() {
+            let (filled, mine) = fill(k, c);
+            *c = filled;
+            holes.extend(mine);
+        }
+        for s in &mut self.stitches {
+            let p = s.post;
+            s.through = (p.upper + 1..p.lower)
+                .filter(|&k| self.conductors[k].contains(p.centre))
+                .collect();
+        }
+        self.columns = self.columns_of(holes);
+    }
+
+    fn columns_of(&self, mut holes: Vec<Hole>) -> Vec<Column> {
+        let mut out: BTreeMap<Vec<(usize, u64, u64)>, Column> = BTreeMap::new();
+        let mut known: BTreeMap<[u64; 4], Aperture> = BTreeMap::new();
+        while let Some(first) = holes.pop() {
+            // the holes one barrel makes: one centre, planes above each other
+            let mut group = vec![first];
+            holes.retain(|h| {
+                let same = dist(h.centre, first.centre) < 0.1 * first.r.min(h.r);
+                if same {
+                    group.push(*h);
+                }
+                !same
+            });
+            let planes: Vec<usize> = (0..self.conductors.len())
+                .filter(|&k| self.conductors[k].contains(first.centre))
+                .collect();
+            let mut radii: Vec<f64> = group.iter().map(|h| h.r).collect();
+            radii.sort_by(f64::total_cmp);
+            radii.dedup_by(|a, b| (*a - *b).abs() < 0.02 * *a);
+            for (i, &r) in radii.iter().enumerate() {
+                let inner = if i == 0 { 0.0 } else { radii[i - 1] };
+                let apertures: Vec<Option<Aperture>> = planes
+                    .iter()
+                    .map(|&k| {
+                        let h = group.iter().find(|h| h.plane == k && h.r > 0.98 * r)?;
+                        Some(self.aperture_of(h, (&planes, &group), &mut known))
+                    })
+                    .collect();
+                let key = planes
+                    .iter()
+                    .zip(&apertures)
+                    .map(|(&k, a)| {
+                        a.map_or((k, 0, 0), |a| (k, a.sheet.to_bits(), a.lost.to_bits()))
+                    })
+                    .collect();
+                out.entry(key)
+                    .or_insert_with(|| Column {
+                        planes: planes.clone(),
+                        holes: apertures,
+                        discs: Vec::new(),
+                    })
+                    .discs
+                    .push((first.centre, r, inner));
+            }
+        }
+        out.into_values().collect()
+    }
+
+    /// The aperture of `h`, its next planes the nearest of `planes`. Where
+    /// the next plane has the same hole, the field between the two is even
+    /// about their middle and no flux crosses it: a wall at half the way.
+    fn aperture_of(
+        &self,
+        h: &Hole,
+        (planes, group): (&[usize], &[Hole]),
+        known: &mut BTreeMap<[u64; 4], Aperture>,
+    ) -> Aperture {
+        let spacing = |next: Option<&usize>| {
+            let Some(&q) = next else {
+                return f64::INFINITY;
+            };
+            let (u, l) = (q.min(h.plane), q.max(h.plane));
+            let gap = self.gaps.iter().find(|g| (g.upper, g.lower) == (u, l));
+            let half = group.iter().any(|o| o.plane == q);
+            gap.map_or(f64::INFINITY, |g| g.stack.h * if half { 0.5 } else { 1.0 })
+        };
+        let at = planes.iter().position(|&k| k == h.plane).unwrap_or(0);
+        let near = [
+            spacing(at.checked_sub(1).and_then(|i| planes.get(i))),
+            spacing(planes.get(at + 1)),
+        ];
+        let t = self
+            .gaps
+            .iter()
+            .find_map(|g| match h.plane {
+                k if k == g.upper => g.stack.thickness[0],
+                k if k == g.lower => g.stack.thickness[1],
+                _ => None,
+            })
+            .unwrap_or(crate::policy::COPPER_THICKNESS);
+        // drawn circles of one size differ in the last digits
+        let r = (h.r * 1e7).round() * 1e-7;
+        let key = [r, near[0], near[1], t].map(f64::to_bits);
+        *known.entry(key).or_insert_with(|| aperture(r, near, t))
+    }
+}

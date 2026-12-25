@@ -9,6 +9,7 @@
 //! - [`kernel`]: the mesh, exact copper regions, integrals over cut elements,
 //!   small cuts tied to their neighbours.
 //! - [`material`], [`policy`]: a gap's weights; every constant.
+//! - [`aperture`]: what a hole does that is narrow against the plane spacing.
 //! - [`assembly`]: the planes' system, edges, barrels, coupling through thin
 //!   planes, port vectors.
 //! - [`board`]: planes, barrels and ports of a rail from the design bundle.
@@ -27,10 +28,12 @@
     reason = "numerical kernels written close to the mathematics"
 )]
 
+pub mod aperture;
 pub mod assembly;
 pub mod board;
 pub mod kernel;
 pub mod material;
+pub mod perforation;
 pub mod policy;
 pub mod rail;
 pub mod solve;

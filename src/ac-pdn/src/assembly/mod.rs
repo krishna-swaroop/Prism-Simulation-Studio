@@ -4,6 +4,7 @@ pub mod blocks;
 pub mod constraint;
 pub mod core;
 pub mod edges;
+pub mod holes;
 pub mod ports;
 pub mod transfer;
 pub mod via;

@@ -75,12 +75,32 @@ pub fn close_pairs(posts: &[MlPost], h_near: f64) -> ClosePairs {
 }
 
 /// One barrel span: the post through its gap and the span length (m).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Stitch {
     pub post: MlPost,
+    /// Planes between its ends that carry copper round it, their holes
+    /// bridged: the barrel crosses them cavity by cavity.
+    pub through: Vec<usize>,
     pub length: f64,
     /// Plating thickness, m.
     pub plating: f64,
+}
+
+impl Stitch {
+    /// Its posts, one per cavity, top first.
+    #[must_use]
+    pub fn posts(&self) -> Vec<MlPost> {
+        let mut at = vec![self.post.upper];
+        at.extend(&self.through);
+        at.push(self.post.lower);
+        at.windows(2)
+            .map(|w| MlPost {
+                upper: w[0],
+                lower: w[1],
+                ..self.post
+            })
+            .collect()
+    }
 }
 
 pub use crate::material::wall_impedance;
@@ -116,7 +136,7 @@ pub fn stitch_matrices(
                 .zip(stitches)
                 .enumerate()
                 .filter(|(k, _)| kind(*k) == kd)
-                .map(|(_, (c, s))| (c.clone(), *s))
+                .map(|(_, (c, s))| (c.clone(), s.clone()))
                 .unzip();
             stitch_matrix(pattern, &c, &s).map(|m| (m, kd))
         })

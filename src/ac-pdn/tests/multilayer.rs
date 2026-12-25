@@ -2,13 +2,13 @@
 //! (each equal to its pair alone), and the port matrix does not depend on
 //! which unknown is the reference.
 
-use pi_board::material::{Dielectric, Stack};
 use ac_pdn::assembly::{self, Gap, MlPort, Prefer};
 use ac_pdn::kernel::agg::ETA;
 use ac_pdn::kernel::curve::{Curve, Pt};
 use ac_pdn::kernel::mesh::{BgMesh, structured};
 use ac_pdn::kernel::shape::{Conductor, Role, Shape, Solid};
 use ac_pdn::solve::Operator;
+use pi_board::material::{Dielectric, Stack};
 use sim_numerics::Complex64;
 use sim_numerics::matrix::CMatrix;
 use std::f64::consts::TAU;
@@ -316,6 +316,7 @@ fn stacked_cavities_couple_through_a_thin_plane() {
                 centre: C,
                 r: 0.3 * MM,
             },
+            through: Vec::new(),
             length: 100e-6,
             plating: 25e-6,
         })

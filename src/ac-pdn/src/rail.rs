@@ -1,6 +1,7 @@
 //! One rail end to end: the board, its mesh, the system, the sweep.
 
-use crate::assembly::via::{close_pairs, stitch_matrices};
+use crate::assembly::holes::Holes;
+use crate::assembly::via::{Stitch, close_pairs, stitch_matrices};
 use crate::assembly::{self, MlPost, Prefer, transfer};
 use crate::board::Model;
 use crate::kernel::agg::ETA;
@@ -39,7 +40,7 @@ pub struct Outcome {
 /// A mesh, system or solve that fails, named.
 pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
     let mut posts = m.posts.clone();
-    posts.extend(m.stitches.iter().map(|x| x.post));
+    posts.extend(m.stitches.iter().flat_map(Stitch::posts));
     let regions = assembly::Regions::new(&m.conductors, &m.gaps, &posts);
     let mesh = background(&spec_of(m, s, &posts)?)?;
     let mut core = assembly::Core::new(&mesh, &regions, &m.gaps, s.threads);
@@ -47,14 +48,26 @@ pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
     let c = assembly::constrain(&core, ETA, Prefer::Upper);
 
     let (ports, on_ports) = assembly::post_vectors(&core, &c, &m.gaps, &m.posts);
-    let spans: Vec<MlPost> = m.stitches.iter().map(|x| x.post).collect();
-    let (barrels, on_barrels) = assembly::post_vectors(&core, &c, &m.gaps, &spans);
+    let spans: Vec<MlPost> = m.stitches.iter().flat_map(Stitch::posts).collect();
+    let (sections, on_barrels) = assembly::post_vectors(&core, &c, &m.gaps, &spans);
+    let mut at = 0;
+    let barrels: Vec<Column> = m
+        .stitches
+        .iter()
+        .map(|x| {
+            let own: Vec<usize> = (at..at + x.through.len() + 1).collect();
+            at += own.len();
+            chain(&sections, &own, 1.0)
+        })
+        .collect();
+    let holes = Holes::new(&core, (&m.columns, &m.gaps, &posts), s.threads);
     let classes = transfer::carries_weight(&m.gaps)
         .then(|| transfer::ClassPieces::new(&core, &regions, &m.gaps, s.threads));
     let mut extra = barrels.clone();
     if let Some(cp) = &classes {
         extra.extend(transfer::entries(cp, &c));
     }
+    extra.extend(holes.entries(&c));
     let blocks = assembly::assemble_with(&core, &c, m.gaps.len(), &extra).map_err(text)?;
     let stitch = stitch_matrices(&blocks.pattern, &barrels, &m.stitches).map_err(text)?;
     let coupled = classes
@@ -67,8 +80,10 @@ pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
         .iter()
         .map(|(ch, sign)| chain(&ports, ch, *sign))
         .collect();
+    let hole_terms = holes.terms(&c, &blocks.pattern).map_err(text)?;
     let elements = mesh.t.len();
-    let sys = Operator::new(blocks, &m.gaps, stitch, coupled.as_ref());
+    let sys =
+        Operator::new(blocks, &m.gaps, stitch, coupled.as_ref()).with_holes(&holes, hole_terms);
     let nodes: Vec<Vec<usize>> = m.parts.iter().map(|p| p.1.clone()).collect();
     let z = sys
         .sweep(&columns, freqs, s.threads)
@@ -100,6 +115,8 @@ fn spec_of(m: &Model, s: Settings, posts: &[MlPost]) -> Result<BgSpec, String> {
     circles.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     circles.dedup();
     let mut sizes: Vec<_> = posts.iter().map(|p| (p.centre, s.h_near)).collect();
+    let discs = m.columns.iter().flat_map(|c| &c.discs);
+    sizes.extend(discs.map(|&(c, r, _)| (c, r.max(s.h_near))));
     sizes.extend(close_pairs(posts, s.h_near).sizes);
     Ok(BgSpec {
         lo: b[0].map(|x| x - s.h),
