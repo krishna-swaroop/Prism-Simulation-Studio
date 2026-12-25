@@ -1,0 +1,88 @@
+//! Whole boards from their bundles: the plane pair against the closed-form
+//! cavity and an independent 3D field solve, and a stack of seven planes
+//! against a finer mesh of itself.
+
+use ac_pdn::board::{Model, model};
+use ac_pdn::rail::{Outcome, Settings, run};
+use sim_numerics::matrix::CMatrix;
+use std::f64::consts::TAU;
+use std::path::Path;
+
+fn board(name: &str, parts: &[&str]) -> Result<Model, String> {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/compare")
+        .join(name)
+        .join("board.prism");
+    let bytes = std::fs::read(p).unwrap_or_default();
+    let parts: Vec<String> = parts.iter().map(|x| (*x).to_string()).collect();
+    model(&bytes, ("VDD", "GND"), &parts)
+}
+
+fn solve(m: &Model, h_mm: f64, near_mm: f64, freqs: &[f64]) -> Result<Outcome, String> {
+    let s = Settings {
+        h: h_mm * 1e-3,
+        h_near: near_mm * 1e-3,
+        threads: 2,
+    };
+    run(m, s, freqs)
+}
+
+/// Inductance seen at `i` with `short` shorted, pH.
+fn loop_ph(z: &CMatrix, (i, short): (usize, usize), f: f64) -> f64 {
+    let s = z.get(i, i) - z.get(i, short) * z.get(short, i) / z.get(short, short);
+    s.im / (TAU * f) * 1e12
+}
+
+/// 100 × 80 mm, 0.1 mm of er 4.3, tan δ 0.02 between copper planes.
+#[test]
+fn the_plane_pair_has_its_capacitance_and_first_mode() -> Result<(), String> {
+    let m = board("cmp-plane-pair", &["U1", "U2"])?;
+    let low = solve(&m, 4.0, 0.5, &[1e6])?;
+    // C = ε₀ εr A / h, and εr's loss tangent as the angle
+    let z = low.z[0].get(0, 0);
+    let c = -1.0 / (TAU * 1e6 * z.im) * 1e9;
+    let closed = 8.854_187_812_8e-12 * 4.3 * 0.1 * 0.08 / 100e-6 * 1e9;
+    assert!((c / closed - 1.0).abs() < 5e-3, "{c} nF, {closed} nF");
+    // The first mode and its Q, from the poles of a 3D field solve of the
+    // same planes (three mesh and order variants, equal to 0.1 MHz): 713.8
+    // MHz, Q 22.5. |Z21| is within 3 dB of its peak over f / Q.
+    let fs: Vec<f64> = (0..81).map(|k| 690e6 + 0.6e6 * f64::from(k)).collect();
+    let r = solve(&m, 4.0, 0.5, &fs)?;
+    let mag: Vec<f64> = r.z.iter().map(|z| z.get(1, 0).norm()).collect();
+    let top = (0..mag.len())
+        .max_by(|&a, &b| mag[a].total_cmp(&mag[b]))
+        .unwrap_or(0);
+    assert!((fs[top] - 713.8e6).abs() < 6e6, "{} MHz", fs[top] / 1e6);
+    let half: Vec<usize> = (0..mag.len())
+        .filter(|&k| mag[k] > mag[top] / 2f64.sqrt())
+        .collect();
+    let q = fs[top] / (fs[half[half.len() - 1]] - fs[half[0]]);
+    assert!((q / 22.5 - 1.0).abs() < 0.08, "Q {q}");
+    Ok(())
+}
+
+#[test]
+fn a_seven_plane_stack_has_converged_at_its_working_mesh() -> Result<(), String> {
+    let m = board("cmp-u4-a", &["U1", "U4", "R1"])?;
+    assert_eq!(m.planes.len(), 7);
+    let coarse = solve(&m, 0.7, 0.35, &[60e6])?;
+    let fine = solve(&m, 0.25, 0.12, &[60e6])?;
+    assert!(coarse.worst_circle > 1.0 - 1e-9);
+    for i in [0, 1] {
+        let (a, b) = (
+            loop_ph(&coarse.z[0], (i, 2), 60e6),
+            loop_ph(&fine.z[0], (i, 2), 60e6),
+        );
+        assert!((a / b - 1.0).abs() < 0.01, "part {i}: {a} pH, {b} pH");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_net_without_a_plane_is_named() {
+    let p =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/compare/cmp-u4-a/board.prism");
+    let bytes = std::fs::read(p).unwrap_or_default();
+    let e = model(&bytes, ("GND", "NOT_A_NET"), &["U1".to_string()]).err();
+    assert!(e.is_some_and(|e| e.contains("NOT_A_NET")));
+}

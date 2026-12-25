@@ -1,0 +1,22 @@
+[package]
+name = "ac-pdn"
+description = "AC power-distribution engine: multilayer plane cavities by unfitted second-order elements"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# Its board reader and copper model, until both move to a shared crate.
+ac-cell = { path = "../ac-cell" }
+prism-bundle = { path = "../prism-bundle" }
+serde.workspace = true
+serde_json.workspace = true
+sim-numerics = { path = "../sim-numerics" }
+# Same version mesh-pack pins.
+spade = { version = "=2.15.1", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

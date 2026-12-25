@@ -18,6 +18,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ac-pdn"
+version = "0.5.0"
+dependencies = [
+ "ac-cell",
+ "prism-bundle",
+ "serde",
+ "serde_json",
+ "sim-numerics",
+ "spade",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
