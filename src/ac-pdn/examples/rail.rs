@@ -14,7 +14,6 @@ fn main() -> Result<(), String> {
     let [bundle, rail, reference, parts, h, near, freqs, rest @ ..] = a.as_slice() else {
         return Err("BUNDLE RAIL REFERENCE PARTS H_MM NEAR_MM FREQS_HZ [OUT]".into());
     };
-    let num = |s: &str| s.parse::<f64>().map_err(|e| format!("{s}: {e}"));
     let span: Vec<f64> = freqs.split([':', ',']).map(num).collect::<Result<_, _>>()?;
     let freqs = if freqs.contains(':') {
         ac_pdn::solve::geomspace(span[0], span[1], span[2] as usize)
@@ -29,46 +28,7 @@ fn main() -> Result<(), String> {
             .iter_mut()
             .for_each(|g| g.stack.thickness = [None; 2]);
     }
-    if let Some(r) = std::env::var("BARREL_MM")
-        .ok()
-        .and_then(|x| x.parse::<f64>().ok())
-    {
-        m.posts.iter_mut().for_each(|p| p.r = r * 1e-3);
-        m.stitches.iter_mut().for_each(|p| p.post.r = r * 1e-3);
-    }
-    // WINDOW_MM=x0,y0,x1,y1 (board coordinates): keep the copper inside
-    if let Ok(w) = std::env::var("WINDOW_MM") {
-        let w: Vec<f64> = w
-            .split(',')
-            .map(|x| num(x).map(|v| v * 1e-3))
-            .collect::<Result<_, _>>()?;
-        crop(&mut m, [[w[0], w[1]], [w[2], w[3]]]);
-    }
-    if std::env::var_os("SHOW").is_some() {
-        println!("{:?}\n{:?}", m.posts, m.stitches);
-        for (k, c) in m.conductors.iter().enumerate() {
-            let discs: Vec<_> = c
-                .solids
-                .iter()
-                .filter(|s| s.group == 5)
-                .map(|s| s.shape.bbox)
-                .collect();
-            println!(
-                "{:?} solids {} discs {discs:?}",
-                m.planes[k],
-                c.solids.len()
-            );
-        }
-        for g in &m.gaps {
-            println!(
-                "gap {} {} h {:.1} um er {:.2}",
-                g.upper,
-                g.lower,
-                g.stack.h * 1e6,
-                g.stack.er
-            );
-        }
-    }
+    adjust(&mut m)?;
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let t0 = std::time::Instant::now();
     let s = ac_pdn::rail::Settings {
@@ -125,8 +85,14 @@ fn crop(m: &mut ac_pdn::board::Model, w: [[f64; 2]; 2]) {
         .reduce(bbox_union)
         .unwrap_or(w);
     let w = [
-        [w[0][0].max(all[0][0] - 0.1e-3), w[0][1].max(all[0][1] - 0.1e-3)],
-        [w[1][0].min(all[1][0] + 0.1e-3), w[1][1].min(all[1][1] + 0.1e-3)],
+        [
+            w[0][0].max(all[0][0] - 0.1e-3),
+            w[0][1].max(all[0][1] - 0.1e-3),
+        ],
+        [
+            w[1][0].min(all[1][0] + 0.1e-3),
+            w[1][1].min(all[1][1] + 0.1e-3),
+        ],
     ];
     let out = [all[0].map(|x| x - 0.5e-3), all[1].map(|x| x + 0.5e-3)];
     let frame = Solid {
@@ -143,4 +109,74 @@ fn crop(m: &mut ac_pdn::board::Model, w: [[f64; 2]; 2]) {
         let p = s.post.centre;
         (0..2).all(|k| w[0][k] < p[k] && p[k] < w[1][k])
     });
+}
+
+fn num(s: &str) -> Result<f64, String> {
+    s.parse::<f64>().map_err(|e| format!("{s}: {e}"))
+}
+
+/// What the environment changes in the model, for reference checks.
+fn adjust(m: &mut ac_pdn::board::Model) -> Result<(), String> {
+    if let Some(r) = std::env::var("BARREL_MM")
+        .ok()
+        .and_then(|x| x.parse::<f64>().ok())
+    {
+        m.posts.iter_mut().for_each(|p| p.r = r * 1e-3);
+        m.stitches.iter_mut().for_each(|p| p.post.r = r * 1e-3);
+    }
+    // WINDOW_MM=x0,y0,x1,y1 (board coordinates): keep the copper inside
+    if let Ok(w) = std::env::var("WINDOW_MM") {
+        let w: Vec<f64> = w
+            .split(',')
+            .map(|x| num(x).map(|v| v * 1e-3))
+            .collect::<Result<_, _>>()?;
+        crop(m, [[w[0], w[1]], [w[2], w[3]]]);
+    }
+    // SOLID=1: every plane without its holes, to see what they add
+    if std::env::var_os("SOLID").is_some() {
+        for c in &mut m.conductors {
+            let mut s = c.solids.clone();
+            s.retain(|x| x.role != ac_pdn::kernel::shape::Role::Cut);
+            for x in &mut s {
+                let outer = x.shape.loops.iter().max_by(|a, b| {
+                    let e = |l: &[ac_pdn::kernel::curve::Curve]| {
+                        l.iter()
+                            .map(ac_pdn::kernel::curve::Curve::length)
+                            .sum::<f64>()
+                    };
+                    e(a).total_cmp(&e(b))
+                });
+                if let (ac_pdn::kernel::shape::Role::Add, Some(o)) = (x.role, outer.cloned()) {
+                    x.shape = ac_pdn::kernel::shape::Shape::new(vec![o]);
+                }
+            }
+            *c = ac_pdn::kernel::shape::Conductor::new(s);
+        }
+    }
+    if std::env::var_os("SHOW").is_some() {
+        println!("{:?}\n{:?}", m.posts, m.stitches);
+        for (k, c) in m.conductors.iter().enumerate() {
+            let discs: Vec<_> = c
+                .solids
+                .iter()
+                .filter(|s| s.group == 5)
+                .map(|s| s.shape.bbox)
+                .collect();
+            println!(
+                "{:?} solids {} discs {discs:?}",
+                m.planes[k],
+                c.solids.len()
+            );
+        }
+        for g in &m.gaps {
+            println!(
+                "gap {} {} h {:.1} um er {:.2}",
+                g.upper,
+                g.lower,
+                g.stack.h * 1e6,
+                g.stack.er
+            );
+        }
+    }
+    Ok(())
 }
