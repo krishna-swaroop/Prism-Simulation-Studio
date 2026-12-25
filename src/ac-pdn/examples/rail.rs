@@ -176,6 +176,17 @@ fn adjust(m: &mut ac_pdn::board::Model) -> Result<(), String> {
 }
 
 fn show(m: &ac_pdn::board::Model) {
+    for (c, s) in &m.strips {
+        let mm = |p: [f64; 2]| p.map(|x| (x * 1e5).round() / 100.0);
+        println!(
+            "strip of chain {c} on {:?}: {:?} to {:?}, {:.2} mm wide",
+            m.planes[s.on],
+            mm(s.from),
+            mm(s.to),
+            s.width * 1e3
+        );
+    }
+    println!("parts {:?}", m.parts);
     for z in &m.zones {
         let feet = z.path.sides.each_ref().map(|s| &s.feet);
         println!(

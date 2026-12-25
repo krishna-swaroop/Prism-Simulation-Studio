@@ -368,7 +368,7 @@ mod board_region {
 /// The bundle, a net without a plane, or a part whose barrels cross no
 /// cavity between the two nets.
 pub fn model(bundle: &[u8], nets: (&str, &str), parts: &[String]) -> Result<Model, String> {
-    let mut m = build(bundle, nets, (parts, false))?;
+    let (mut m, _) = build(bundle, nets, (parts, None))?;
     m.bridge_holes();
     Ok(m)
 }
@@ -378,14 +378,23 @@ pub fn model(bundle: &[u8], nets: (&str, &str), parts: &[String]) -> Result<Mode
 /// # Errors
 /// As [`model`].
 pub fn plain(bundle: &[u8], nets: (&str, &str), parts: &[String]) -> Result<Model, String> {
-    build(bundle, nets, (parts, true))
+    // a part whose barrels cross no cavity stands across a gap of its layer,
+    // which then needs all the copper there
+    let mut flat = BTreeSet::new();
+    loop {
+        let (m, more) = build(bundle, nets, (parts, Some(&flat)))?;
+        if more.is_subset(&flat) {
+            return Ok(m);
+        }
+        flat.extend(more);
+    }
 }
 
 fn build(
     bundle: &[u8],
     (rail, reference): (&str, &str),
-    (parts, plain): (&[String], bool),
-) -> Result<Model, String> {
+    (parts, flat): (&[String], Option<&BTreeSet<usize>>),
+) -> Result<(Model, BTreeSet<usize>), String> {
     let bundle = prism_bundle::EngineBundle::open(bundle).map_err(|e| e.to_string())?;
     let board = cell::source::Board::of(&bundle)?;
     let groups: Vec<cell::rail::PortGroup> = parts
@@ -427,11 +436,11 @@ fn build(
         .collect();
     let mut whole = whole;
     let mut bars = barrels(&m);
-    if plain {
+    if let Some(flat) = flat {
         // the layer of a part in a pour, with all its copper
-        for port in &m.pad_ports {
+        for (n, port) in m.pad_ports.iter().enumerate() {
             let pads = || port.plus.iter().chain(&port.minus);
-            if pads().any(|(k, pad)| reached((&bars, &conductors, &parts), *k, pad).1) {
+            if flat.contains(&n) || pads().any(|(k, pad)| reached((&bars, &conductors, &parts), *k, pad).1) {
                 let on = |k: usize| pads().any(|p| m.layers[p.0].0 == m.layers[k].0);
                 for k in (0..m.layers.len()).filter(|&k| on(k)) {
                     let mine: Vec<_> = pads().filter(|p| p.0 == k).map(|p| &p.1).collect();
@@ -465,7 +474,7 @@ fn build(
         ends: Vec::new(),
         index: BTreeMap::new(),
         strips: BTreeMap::new(),
-        plain,
+        plain: flat.is_some(),
     };
     let copper = Copper {
         layers: &m.layers,
@@ -474,9 +483,13 @@ fn build(
         stack: &board.stack,
     };
     let (mut named, mut zones, mut bare) = (Vec::new(), Vec::new(), Vec::new());
-    for port in &m.pad_ports {
+    let mut more = BTreeSet::new();
+    for (n, port) in m.pad_ports.iter().enumerate() {
         let own = build.fresh(port);
-        let (chains, ends) = build.port(port, (rail, reference))?;
+        let (chains, ends) = build.port(port, (rail, reference), flat.is_some_and(|f| f.contains(&n)))?;
+        if chains.iter().any(|&c| build.ends[c].barrel == usize::MAX && !build.strips.contains_key(&c)) {
+            more.insert(n);
+        }
         let on_barrels = chains.iter().all(|&c| build.ends[c].barrel < bars.len());
         let found = if own && on_barrels {
             let end = |&c: &usize| (c, build.ends[c]);
@@ -513,7 +526,7 @@ fn build(
         let on = new[&s.on];
         (c, Strip { on, ..s })
     };
-    Ok(Model {
+    let model = Model {
         strips: strips.into_iter().map(strip).collect(),
         planes: planes.iter().map(|&k| m.layers[k].clone()).collect(),
         conductors: closed.collect(),
@@ -535,7 +548,8 @@ fn build(
         openings: Vec::new(),
         zones,
         bare,
-    })
+    };
+    Ok((model, more))
 }
 
 fn stitches(bars: &[Barrel], new: &BTreeMap<usize, usize>) -> Vec<Stitch> {
@@ -603,6 +617,7 @@ impl Builder<'_> {
         &mut self,
         port: &cell::padports::PadPort,
         (rail, reference): (&str, &str),
+        flat: bool,
     ) -> Result<(Vec<usize>, (Vec<Reach>, Vec<Reach>)), String> {
         let copper = (self.barrels, self.lands, self.parts);
         let reach = |pads: &[(usize, board_region::Region)]| -> Vec<Reach> {
@@ -618,7 +633,7 @@ impl Builder<'_> {
             pads.iter().map(one).collect()
         };
         let (plus, minus) = (reach(&port.plus), reach(&port.minus));
-        if self.plain && plus.iter().chain(&minus).any(|p| p.pour) {
+        if self.plain && (flat || plus.iter().chain(&minus).any(|p| p.pour)) {
             let chains = self.across((&plus, &minus));
             if !chains.is_empty() {
                 return Ok((chains, (plus, minus)));
