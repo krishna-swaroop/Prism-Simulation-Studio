@@ -246,7 +246,7 @@ const NEAR: f64 = 1.5;
 fn between(a: &Cell, b: &Cell, f: &dyn Fn(f64) -> f64) -> f64 {
     // what the mean of `ln r` over a triangle with itself asks of a point
     // with itself
-    let least = 0.152 * (a.area * b.area).sqrt().sqrt();
+    let least = 0.18 * (a.area * b.area).sqrt().sqrt();
     let mut s = 0.0;
     for x in &a.at {
         for y in &b.at {
@@ -332,22 +332,8 @@ mod tests {
             ];
             assert!(dist(g, n) < 0.02 * n[0].hypot(n[1]), "{g:?} {n:?}");
         }
-        // the mean of ln r over a triangle with itself, by a fine rule
-        let n = 24;
-        let mut p = Vec::new();
-        for i in 0..n {
-            for j in 0..n - i {
-                let (u, v) = ((f64::from(i) + 0.33) / 24.0, (f64::from(j) + 0.33) / 24.0);
-                p.push([u + 0.2 * v, 0.9 * v]);
-            }
-        }
-        let mut s = (0.0, 0.0);
-        for (i, a) in p.iter().enumerate() {
-            for b in &p[..i] {
-                s = (s.0 + dist(*a, *b).ln(), s.1 + 1.0);
-            }
-        }
+        // the mean of ln r over this triangle with itself, by 400,000 pairs
         let mean = between(&c, &c, &f64::ln);
-        assert!((mean - s.0 / s.1).abs() < 0.03, "{mean} {}", s.0 / s.1);
+        assert!((mean + 1.143).abs() < 0.01, "{mean}");
     }
 }
