@@ -2,6 +2,7 @@
 //! direct solve per frequency, several frequencies at once.
 
 use crate::assembly::holes::{Holes, Part};
+use crate::assembly::slots;
 use crate::assembly::transfer::Transfer;
 use crate::assembly::via::BarrelKind;
 use crate::assembly::{Gap, MlBlocks};
@@ -31,6 +32,8 @@ enum Weight {
     Transfer(usize),
     /// A part of a column of bridged holes.
     Hole(usize, Part),
+    /// Bridged openings, by cavity.
+    Slot(slots::Part),
 }
 
 /// The affine operator.
@@ -79,6 +82,14 @@ impl<'a> Operator<'a> {
         self
     }
 
+    /// Adds the bridged openings' terms.
+    #[must_use]
+    pub fn with_slots(mut self, terms: Vec<(slots::Part, Term)>) -> Self {
+        let kept = terms.into_iter().filter(|(_, t)| !t.is_empty());
+        self.terms.extend(kept.map(|(p, t)| (Weight::Slot(p), t)));
+        self
+    }
+
     /// Unknowns.
     #[must_use]
     pub fn n(&self) -> usize {
@@ -88,7 +99,11 @@ impl<'a> Operator<'a> {
     fn weight(&self, k: Weight, w: f64) -> Complex64 {
         match k {
             Weight::Stiffness(g) => self.gaps[g].stack.series(w).inv(),
-            Weight::Mass(g) => self.gaps[g].stack.shunt(w),
+            Weight::Mass(g) | Weight::Slot(slots::Part::Shunt(g)) => self.gaps[g].stack.shunt(w),
+            Weight::Slot(slots::Part::Series(i, j)) => {
+                let y = |g: usize| self.gaps[g].stack.series(w).inv();
+                if i == j { y(i) } else { (y(i) * y(j)).sqrt() }
+            }
             Weight::Barrel(b) => wall_impedance(b.plating, COPPER_SIGMA, w).inv(),
             Weight::Transfer(t) => self
                 .transfer

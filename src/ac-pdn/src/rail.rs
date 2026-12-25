@@ -1,6 +1,7 @@
 //! One rail end to end: the board, its mesh, the system, the sweep.
 
 use crate::assembly::holes::Holes;
+use crate::assembly::slots::Slots;
 use crate::assembly::via::{Stitch, close_pairs, stitch_matrices};
 use crate::assembly::{self, MlPost, Prefer, transfer};
 use crate::board::Model;
@@ -71,6 +72,8 @@ pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
         extra.extend(transfer::entries(cp, &c));
     }
     extra.extend(holes.entries(&c));
+    let slots = Slots::new(&core, &c, &m.openings, &m.gaps)?;
+    extra.extend(slots.entries());
     let blocks = assembly::assemble_with(&core, &c, m.gaps.len(), &extra).map_err(text)?;
     let stitch = stitch_matrices(&blocks.pattern, &barrels, &m.stitches).map_err(text)?;
     let coupled = classes
@@ -84,9 +87,11 @@ pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
         .map(|(ch, sign)| chain(&ports, ch, *sign))
         .collect();
     let hole_terms = holes.terms(&c, &blocks.pattern).map_err(text)?;
+    let slot_terms = slots.terms(&blocks.pattern).map_err(text)?;
     let elements = mesh.t.len();
-    let sys =
-        Operator::new(blocks, &m.gaps, stitch, coupled.as_ref()).with_holes(&holes, hole_terms);
+    let sys = Operator::new(blocks, &m.gaps, stitch, coupled.as_ref())
+        .with_holes(&holes, hole_terms)
+        .with_slots(slot_terms);
     let nodes: Vec<Vec<usize>> = m.parts.iter().map(|p| p.1.clone()).collect();
     let paths: Vec<_> = m.zones.iter().map(|z| &z.path).collect();
     let above = solve_all(&paths, s.threads)?;
@@ -151,6 +156,11 @@ fn spec_of(m: &Model, s: Settings, posts: &[MlPost]) -> Result<BgSpec, String> {
     let mut sizes: Vec<_> = posts.iter().map(|p| (p.centre, s.h_near)).collect();
     let discs = m.columns.iter().flat_map(|c| &c.discs);
     sizes.extend(discs.map(|&(c, r, _)| (c, r.max(s.h_near))));
+    for o in &m.openings {
+        let w = o.width();
+        let rim = o.shape.loops.iter().flatten();
+        sizes.extend(rim.map(|c| (c.start(), (0.5 * w).max(s.h_near))));
+    }
     sizes.extend(close_pairs(posts, s.h_near).sizes);
     Ok(BgSpec {
         lo: b[0].map(|x| x - s.h),

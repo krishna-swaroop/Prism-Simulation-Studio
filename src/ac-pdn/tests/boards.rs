@@ -101,9 +101,40 @@ fn holes_narrower_than_the_plane_spacing_hardly_block_the_planes() -> Result<(),
     assert!((coarse / fine - 1.0).abs() < 0.01, "{coarse} pH, {fine} pH");
     // the same planes, the single holes filled
     m.columns.clear();
+    assert_eq!(m.openings.len(), 16);
     let solid = loop_ph(&solve(&m, 0.4, 0.2, &[60e6])?.z[0], (0, 1), 60e6);
     let added = fine / solid - 1.0;
-    assert!(added > 0.05 && added < 0.25, "{added}");
+    assert!(added > 0.02 && added < 0.15, "{added}");
+    // and the slots
+    m.openings.clear();
+    let bare = loop_ph(&solve(&m, 0.4, 0.2, &[60e6])?.z[0], (0, 1), 60e6);
+    let added = solid / bare - 1.0;
+    assert!(added > 0.02 && added < 0.25, "{added}");
+    Ok(())
+}
+
+/// Two planes 1 mm apart, two parts 16 mm apart and between them ten vias
+/// whose clearances merge into a slot of 8.25 mm. A 3D field solve in solid
+/// copper: 3853.5 pH, of which the slot is 87.9 pH. An open slot in the
+/// cavity model adds 151 pH.
+#[test]
+fn a_slot_adds_what_a_field_solve_says() -> Result<(), String> {
+    let mut m = board("cmp-far-slot", &["U1", "C1"])?;
+    assert_eq!(m.openings.len(), 2);
+    m.posts.iter_mut().for_each(|p| p.r = 0.1e-3);
+    m.stitches.iter_mut().for_each(|s| s.post.r = 0.1e-3);
+    for s in m.zones.iter_mut().flat_map(|z| &mut z.path.sides) {
+        s.feet.iter_mut().for_each(|f| f.r = 0.1e-3);
+    }
+    let with = |m: &Model, h: f64| -> Result<f64, String> {
+        Ok(loop_ph(&solve(m, h, 0.12, &[60e6])?.z[0], (0, 1), 60e6))
+    };
+    let (coarse, fine) = (with(&m, 1.0)?, with(&m, 0.4)?);
+    assert!((coarse / fine - 1.0).abs() < 2e-3, "{coarse} pH, {fine} pH");
+    assert!((fine / 3853.5 - 1.0).abs() < 0.01, "{fine} pH");
+    m.openings.clear();
+    let slot = fine - with(&m, 0.4)?;
+    assert!((slot / 87.9 - 1.0).abs() < 0.15, "{slot} pH");
     Ok(())
 }
 

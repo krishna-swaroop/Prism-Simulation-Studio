@@ -2,14 +2,15 @@
 //! [`crate::aperture`] instead of ending it.
 //!
 //! Every round hole becomes copper, and [`Column`] says what that copper
-//! lacks. Openings of any other shape, merged clearances among them, stay
-//! open: they are wide against the plane spacing where it matters.
+//! lacks. So does every [`Opening`] of another shape, merged clearances
+//! above all, up to a width where the planes no longer bridge it.
 
 use crate::aperture::{Aperture, aperture};
 use crate::board::Model;
 use crate::kernel::curve::{Curve, Pt, dist};
 use crate::kernel::shape::{Conductor, Role, Shape, Solid};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// `4π area / perimeter²` from which an outline is round.
 const ROUND: f64 = 0.97;
@@ -22,6 +23,52 @@ pub struct Column {
     pub holes: Vec<Option<Aperture>>,
     /// `(centre, outer radius, inner radius)`.
     pub discs: Vec<(Pt, f64, f64)>,
+}
+
+/// An opening wider than this many plane spacings stays open: the field dies
+/// out within about one spacing of its rim.
+const WIDE: f64 = 10.0;
+
+/// An opening that is not round, filled in the model ([`crate::assembly::slots`]).
+#[derive(Clone)]
+pub struct Opening {
+    pub plane: usize,
+    pub shape: Shape,
+    /// The plane's thickness (m).
+    pub thickness: f64,
+    /// The plane before it was filled: copper inside the opening stays.
+    copper: Arc<Conductor>,
+}
+
+impl Opening {
+    /// Mean width: a long strip's.
+    #[must_use]
+    pub fn width(&self) -> f64 {
+        let length: f64 = self.shape.loops.iter().flatten().map(Curve::length).sum();
+        2.0 * self.shape.area().abs() / length
+    }
+
+    #[must_use]
+    pub fn is_open(&self, p: Pt) -> bool {
+        self.shape.contains(p) && !self.copper.contains(p)
+    }
+
+    /// Whether a point of one lies in the other.
+    #[must_use]
+    pub fn overlaps(&self, o: &Self) -> bool {
+        let inside = |a: &Self, b: &Self| {
+            let mut points = a.shape.loops.iter().flatten().map(Curve::start);
+            points.any(|p| b.shape.contains(p))
+        };
+        let (a, b) = (self.shape.bbox, o.shape.bbox);
+        let apart = (0..2).any(|k| a[1][k] < b[0][k] || b[1][k] < a[0][k]);
+        let same = || {
+            // equal outlines: their corners are on each other's rims
+            let mid = |x: &Self| [0, 1].map(|k| 0.5 * (x.shape.bbox[0][k] + x.shape.bbox[1][k]));
+            dist(mid(self), mid(o)) < 0.1 * self.width()
+        };
+        !apart && (same() || inside(self, o) || inside(o, self))
+    }
 }
 
 /// A round hole of one plane.
@@ -50,8 +97,9 @@ fn round(l: &[Curve]) -> Option<(Pt, f64)> {
 
 /// `c` with its round holes filled, and the holes. A hole with copper of the
 /// plane at its centre (a closed port clearance, a thermal land) stays.
-fn fill(plane: usize, c: &Conductor) -> (Conductor, Vec<Hole>) {
+fn fill(plane: usize, c: &Conductor, widest: f64) -> (Conductor, Vec<Hole>, Vec<Shape>) {
     let mut holes = Vec::new();
+    let mut slots = Vec::new();
     let mut take = |l: &[Curve]| {
         let Some((centre, r)) = round(l).filter(|(p, _)| !c.contains(*p)) else {
             return false;
@@ -72,7 +120,18 @@ fn fill(plane: usize, c: &Conductor) -> (Conductor, Vec<Hole>) {
                     .unwrap_or(0);
                 loops.swap(0, outer);
                 let mut keep = vec![loops[0].clone()];
-                keep.extend(loops[1..].iter().filter(|l| !take(l)).cloned());
+                for l in &loops[1..] {
+                    if take(l) {
+                        continue;
+                    }
+                    let length: f64 = l.iter().map(Curve::length).sum();
+                    let area = l.iter().map(Curve::x_dy).sum::<f64>().abs();
+                    if round(l).is_none() && 2.0 * area < widest * length {
+                        slots.push(Shape::new(vec![l.clone()]));
+                    } else {
+                        keep.push(l.clone());
+                    }
+                }
                 solids.push(Solid {
                     shape: Shape::new(keep),
                     ..s.clone()
@@ -90,18 +149,37 @@ fn fill(plane: usize, c: &Conductor) -> (Conductor, Vec<Hole>) {
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     holes.dedup_by(|a, b| dist(a.centre, b.centre) < 1e-6);
-    (filled, holes)
+    (filled, holes, slots)
+}
+
+fn plane_thickness(gaps: &[crate::assembly::Gap], plane: usize) -> f64 {
+    gaps.iter()
+        .find_map(|g| match plane {
+            k if k == g.upper => g.stack.thickness[0],
+            k if k == g.lower => g.stack.thickness[1],
+            _ => None,
+        })
+        .unwrap_or(crate::policy::COPPER_THICKNESS)
 }
 
 impl Model {
-    /// Fills every round hole and records what its copper lacks; a barrel
+    /// Fills the holes and records what their copper lacks; a barrel
     /// then crosses the planes it passes cavity by cavity.
     pub fn bridge_holes(&mut self) {
         let mut holes = Vec::new();
         for (k, c) in self.conductors.iter_mut().enumerate() {
-            let (filled, mine) = fill(k, c);
-            *c = filled;
+            let beside = || self.gaps.iter().filter(|g| g.upper == k || g.lower == k);
+            let h = beside().map(|g| g.stack.h).fold(0.0, f64::max);
+            let (filled, mine, slots) = fill(k, c, WIDE * h);
+            let copper = Arc::new(std::mem::replace(c, filled));
             holes.extend(mine);
+            let thickness = plane_thickness(&self.gaps, k);
+            self.openings.extend(slots.into_iter().map(|shape| Opening {
+                plane: k,
+                shape,
+                thickness,
+                copper: Arc::clone(&copper),
+            }));
         }
         for s in &mut self.stitches {
             let p = s.post;
@@ -183,15 +261,7 @@ impl Model {
             spacing(at.checked_sub(1).and_then(|i| planes.get(i))),
             spacing(planes.get(at + 1)),
         ];
-        let t = self
-            .gaps
-            .iter()
-            .find_map(|g| match h.plane {
-                k if k == g.upper => g.stack.thickness[0],
-                k if k == g.lower => g.stack.thickness[1],
-                _ => None,
-            })
-            .unwrap_or(crate::policy::COPPER_THICKNESS);
+        let t = plane_thickness(&self.gaps, h.plane);
         // drawn circles of one size differ in the last digits
         let r = (h.r * 1e7).round() * 1e-7;
         let key = [r, near[0], near[1], t].map(f64::to_bits);

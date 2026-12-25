@@ -47,6 +47,8 @@ pub struct Model {
     pub stitches: Vec<Stitch>,
     /// The bridged holes ([`Model::bridge_holes`]).
     pub columns: Vec<crate::perforation::Column>,
+    /// The bridged openings that are not round.
+    pub openings: Vec<crate::perforation::Opening>,
     /// The copper from the parts' pads to their chains.
     pub zones: Vec<Zone>,
     /// The parts whose pads and barrels above the first plane are left out,
@@ -391,6 +393,7 @@ pub fn model(
         parts: named,
         stitches: stitches(&bars, &planes, &new),
         columns: Vec::new(),
+        openings: Vec::new(),
         zones,
         bare,
     };

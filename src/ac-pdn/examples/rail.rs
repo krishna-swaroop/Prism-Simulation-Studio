@@ -182,6 +182,14 @@ fn show(m: &ac_pdn::board::Model) {
             c.discs.len()
         );
     }
+    for o in &m.openings {
+        let mm = o.shape.bbox.map(|p| p.map(|x| (x * 1e5).round() * 1e-2));
+        println!(
+            "opening: plane {} {mm:?} mm, width {:.2} mm",
+            o.plane,
+            o.width() * 1e3
+        );
+    }
     for (k, c) in m.conductors.iter().enumerate() {
         for l in c.solids.iter().flat_map(|s| match s.role {
             ac_pdn::kernel::shape::Role::Add => &s.shape.loops[1.min(s.shape.loops.len())..],
@@ -211,6 +219,7 @@ fn show(m: &ac_pdn::board::Model) {
 
 fn solid(m: &mut ac_pdn::board::Model) {
     m.columns.clear();
+    m.openings.clear();
     for c in &mut m.conductors {
         let mut s = c.solids.clone();
         s.retain(|x| x.role != ac_pdn::kernel::shape::Role::Cut);
