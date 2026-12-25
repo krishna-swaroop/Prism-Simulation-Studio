@@ -12,7 +12,7 @@ use crate::kernel::curve::{Curve, dist};
 use crate::kernel::cut::CutMesh;
 use crate::kernel::region::Region;
 use crate::kernel::shape::{Conductor, Role, Shape, Solid};
-use crate::material::Series;
+use crate::material::{Series, crowding};
 use crate::perforation::Column;
 use crate::policy::MU0;
 use crate::terms::{Term, TermBuilder};
@@ -36,6 +36,43 @@ struct Chain {
     sheet: Vec<f64>,
     /// Share of the capacitance each cavity loses.
     lost: Vec<f64>,
+}
+
+impl Chain {
+    /// The sheet of plane `p`'s hole. Beside the rim the copper has a voltage
+    /// of its own, the share `1 − m` of the cavity's, `m = jωμ₀h / Z_ser`, and
+    /// only the rest makes flux: the sheet is `jωμ₀ l / m²`. It is the closed
+    /// form's with the loss of the current crowded round the hole, and blocks
+    /// the plane at direct current. There a plane whose neighbours are whole
+    /// loses its own share only: a third of the pair still carries.
+    fn sheet_of(&self, p: usize, gaps: &[Gap], w: f64) -> Complex64 {
+        let l = self.sheet[p];
+        if l == 0.0 {
+            return Complex64::new(0.0, 0.0);
+        }
+        let beside = [p.checked_sub(1), (p < self.gaps.len()).then_some(p)];
+        // two cavities share the sheet's current by their heights
+        let y = |f: &dyn Fn(usize) -> Complex64| -> Complex64 {
+            let g = beside.iter().flatten().map(|&i| self.gaps[i]);
+            g.map(|g| f(g).inv()).sum::<Complex64>().inv()
+        };
+        let field = y(&|g| Complex64::new(w * MU0 * gaps[g].stack.h, 0.0)).re;
+        let whole = y(&|g| gaps[g].stack.series(w));
+        let sheet = Complex64::new(0.0, w * MU0 * l);
+        let more = sheet * (crowding(whole, field) - 1.0);
+        let next = [p.checked_sub(1), Some(p + 1)];
+        let alone = !next
+            .iter()
+            .flatten()
+            .any(|&q| self.sheet.get(q).is_some_and(|&x| x > 0.0));
+        let most = Complex64::new(2.0 * whole.re, 0.0);
+        sheet
+            + if alone {
+                more * most / (more + most)
+            } else {
+                more
+            }
+    }
 }
 
 /// The hole terms of a model.
@@ -174,8 +211,9 @@ impl Holes {
             Part::Shunt(i) => -chain.lost[i] * gaps[chain.gaps[i]].stack.shunt(w),
             Part::Series(i, j) => {
                 let n = chain.gaps.len();
-                let none = vec![0.0; n + 1];
-                let with = column_admittance(&chain.gaps, gaps, (&chain.sheet, w));
+                let none = vec![Complex64::new(0.0, 0.0); n + 1];
+                let sheet: Vec<Complex64> = (0..=n).map(|p| chain.sheet_of(p, gaps, w)).collect();
+                let with = column_admittance(&chain.gaps, gaps, (&sheet, w));
                 let base = column_admittance(&chain.gaps, gaps, (&none, w));
                 with[i * n + j] - base[i * n + j]
             }
@@ -231,10 +269,9 @@ fn chain_of(col: &Column, chain: Vec<usize>, gaps: &[Gap]) -> Chain {
     }
 }
 
-/// `jωμ₀ l` of every plane of a column, added to its series matrix `z`.
-pub(crate) fn add_sheets(z: &mut [Complex64], n: usize, sheet: &[f64], w: f64) {
-    for (p, &l) in sheet.iter().enumerate() {
-        let x = Complex64::new(0.0, w * MU0 * l);
+/// The sheet of every plane of a column, added to its series matrix `z`.
+pub(crate) fn add_sheets(z: &mut [Complex64], n: usize, sheet: &[Complex64]) {
+    for (p, &x) in sheet.iter().enumerate() {
         let (above, below) = (p.checked_sub(1), (p < n).then_some(p));
         for i in [above, below].into_iter().flatten() {
             z[i * n + i] += x;

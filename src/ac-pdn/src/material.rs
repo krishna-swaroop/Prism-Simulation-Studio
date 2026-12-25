@@ -18,6 +18,17 @@ fn thick(sigma: f64, w: f64) -> Complex64 {
     Complex64::new(r, r)
 }
 
+/// What a hole's flux costs more beside copper with loss: `1 / m²`, `m =
+/// jωμ₀h / Z_ser` the share of the cavity's voltage that is flux and not the
+/// copper's own. With `x = R / ωμ₀h` that is `(1 + x/j)²`; its last part,
+/// `(x/j)²`, is taken as loss too, so that the hole blocks the plane at direct
+/// current without storing energy.
+#[must_use]
+pub fn crowding(series: Complex64, field: f64) -> Complex64 {
+    let x = series.re / field;
+    Complex64::new(1.0, -(2.0 * x + x * x))
+}
+
 /// The two weights of a gap.
 pub trait Series {
     /// Series impedance per square, `jωμ₀h` and both plates' own.

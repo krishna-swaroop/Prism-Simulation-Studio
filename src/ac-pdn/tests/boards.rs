@@ -113,6 +113,19 @@ fn holes_narrower_than_the_plane_spacing_hardly_block_the_planes() -> Result<(),
     Ok(())
 }
 
+/// At direct current a hole blocks its plane. The same planes with every hole
+/// cut out have 3.53 mΩ; filled with copper they had 2.80 mΩ.
+#[test]
+fn holes_block_the_planes_at_low_frequency() -> Result<(), String> {
+    let mut m = board("cmp-swiss-cheese", &["U1", "U2"])?;
+    m.zones.clear();
+    let z = &solve(&m, 0.4, 0.1, &[1e3])?.z[0];
+    let r = (z.get(0, 0) - z.get(0, 1) * z.get(1, 0) / z.get(1, 1)).re * 1e3;
+    assert!((r / 3.53 - 1.0).abs() < 0.04, "{r} mΩ");
+    assert!(loop_ph(z, (0, 1), 1e3) > 0.0);
+    Ok(())
+}
+
 /// Two planes 1 mm apart, two parts 16 mm apart and between them ten vias
 /// whose clearances merge into a slot of 8.25 mm. A 3D field solve in solid
 /// copper: 3853.5 pH, of which the slot is 87.9 pH. An open slot in the

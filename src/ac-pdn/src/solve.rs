@@ -44,6 +44,7 @@ pub struct Operator<'a> {
     gaps: &'a [Gap],
     transfer: Option<&'a Transfer>,
     holes: Option<&'a Holes>,
+    slots: Option<&'a slots::Slots>,
     terms: Vec<(Weight, Term)>,
 }
 
@@ -70,6 +71,7 @@ impl<'a> Operator<'a> {
             gaps,
             transfer,
             holes: None,
+            slots: None,
             terms,
         }
     }
@@ -86,9 +88,10 @@ impl<'a> Operator<'a> {
 
     /// Adds the bridged openings' terms.
     #[must_use]
-    pub fn with_slots(mut self, terms: Vec<(slots::Part, Term)>) -> Self {
+    pub fn with_slots(mut self, slots: &'a slots::Slots, terms: Vec<(slots::Part, Term)>) -> Self {
         let kept = terms.into_iter().filter(|(_, t)| !t.is_empty());
         self.terms.extend(kept.map(|(p, t)| (Weight::Slot(p), t)));
+        self.slots = Some(slots);
         self
     }
 
@@ -114,9 +117,19 @@ impl<'a> Operator<'a> {
                 let y = |g: usize| self.gaps[g].stack.h / self.gaps[g].stack.series(w);
                 Complex64::new(0.0, w * MU0) * y(i) * y(j)
             }
+            Weight::Slot(slots::Part::Open(g)) => {
+                let b = self
+                    .slots
+                    .map_or(Complex64::new(1.0, 0.0), |s| s.bridged(g, self.gaps, w));
+                (1.0 - b) * self.gaps[g].stack.series(w).inv()
+            }
             Weight::Slot(slots::Part::Series(i, j)) => {
                 let y = |g: usize| self.gaps[g].stack.series(w).inv();
-                if i == j { y(i) } else { (y(i) * y(j)).sqrt() }
+                let b = |g: usize| {
+                    self.slots
+                        .map_or(y(g), |s| y(g) * s.bridged(g, self.gaps, w))
+                };
+                if i == j { b(i) } else { (b(i) * b(j)).sqrt() }
             }
             Weight::Barrel(b) => wall_impedance(b.plating, COPPER_SIGMA, w).inv(),
             Weight::Transfer(t) => self

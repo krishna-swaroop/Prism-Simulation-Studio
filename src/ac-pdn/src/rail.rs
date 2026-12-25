@@ -95,7 +95,7 @@ pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
     let elements = mesh.t.len();
     let sys = Operator::new(blocks, &m.gaps, stitch, coupled.as_ref())
         .with_holes(&holes, hole_terms)
-        .with_slots(slot_terms)
+        .with_slots(&slots, slot_terms)
         .with_rims(rim_terms);
     let nodes: Vec<Vec<usize>> = m.parts.iter().map(|p| p.1.clone()).collect();
     let paths: Vec<_> = m.zones.iter().map(|z| &z.path).collect();

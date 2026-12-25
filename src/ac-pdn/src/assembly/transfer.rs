@@ -233,7 +233,8 @@ impl Transfer {
             return Complex64::new(0.0, 0.0);
         };
         let m = self.classes[*ci].len();
-        let y = column_admittance(&self.classes[*ci], gaps, (&vec![0.0; m + 1], w));
+        let none = vec![Complex64::new(0.0, 0.0); m + 1];
+        let y = column_admittance(&self.classes[*ci], gaps, (&none, w));
         let mut v = y[i * m + j];
         if i == j {
             v -= 1.0 / gaps[self.classes[*ci][*i]].stack.series(w);
@@ -262,12 +263,12 @@ fn transfer_of(a: &Gap, w: f64) -> Complex64 {
 }
 
 /// `Z_col⁻¹` of a chain of gaps (row-major), each plane with the extra sheet
-/// inductance over `μ₀` of [`crate::assembly::holes`].
+/// impedance of [`crate::assembly::holes`].
 #[must_use]
 pub fn column_admittance(
     chain: &[usize],
     gaps: &[Gap],
-    (sheet, w): (&[f64], f64),
+    (sheet, w): (&[Complex64], f64),
 ) -> Vec<Complex64> {
     let m = chain.len();
     let mut z = vec![Complex64::new(0.0, 0.0); m * m];
@@ -279,7 +280,7 @@ pub fn column_admittance(
             z[(i + 1) * m + i] = -zt;
         }
     }
-    super::holes::add_sheets(&mut z, m, sheet, w);
+    super::holes::add_sheets(&mut z, m, sheet);
     let mut eye = vec![Complex64::new(0.0, 0.0); m * m];
     for i in 0..m {
         eye[i * m + i] = Complex64::new(1.0, 0.0);
@@ -336,7 +337,7 @@ mod tests {
         // shared plane's resistance: Σ_j Z_col[i][j] = jωμ₀h + Z_s(other face)
         let gaps = vec![gap(0, 1), gap(1, 2)];
         let w = std::f64::consts::TAU * 1.0;
-        let y = column_admittance(&[0, 1], &gaps, (&[0.0; 3], w));
+        let y = column_admittance(&[0, 1], &gaps, (&[Complex64::new(0.0, 0.0); 3], w));
         // invert back: Z_col = Y⁻¹, row sums
         let z = sim_numerics::dense::solve(
             y,

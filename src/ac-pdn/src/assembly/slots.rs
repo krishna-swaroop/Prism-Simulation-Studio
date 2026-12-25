@@ -22,7 +22,9 @@ use crate::assembly::{Core, Gap, MlConstraint, local_basis};
 use crate::kernel::curve::Pt;
 use crate::kernel::cut::par_map_items;
 use crate::kernel::poly::{basis, basis_at, deta, dxi, eval};
+use crate::material::{Series, crowding};
 use crate::perforation::Opening;
+use crate::policy::MU0;
 use crate::terms::{Term, TermBuilder};
 use faer::linalg::triangular_solve::solve_lower_triangular_in_place;
 use faer::{Mat, MatRef, Par, Side as Triangle};
@@ -44,6 +46,8 @@ const EULER: f64 = 0.577_215_664_901_532_9;
 pub enum Part {
     Series(usize, usize),
     Shunt(usize),
+    /// A cavity's stiffness under the openings, removed.
+    Open(usize),
 }
 
 /// One dense term: rows are the unknowns of the first cavity, columns of the
@@ -61,6 +65,9 @@ pub struct Slots {
     /// Per group, the unknowns its terms join.
     joined: Vec<Vec<u32>>,
     blocks: Vec<Block>,
+    /// Per cavity, the traces of what the openings take from its stiffness
+    /// and of that stiffness under them.
+    traces: BTreeMap<usize, [f64; 2]>,
 }
 
 type Cell = (i32, i32);
@@ -99,6 +106,10 @@ impl Slots {
             let x = x?;
             out.joined.extend(x.joined);
             out.blocks.extend(x.blocks);
+            for (g, t) in x.traces {
+                let sum = out.traces.entry(g).or_default();
+                *sum = [sum[0] + t[0], sum[1] + t[1]];
+            }
         }
         Ok(out)
     }
@@ -138,6 +149,30 @@ impl Slots {
         Ok(out.into_iter().map(|(p, t)| (p, t.finish())).collect())
     }
 }
+
+impl Slots {
+    /// How far cavity `g`'s openings are bridged at `w`: 1 where the copper's
+    /// own voltage is nothing beside the field's, 0 at direct current, where
+    /// they are open. As the round holes' sheet ([`super::holes`]): the field
+    /// of the flux counts `m²`, `m = jωμ₀h / Z_ser`, against the cavity's own
+    /// part, here in one number for all openings of a cavity.
+    #[must_use]
+    pub fn bridged(&self, g: usize, gaps: &[Gap], w: f64) -> Complex64 {
+        let one = Complex64::new(1.0, 0.0);
+        let Some(&[taken, open]) = self.traces.get(&g) else {
+            return one;
+        };
+        let s = (taken / open).clamp(1e-3, 1.0 - 1e-3);
+        let stack = &gaps[g].stack;
+        let m2 = crowding(stack.series(w), w * MU0 * stack.h).inv();
+        let now = (one + m2 * ((1.0 - s) / s)).inv();
+        (one - now) / (1.0 - s)
+    }
+}
+
+/// Of a cavity's stiffness under openings in both its planes, what is taken
+/// away at direct current: the rest keeps the system regular.
+const KEPT: f64 = 1.0 - 1e-4;
 
 /// Joins openings of different planes that overlap, up to a size: in a
 /// hatched pour every opening meets the next through another plane.
@@ -429,6 +464,7 @@ impl Group<'_> {
         let mut cols: Vec<BTreeMap<u32, usize>> = vec![BTreeMap::new(); chain.len()];
         let mut drive: Vec<Vec<(usize, usize, f64)>> = vec![Vec::new(); chain.len()];
         let mut shunt: Vec<Vec<(usize, usize, f64)>> = vec![Vec::new(); chain.len()];
+        let mut whole: Vec<Vec<(usize, usize, f64)>> = vec![Vec::new(); chain.len()];
         let mut known = HashMap::new();
         let corner = |(i, j): Cell| [o[0] + f64::from(i) * a, o[1] + f64::from(j) * a];
         let points: Vec<Vec<(u32, Pt, f64)>> =
@@ -443,6 +479,8 @@ impl Group<'_> {
                         .filter(|(p, _)| open.get(p).is_some_and(|m| m.contains_key(&(i, j))))
                         .map(|(p, s)| (s, around(p, (i, j))))
                         .collect();
+                // planes open here: one alone takes two thirds of the pair
+                let taken = [0.0, 2.0 / 3.0, KEPT][mine.len()];
                 for &(elem, p, area) in points {
                     let Some((share, u)) = sample((core, c, at), &mut known, (g, elem), p) else {
                         continue;
@@ -477,6 +515,14 @@ impl Group<'_> {
                         }
                         for &(f, d) in &u {
                             drive[n].push((x, f, area / h * (v[0] * d[0] + v[1] * d[1])));
+                        }
+                    }
+                    if taken > 0.0 {
+                        for &(f, d) in &u {
+                            for &(k, w) in &u {
+                                let v = -taken * area * (d[0] * w[0] + d[1] * w[1]);
+                                whole[n].push((f, k, v));
+                            }
                         }
                     }
                     if lost[n] > 0.0 {
@@ -537,6 +583,20 @@ impl Group<'_> {
                     values: product(&y[i], &y[j], -k, threads),
                 });
             }
+            let open = dense(names[i].len(), names[i].len(), &whole[i]);
+            let trace = |m: &Mat<f64>| (0..m.nrows()).map(|k| -m[(k, k)]).sum::<f64>();
+            let last = out
+                .blocks
+                .iter()
+                .rfind(|b| b.part == Part::Series(chain[i], chain[i]));
+            let taken = last.map_or(0.0, |b| trace(&b.values));
+            out.traces.insert(chain[i], [taken, trace(&open)]);
+            out.blocks.push(Block {
+                part: Part::Open(chain[i]),
+                rows: names[i].clone(),
+                columns: names[i].clone(),
+                values: open,
+            });
             if lost[i] > 0.0 {
                 out.blocks.push(Block {
                     part: Part::Shunt(chain[i]),
