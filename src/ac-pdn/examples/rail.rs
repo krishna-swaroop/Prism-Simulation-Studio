@@ -123,6 +123,9 @@ fn adjust(m: &mut ac_pdn::board::Model) -> Result<(), String> {
     {
         m.posts.iter_mut().for_each(|p| p.r = r * 1e-3);
         m.stitches.iter_mut().for_each(|p| p.post.r = r * 1e-3);
+        for s in m.zones.iter_mut().flat_map(|z| &mut z.path.sides) {
+            s.feet.iter_mut().for_each(|f| f.r = r * 1e-3);
+        }
     }
     // WINDOW_MM=x0,y0,x1,y1 (board coordinates): keep the copper inside
     if let Ok(w) = std::env::var("WINDOW_MM") {
@@ -134,74 +137,96 @@ fn adjust(m: &mut ac_pdn::board::Model) -> Result<(), String> {
     }
     // SOLID=1: every plane without its holes, to see what they add
     if std::env::var_os("SOLID").is_some() {
-        m.columns.clear();
-        for c in &mut m.conductors {
-            let mut s = c.solids.clone();
-            s.retain(|x| x.role != ac_pdn::kernel::shape::Role::Cut);
-            for x in &mut s {
-                let outer = x.shape.loops.iter().max_by(|a, b| {
-                    let e = |l: &[ac_pdn::kernel::curve::Curve]| {
-                        l.iter()
-                            .map(ac_pdn::kernel::curve::Curve::length)
-                            .sum::<f64>()
-                    };
-                    e(a).total_cmp(&e(b))
-                });
-                if let (ac_pdn::kernel::shape::Role::Add, Some(o)) = (x.role, outer.cloned()) {
-                    x.shape = ac_pdn::kernel::shape::Shape::new(vec![o]);
-                }
-            }
-            *c = ac_pdn::kernel::shape::Conductor::new(s);
-        }
+        solid(m);
+    }
+    // PLANES=1: from the first plane down only
+    if std::env::var_os("PLANES").is_some() {
+        m.zones.clear();
+    }
+    for (part, why) in &m.bare {
+        println!("{part}: no pad path, {why}");
     }
     if std::env::var_os("SHOW").is_some() {
-        println!("{:?}\n{:?}", m.posts, m.stitches);
-        for (k, c) in m.conductors.iter().enumerate() {
-            let discs: Vec<_> = c
-                .solids
-                .iter()
-                .filter(|s| s.group == 5)
-                .map(|s| s.shape.bbox)
-                .collect();
+        show(m);
+    }
+    Ok(())
+}
+
+fn show(m: &ac_pdn::board::Model) {
+    for z in &m.zones {
+        let feet = z.path.sides.each_ref().map(|s| &s.feet);
+        println!(
+            "pads h {:?} cavity {:?} feet {feet:?}",
+            z.path.height, z.path.cavity
+        );
+    }
+    println!("{:?}\n{:?}", m.posts, m.stitches);
+    for (k, c) in m.conductors.iter().enumerate() {
+        let discs: Vec<_> = c
+            .solids
+            .iter()
+            .filter(|s| s.group == 5)
+            .map(|s| s.shape.bbox)
+            .collect();
+        println!(
+            "{:?} solids {} discs {discs:?}",
+            m.planes[k],
+            c.solids.len()
+        );
+    }
+    for c in &m.columns {
+        println!(
+            "column {:?} {:?} discs {}",
+            c.planes,
+            c.holes,
+            c.discs.len()
+        );
+    }
+    for (k, c) in m.conductors.iter().enumerate() {
+        for l in c.solids.iter().flat_map(|s| match s.role {
+            ac_pdn::kernel::shape::Role::Add => &s.shape.loops[1.min(s.shape.loops.len())..],
+            _ => &s.shape.loops[..],
+        }) {
+            use ac_pdn::kernel::curve::Curve;
+            let p: f64 = l.iter().map(Curve::length).sum();
+            let a = l.iter().map(Curve::x_dy).sum::<f64>().abs();
             println!(
-                "{:?} solids {} discs {discs:?}",
-                m.planes[k],
-                c.solids.len()
-            );
-        }
-        for c in &m.columns {
-            println!(
-                "column {:?} {:?} discs {}",
-                c.planes,
-                c.holes,
-                c.discs.len()
-            );
-        }
-        for (k, c) in m.conductors.iter().enumerate() {
-            for l in c.solids.iter().flat_map(|s| match s.role {
-                ac_pdn::kernel::shape::Role::Add => &s.shape.loops[1.min(s.shape.loops.len())..],
-                _ => &s.shape.loops[..],
-            }) {
-                use ac_pdn::kernel::curve::Curve;
-                let p: f64 = l.iter().map(Curve::length).sum();
-                let a = l.iter().map(Curve::x_dy).sum::<f64>().abs();
-                println!(
-                    "left open: plane {k} area {:.3} mm2 length {:.3} mm at {:?}",
-                    a * 1e6,
-                    p * 1e3,
-                    l[0].start()
-                );
-            }
-        }
-        for g in &m.gaps {
-            println!(
-                "gap {} {} h {:.1} um er {:.2}",
-                g.upper,
-                g.lower,
-                g.stack.h * 1e6,
-                g.stack.er
+                "left open: plane {k} area {:.3} mm2 length {:.3} mm at {:?}",
+                a * 1e6,
+                p * 1e3,
+                l[0].start()
             );
         }
     }
-    Ok(())
+    for g in &m.gaps {
+        println!(
+            "gap {} {} h {:.1} um er {:.2}",
+            g.upper,
+            g.lower,
+            g.stack.h * 1e6,
+            g.stack.er
+        );
+    }
+}
+
+fn solid(m: &mut ac_pdn::board::Model) {
+    m.columns.clear();
+    for c in &mut m.conductors {
+        let mut s = c.solids.clone();
+        s.retain(|x| x.role != ac_pdn::kernel::shape::Role::Cut);
+        for x in &mut s {
+            let outer = x.shape.loops.iter().max_by(|a, b| {
+                let e = |l: &[ac_pdn::kernel::curve::Curve]| {
+                    l.iter()
+                        .map(ac_pdn::kernel::curve::Curve::length)
+                        .sum::<f64>()
+                };
+                e(a).total_cmp(&e(b))
+            });
+            if let (ac_pdn::kernel::shape::Role::Add, Some(o)) = (x.role, outer.cloned()) {
+                x.shape = ac_pdn::kernel::shape::Shape::new(vec![o]);
+            }
+        }
+        *c = ac_pdn::kernel::shape::Conductor::new(s);
+    }
 }

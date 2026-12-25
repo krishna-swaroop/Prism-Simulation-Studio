@@ -3,7 +3,7 @@
 //! - A conductor is a plane when its net has a zone fill of at least
 //!   [`MIN_PLANE_SIZE`] on that slice. Smaller copper (pads, lands, short
 //!   tracks) is not a cavity; it belongs to the path from the pads to the
-//!   planes, which is not in this model yet.
+//!   planes ([`crate::pads`]).
 //! - A barrel joins each plane of its net to the next one it meets.
 //! - A port is where a part's barrels enter the plane stack: from the plane
 //!   of its own net nearest the part, a post across every cavity toward the
@@ -16,6 +16,7 @@ use crate::assembly::via::Stitch;
 use crate::assembly::{Gap, MlPost};
 use crate::kernel::curve::{Curve, Pt, dist};
 use crate::kernel::shape::{Conductor, Role, Shape, Solid};
+use crate::pads::{Copper, End, Reach, Zone, bounds};
 use crate::policy::{CLOSE_MAX, MIN_HOLE, MIN_PLANE_SIZE, PLATING_M};
 use pi_board as cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,15 +47,20 @@ pub struct Model {
     pub stitches: Vec<Stitch>,
     /// The bridged holes ([`Model::bridge_holes`]).
     pub columns: Vec<crate::perforation::Column>,
+    /// The copper from the parts' pads to their chains.
+    pub zones: Vec<Zone>,
+    /// The parts whose pads and barrels above the first plane are left out,
+    /// and why.
+    pub bare: Vec<(String, String)>,
 }
 
 /// A drilled barrel: what it is made of and which conductors it meets.
-struct Barrel {
-    centre: Pt,
-    r: f64,
-    net: String,
+pub struct Barrel {
+    pub centre: Pt,
+    pub r: f64,
+    pub net: String,
     /// Conductor and the barrel's position there along its length (m).
-    meets: BTreeMap<usize, f64>,
+    pub meets: BTreeMap<usize, f64>,
 }
 
 fn curve_of(c: &cell::curve::Curve) -> Curve {
@@ -276,7 +282,8 @@ mod board_region {
     }
 }
 
-/// The model of `rail` against `reference` with a port at each of `parts`.
+/// The model of `rail` against `reference` with a port at each of `parts`:
+/// a component, or pads of one as `U1.45+U1.35`.
 ///
 /// # Errors
 /// The bundle, a net without a plane, or a part whose barrels cross no
@@ -292,7 +299,11 @@ pub fn model(
         .iter()
         .map(|p| cell::rail::PortGroup {
             name: p.clone(),
-            pads: cell::rail::PadSet::Component(p.clone()),
+            pads: if p.contains('.') {
+                cell::rail::PadSet::Pads(p.split('+').map(str::to_string).collect())
+            } else {
+                cell::rail::PadSet::Component(p.clone())
+            },
         })
         .collect();
     let rails = [rail.to_string()];
@@ -319,11 +330,30 @@ pub fn model(
         discs: Vec::new(),
         posts: Vec::new(),
         chains: Vec::new(),
+        ends: Vec::new(),
         index: BTreeMap::new(),
     };
-    let mut named = Vec::new();
+    let copper = Copper {
+        layers: &m.layers,
+        conductors: &conductors,
+        barrels: &bars,
+        stack: &board.stack,
+    };
+    let (mut named, mut zones, mut bare) = (Vec::new(), Vec::new(), Vec::new());
     for port in &m.pad_ports {
-        let chains = build.port(port, (rail, reference))?;
+        let own = build.fresh(port);
+        let (chains, ends) = build.port(port, (rail, reference))?;
+        let found = if own {
+            let end = |&c: &usize| (c, build.ends[c]);
+            let carried: Vec<(usize, End)> = chains.iter().map(end).collect();
+            copper.zones((&ends.0, &ends.1), &carried)
+        } else {
+            Err("its pads are part of a plane".into())
+        };
+        match found {
+            Ok(z) => zones.extend(z),
+            Err(why) => bare.push((port.name.clone(), why)),
+        }
         named.push((port.name.clone(), chains));
     }
     let (posts, chains, discs) = (build.posts, build.chains, build.discs);
@@ -361,6 +391,8 @@ pub fn model(
         parts: named,
         stitches: stitches(&bars, &planes, &new),
         columns: Vec::new(),
+        zones,
+        bare,
     };
     model.bridge_holes();
     Ok(model)
@@ -403,32 +435,58 @@ struct Builder<'a> {
     discs: Vec<(usize, Pt, f64)>,
     posts: Vec<MlPost>,
     chains: Vec<(Vec<usize>, f64)>,
+    /// Where each chain ends.
+    ends: Vec<End>,
     /// The chain of a barrel toward a conductor, once built.
     index: BTreeMap<(usize, usize), usize>,
 }
 
 impl Builder<'_> {
+    /// Whether the part's pads are copper of their own, whose impedance keeps
+    /// it apart from a part on the same barrels; its chains are then its own.
+    fn fresh(&mut self, port: &cell::padports::PadPort) -> bool {
+        let own = port
+            .plus
+            .iter()
+            .chain(&port.minus)
+            .all(|(k, _)| !self.planes.contains(k));
+        if own {
+            self.index.clear();
+        }
+        own
+    }
+
     /// The chains of one part: from its rail barrels where they cross the
-    /// reference on the way to it, else from its reference barrels.
+    /// reference on the way to it, else from its reference barrels; and its
+    /// pads, those of the chains first.
     fn port(
         &mut self,
         port: &cell::padports::PadPort,
         (rail, reference): (&str, &str),
-    ) -> Result<Vec<usize>, String> {
-        for (pads, end, sign) in [(&port.plus, reference, 1.0), (&port.minus, rail, -1.0)] {
-            let mut chains = Vec::new();
-            for (k, pad) in pads {
-                let near = reached((self.barrels, self.conductors, self.planes), *k, pad);
-                chains.extend(
-                    near.into_iter()
-                        .filter_map(|b| self.chain((b, *k), end, sign)),
-                );
+    ) -> Result<(Vec<usize>, (Vec<Reach>, Vec<Reach>)), String> {
+        let copper = (self.barrels, self.conductors, self.planes);
+        let reach = |pads: &[(usize, board_region::Region)]| -> Vec<Reach> {
+            let one = |(k, pad): &(usize, board_region::Region)| Reach {
+                on: *k,
+                bounds: bounds(pad),
+                barrels: reached(copper, *k, pad),
+            };
+            pads.iter().map(one).collect()
+        };
+        let (plus, minus) = (reach(&port.plus), reach(&port.minus));
+        let mut ends = (plus, minus);
+        for (end, sign) in [(reference, 1.0), (rail, -1.0)] {
+            let mut chains: Vec<usize> = Vec::new();
+            for p in &ends.0 {
+                let own = p.barrels.iter();
+                chains.extend(own.filter_map(|&b| self.chain((b, p.on), end, sign)));
             }
             chains.sort_unstable();
             chains.dedup();
             if !chains.is_empty() {
-                return Ok(chains);
+                return Ok((chains, ends));
             }
+            ends = (ends.1, ends.0);
         }
         Err(format!(
             "{}: no barrel of the part crosses a cavity between {rail} and {reference}",
@@ -463,7 +521,7 @@ impl Builder<'_> {
                 .fold(f64::INFINITY, f64::min)
         };
         let mut posts = Vec::new();
-        let mut prev = from;
+        let (mut prev, mut last) = (from, None);
         for (k, hole) in path {
             if hole > 0.0 {
                 // short of the next barrel of another net
@@ -477,10 +535,17 @@ impl Builder<'_> {
                 centre: bar.centre,
                 r: bar.r,
             });
+            last = Some(End {
+                barrel: b,
+                plane: k,
+                next: prev,
+                hole,
+            });
             prev = k;
         }
         // a post's voltage is upper minus lower, its first plane the barrel's
         let up = if from < pad { 1.0 } else { -1.0 };
+        self.ends.push(last?);
         self.chains.push((posts, sign * up));
         self.index.insert((b, pad), self.chains.len() - 1);
         Some(self.chains.len() - 1)

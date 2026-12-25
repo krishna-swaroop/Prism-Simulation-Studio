@@ -13,6 +13,7 @@
 //! - [`assembly`]: the planes' system, edges, barrels, coupling through thin
 //!   planes, port vectors.
 //! - [`board`]: planes, barrels and ports of a rail from the design bundle.
+//! - [`padpath`]: from the pads to the first plane.
 //! - [`solve`]: the sweep; [`rail`]: one rail end to end.
 
 #![allow(
@@ -33,6 +34,8 @@ pub mod assembly;
 pub mod board;
 pub mod kernel;
 pub mod material;
+pub mod padpath;
+pub mod pads;
 pub mod perforation;
 pub mod policy;
 pub mod rail;

@@ -7,6 +7,7 @@ use crate::board::Model;
 use crate::kernel::agg::ETA;
 use crate::kernel::bg::{BgSpec, background};
 use crate::kernel::curve::bbox_union;
+use crate::padpath::solve_all;
 use crate::solve::{Column, Operator, tie};
 use sim_numerics::Complex64;
 use sim_numerics::matrix::CMatrix;
@@ -85,11 +86,25 @@ pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
     let sys =
         Operator::new(blocks, &m.gaps, stitch, coupled.as_ref()).with_holes(&holes, hole_terms);
     let nodes: Vec<Vec<usize>> = m.parts.iter().map(|p| p.1.clone()).collect();
+    let paths: Vec<_> = m.zones.iter().map(|z| &z.path).collect();
+    let above = solve_all(&paths, s.threads)?;
     let z = sys
         .sweep(&columns, freqs, s.threads)
         .map_err(text)?
         .iter()
-        .map(|z| tie(z, &nodes))
+        .zip(freqs)
+        .map(|(z, f)| {
+            let mut z = z.clone();
+            for (zone, p) in m.zones.iter().zip(&above) {
+                let own = p.at(std::f64::consts::TAU * f);
+                for (i, &a) in zone.chains.iter().enumerate() {
+                    for (j, &b) in zone.chains.iter().enumerate() {
+                        z.set(a, b, z.get(a, b) + own[i * p.n + j]);
+                    }
+                }
+            }
+            tie(&z, &nodes)
+        })
         .collect::<Result<_, _>>()?;
     Ok(Outcome {
         parts: m.parts.iter().map(|p| p.0.clone()).collect(),

@@ -93,6 +93,7 @@ fn a_net_without_a_plane_is_named() {
 #[test]
 fn holes_narrower_than_the_plane_spacing_hardly_block_the_planes() -> Result<(), String> {
     let mut m = board("cmp-swiss-cheese", &["U1", "U2"])?;
+    m.zones.clear();
     let single = m.columns.iter().map(|c| c.discs.len()).sum::<usize>();
     assert!(single > 100, "{single}");
     let coarse = loop_ph(&solve(&m, 0.8, 0.4, &[60e6])?.z[0], (0, 1), 60e6);
@@ -103,5 +104,25 @@ fn holes_narrower_than_the_plane_spacing_hardly_block_the_planes() -> Result<(),
     let solid = loop_ph(&solve(&m, 0.4, 0.2, &[60e6])?.z[0], (0, 1), 60e6);
     let added = fine / solid - 1.0;
     assert!(added > 0.05 && added < 0.25, "{added}");
+    Ok(())
+}
+
+/// Pads, barrels and planes together, against a 3D field solve of the same
+/// loops in solid copper (0.1 % between two meshes): 426 and 415 pH.
+#[test]
+fn a_whole_loop_from_pad_to_pad_agrees_with_a_field_solve() -> Result<(), String> {
+    let mut m = board("cmp-u4-a", &["U1", "U4", "R1"])?;
+    assert_eq!((m.zones.len(), m.bare.len()), (3, 0));
+    // the field solve's barrels are the drill, without plating outside it
+    m.posts.iter_mut().for_each(|p| p.r = 0.15e-3);
+    m.stitches.iter_mut().for_each(|s| s.post.r = 0.15e-3);
+    for s in m.zones.iter_mut().flat_map(|z| &mut z.path.sides) {
+        s.feet.iter_mut().for_each(|f| f.r = 0.15e-3);
+    }
+    let r = solve(&m, 0.5, 0.25, &[60e6])?;
+    for (i, field) in [(0, 426.0), (1, 415.0)] {
+        let l = loop_ph(&r.z[0], (i, 2), 60e6);
+        assert!((l / field - 1.0).abs() < 0.04, "part {i}: {l} pH");
+    }
     Ok(())
 }
