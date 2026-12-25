@@ -20,10 +20,11 @@
 //!
 //! The part drives a uniform sheet of current across the gap from each of its
 //! pads to the nearest pad of the other net. Copper loss is the skin effect
-//! of the same currents, on the copper above and on the plane. Pad
+//! of the same currents: on the copper above, on the plane's top, and on both
+//! faces of the cavity what the flux through the holes changes. Pad
 //! capacitance and the field of neighbouring parts are left out.
 
-use crate::kernel::curve::{Pt, dist};
+use crate::kernel::curve::{Curve, Pt, dist};
 use crate::kernel::cut::par_map_items;
 use crate::kernel::shape::Conductor;
 use crate::material::wall_impedance;
@@ -178,8 +179,8 @@ impl Strip {
         })
     }
 
-    /// The field `H` at `p` of unit current through the strip, 1/mm.
-    fn field(&self, p: [f64; 3]) -> [f64; 3] {
+    /// `∇ ∫ 1/R` over the face at `p`.
+    fn gradient(&self, p: [f64; 3]) -> [f64; 3] {
         let [a, b] = self.axes();
         let r = |u: f64, v: f64, z: f64| (u * u + v * v + z * z).sqrt();
         let mut g = [0.0; 3];
@@ -192,6 +193,12 @@ impl Strip {
                 (u * v / (z * r(u, v, z))).atan()
             }
         });
+        g
+    }
+
+    /// The field `H` at `p` of unit current through the strip, 1/mm.
+    fn field(&self, p: [f64; 3]) -> [f64; 3] {
+        let g = self.gradient(p);
         // grad(1/R) × K / 4π
         let (i, j) = ((self.along + 1) % 3, (self.along + 2) % 3);
         let c = 1.0 / (4.0 * std::f64::consts::PI * self.width());
@@ -345,6 +352,25 @@ impl Grid {
                     o[normal] += if side == 0 { -1 } else { 1 };
                     if has(o[0], o[1]) {
                         continue;
+                    }
+                    if on == ON_PAD {
+                        // along the wall, its halves with the faces they meet
+                        let mut p = c;
+                        p[normal] += side;
+                        let mut q = p;
+                        q[across] += 1;
+                        let mid = 0.5 * (z[0] + z[1]);
+                        for (f, half) in [(BOTTOM, [z[0], mid]), (TOP, [mid, z[1]])] {
+                            let (a, b) = (net.node((f, p[0], p[1])), net.node((f, q[0], q[1])));
+                            let s = Strip {
+                                along: across,
+                                normal,
+                                at: self.x[normal][p[normal]],
+                                lo: [self.x[across][c[across]], half[0]],
+                                hi: [self.x[across][c[across] + 1], half[1]],
+                            };
+                            net.add((Some(a), b), on, s);
+                        }
                     }
                     for end in 0..2 {
                         let mut p = c;
@@ -521,6 +547,24 @@ impl PadPath {
         }
     }
 
+    /// Where the copper's own edges run along the grid, a track's above all:
+    /// between lines its width would be a whole number of cells.
+    fn edges(&self, marks: &mut [Vec<f64>; 2]) {
+        for k in 0..2 {
+            let ends = marks[k].iter().copied();
+            let (lo, hi) = ends.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| {
+                (a.min(x), b.max(x))
+            });
+            for c in self.sides.iter().flat_map(|s| s.copper.curves()) {
+                let Curve::Line { a, b } = c else { continue };
+                let (at, run) = (a[k] * MM, (a[1 - k] - b[1 - k]).abs() * MM);
+                if (a[k] - b[k]).abs() * MM < 1e-4 && run > 0.05 && lo < at && at < hi {
+                    marks[k].push(at);
+                }
+            }
+        }
+    }
+
     fn geometry(&self, step: f64) -> Geometry {
         let mm = |p: Pt| p.map(|x| x * MM);
         let mut marks = [Vec::new(), Vec::new()];
@@ -540,6 +584,7 @@ impl PadPath {
                 }
             }
         }
+        self.edges(&mut marks);
         for (m, l) in marks.iter_mut().zip(lands) {
             let ends = |v: &[f64]| {
                 (
@@ -800,6 +845,7 @@ impl System {
         let energy =
             x.transpose() * (&a * &x) + x.transpose() * &cross + cross.transpose() * &x + own;
         let k = self.crossing;
+        let flux = holes.flux(solved.as_ref().map(|(gf, gp)| gf * &x + gp), k);
         // through the plane's thickness between land and hole
         let coax = |i: usize| {
             path.sides[0].feet[i].hole.map_or(0.0, |(r, land)| {
@@ -814,7 +860,7 @@ impl System {
         Ok(PathZ {
             n: k,
             inductance,
-            squares: self.squares(path, g, &x, threads),
+            squares: self.squares(path, g, (&x, &holes, &flux), threads),
             thickness: path.thickness,
         })
     }
@@ -851,8 +897,14 @@ impl System {
     }
 
     /// Squares of loss between the crossing currents, on the copper by what
-    /// it is and on the plane under it.
-    fn squares(&self, path: &PadPath, g: &Geometry, x: &Mat<f64>, threads: usize) -> [Vec<f64>; 3] {
+    /// it is and on the planes.
+    fn squares(
+        &self,
+        path: &PadPath,
+        g: &Geometry,
+        (x, holes, flux): (&Mat<f64>, &Aperture, &[Vec<f64>]),
+        threads: usize,
+    ) -> [Vec<f64>; 3] {
         let k = self.crossing;
         let drives: usize = self.drives.iter().map(Vec::len).sum();
         let nb = self.strips.len() - drives;
@@ -863,7 +915,6 @@ impl System {
                 out[usize::from(self.kinds[e])][ij] += q * x[(e, ij / k)] * x[(e, ij % k)];
             }
         }
-        // the plane carries K = 2 H of the copper above it
         let current = |e: usize, i: usize| {
             if e < nb {
                 return x[(e, i)];
@@ -874,52 +925,140 @@ impl System {
                 .map(|(n, s)| s.1 * x[(nb + n, i)])
                 .sum()
         };
-        let all: Vec<Vec<f64>> = (0..self.strips.len())
+        let currents: Vec<Vec<f64>> = (0..self.strips.len())
             .map(|e| (0..k).map(|i| current(e, i)).collect())
             .collect();
-        let (lo, hi) = (
-            [g.grid.x[0][0], g.grid.x[1][0]],
-            [0, 1].map(|a| g.grid.x[a][g.grid.x[a].len() - 1]),
-        );
-        let margin = 4.0 * path.height * MM + 0.2;
-        let n = 40usize;
-        let size = [0, 1].map(|a| (hi[a] - lo[a] + 2.0 * margin) / n as f64);
-        let spots: Vec<usize> = (0..n * n).collect();
-        let open = |p: Pt| {
-            path.sides[0].feet.iter().any(|f| {
-                f.hole
-                    .is_some_and(|(r, _)| dist(p.map(|x| x / MM), f.centre) < r)
-            })
-        };
-        let parts: Vec<Vec<f64>> = par_map_items(&spots, threads, &|&q| {
-            let p = [
-                lo[0] - margin + ((q / n) as f64 + 0.5) * size[0],
-                lo[1] - margin + ((q % n) as f64 + 0.5) * size[1],
-            ];
-            let mut h = vec![[0.0; 2]; k];
-            if !open(p) {
-                for (s, i) in self.strips.iter().zip(&all) {
-                    let f = s.field([p[0], p[1], 0.0]);
-                    for (h, i) in h.iter_mut().zip(i) {
-                        h[0] += 2.0 * f[0] * i;
-                        h[1] += 2.0 * f[1] * i;
-                    }
-                }
-            }
-            (0..k * k)
-                .map(|ij| {
-                    let (a, b) = (h[ij / k], h[ij % k]);
-                    (a[0] * b[0] + a[1] * b[1]) * size[0] * size[1]
+        let faces = Faces {
+            strips: &self.strips,
+            currents: &currents,
+            holes,
+            flux,
+            feet: path.sides[0]
+                .feet
+                .iter()
+                .map(|f| {
+                    let (r, l) = f.hole.unwrap_or((f.r, f.r));
+                    (f.centre.map(|x| x * MM), [f.r, l, r].map(|x| x * MM))
                 })
-                .collect()
-        });
-        for p in parts {
-            for (o, v) in out[2].iter_mut().zip(p) {
+                .collect(),
+            cavity: path.cavity * MM,
+        };
+        let spots = faces.spots(g, 4.0 * path.height * MM + 0.2);
+        for part in par_map_items(&spots, threads, &|s| faces.loss(s)) {
+            for (o, v) in out[2].iter_mut().zip(part) {
                 *o += v;
+            }
+        }
+        // the rims of the hole and of the land, round which each current goes
+        for (i, (_, [_, land, hole])) in faces.feet.iter().enumerate() {
+            if hole > land {
+                out[2][i * k + i] +=
+                    path.thickness[1] * MM / std::f64::consts::TAU * (1.0 / land + 1.0 / hole);
             }
         }
         out
     }
+}
+
+/// The tangential field on the plane's two faces and across the cavity: a
+/// face carries it as current.
+struct Faces<'a> {
+    strips: &'a [Strip],
+    /// Per strip, its current per unit of each crossing current.
+    currents: &'a [Vec<f64>],
+    holes: &'a Aperture,
+    /// Per cell of the holes, its upward flux (over `μ₀`), likewise.
+    flux: &'a [Vec<f64>],
+    /// Axis and radii of each crossing barrel, its land and its hole, mm.
+    feet: Vec<(Pt, [f64; 3])>,
+    cavity: f64,
+}
+
+/// Samples across the copper above, and how much finer they are at a hole.
+const SPOTS: usize = 40;
+const FINER: usize = 3;
+
+impl Faces<'_> {
+    /// `(middle, area)` of the squares the faces are summed over.
+    fn spots(&self, g: &Geometry, margin: f64) -> Vec<(Pt, f64)> {
+        let lo = [0, 1].map(|a| g.grid.x[a][0] - margin);
+        let hi = [0, 1].map(|a| g.grid.x[a][g.grid.x[a].len() - 1] + margin);
+        let size = [0, 1].map(|a| (hi[a] - lo[a]) / SPOTS as f64);
+        let mut out = Vec::new();
+        for q in 0..SPOTS * SPOTS {
+            let at = [q / SPOTS, q % SPOTS];
+            let c = [0, 1].map(|a| lo[a] + (at[a] as f64 + 0.5) * size[a]);
+            let near = self
+                .feet
+                .iter()
+                .any(|(p, [_, l, r])| dist(c, *p) < 2.0 * r - l + size[0].max(size[1]));
+            let n = if near { FINER } else { 1 };
+            for i in 0..n * n {
+                let d = [i / n, i % n];
+                let p = [0, 1].map(|a| c[a] + ((d[a] as f64 + 0.5) / n as f64 - 0.5) * size[a]);
+                out.push((p, size[0] * size[1] / (n * n) as f64));
+            }
+        }
+        out
+    }
+
+    /// Loss at a spot between each two crossing currents. The plane model
+    /// has the closed cavity's, which is taken off below.
+    fn loss(&self, &(p, area): &(Pt, f64)) -> Vec<f64> {
+        let k = self.feet.len();
+        let inside = |n: usize| self.feet.iter().any(|(c, r)| dist(p, *c) < r[n]);
+        if inside(0) {
+            return vec![0.0; k * k];
+        }
+        let open = inside(2) && !inside(1);
+        // top, underside, the plane across the cavity
+        let mut h = vec![[[0.0; 2]; 3]; k];
+        if !open {
+            for (s, i) in self.strips.iter().zip(self.currents) {
+                let f = s.field([p[0], p[1], 0.0]);
+                for (h, i) in h.iter_mut().zip(i) {
+                    // doubled by the mirror
+                    h[0][0] += 2.0 * f[0] * i;
+                    h[0][1] += 2.0 * f[1] * i;
+                }
+            }
+        }
+        let closed: Vec<Pt> = self.feet.iter().map(|(c, _)| round(p, *c)).collect();
+        for (h, c) in h.iter_mut().zip(&closed) {
+            h[1] = *c;
+            h[2] = *c;
+        }
+        for (c, b) in self.flux.iter().enumerate() {
+            let g = self.holes.pull(c, p, self.cavity);
+            for (h, b) in h.iter_mut().zip(b) {
+                for a in 0..2 {
+                    h[0][a] -= b * g[0][a];
+                    h[1][a] += b * g[1][a];
+                    h[2][a] += b * g[2][a];
+                }
+            }
+        }
+        let dot = |a: Pt, b: Pt| a[0] * b[0] + a[1] * b[1];
+        (0..k * k)
+            .map(|ij| {
+                let (a, b) = (&h[ij / k], &h[ij % k]);
+                let faces = if open {
+                    0.0
+                } else {
+                    dot(a[0], b[0]) + dot(a[1], b[1])
+                };
+                let had = 2.0 * dot(closed[ij / k], closed[ij % k]);
+                area * (faces + dot(a[2], b[2]) - had)
+            })
+            .collect()
+    }
+}
+
+/// The field at `p` of unit current up a straight wire at `c`.
+fn round(p: Pt, c: Pt) -> Pt {
+    let r = [p[0] - c[0], p[1] - c[1]];
+    let d = std::f64::consts::TAU * (r[0] * r[0] + r[1] * r[1]);
+    [-r[1] / d, r[0] / d]
 }
 
 /// The flux through the crossing barrels' clearance holes, on square cells;
@@ -932,6 +1071,10 @@ struct Aperture {
     /// current of each strip and of each crossing barrel below.
     jump: Vec<Vec<f64>>,
     below: Vec<Vec<f64>>,
+    /// The cells' middles and side, and the exchanges' two cells.
+    cells: Vec<Pt>,
+    side: f64,
+    exchanges: Vec<(usize, usize)>,
 }
 
 /// Cells across a hole's narrowest ring, and most cells in all.
@@ -953,6 +1096,9 @@ impl Aperture {
             stiffness: Mat::zeros(0, 0),
             jump: Vec::new(),
             below: Vec::new(),
+            cells: Vec::new(),
+            side: 0.0,
+            exchanges: Vec::new(),
         };
         if rings.is_empty() {
             return empty;
@@ -1026,10 +1172,8 @@ impl Aperture {
                 let (m, d) = along(e);
                 feet.iter()
                     .map(|f| {
-                        let c = f.centre.map(|x| x * MM);
-                        let r = [m[0] - c[0], m[1] - c[1]];
-                        let rr = std::f64::consts::TAU * (r[0] * r[0] + r[1] * r[1]);
-                        -(-r[1] * d[0] + r[0] * d[1]) / rr
+                        let h = round(m, f.centre.map(|x| x * MM));
+                        -(h[0] * d[0] + h[1] * d[1])
                     })
                     .collect()
             })
@@ -1038,7 +1182,50 @@ impl Aperture {
             stiffness,
             jump,
             below,
+            cells: at,
+            side: h,
+            exchanges: tree,
         }
+    }
+
+    /// Each cell's upward flux from the exchanges' amounts.
+    fn flux(&self, amounts: Option<Mat<f64>>, k: usize) -> Vec<Vec<f64>> {
+        let mut out = vec![vec![0.0; k]; self.cells.len()];
+        let Some(a) = amounts else { return out };
+        for (n, &(from, to)) in self.exchanges.iter().enumerate() {
+            for i in 0..k {
+                out[to][i] += a[(n, i)];
+                out[from][i] -= a[(n, i)];
+            }
+        }
+        out
+    }
+
+    /// `∇ ∫ 1/R / 2π` of cell `c`'s unit flux along the plane at `p`: above
+    /// it, below it and across the closed cavity.
+    fn pull(&self, c: usize, p: Pt, cavity: f64) -> [Pt; 3] {
+        let (h, at) = (self.side, self.cells[c]);
+        let d = [p[0] - at[0], p[1] - at[1]];
+        let rr = d[0] * d[0] + d[1] * d[1];
+        let far = |z: f64| (rr + z * z).powf(-1.5) / std::f64::consts::TAU;
+        let own: Pt = if rr < 16.0 * h * h {
+            let g = square(at, h).gradient([p[0], p[1], 0.0]);
+            [0, 1].map(|a| g[a] / (h * h) / std::f64::consts::TAU)
+        } else {
+            [0, 1].map(|a| -d[a] * far(0.0))
+        };
+        let count = ((4.0 * rr.sqrt() / cavity).ceil() as usize).clamp(4, 400);
+        let sum = |first: f64| -> f64 {
+            (0..count)
+                .map(|n| 2.0 * far((2.0 * n as f64 + first) * cavity))
+                .sum()
+        };
+        let (even, odd) = (sum(2.0), sum(1.0));
+        [
+            own,
+            [0, 1].map(|a| own[a] - d[a] * even),
+            [0, 1].map(|a| -d[a] * odd),
+        ]
     }
 }
 
@@ -1066,6 +1253,17 @@ fn spanning(cells: &BTreeMap<(i64, i64), usize>) -> Vec<(usize, usize)> {
     out
 }
 
+/// A square of side `h` in the plane.
+fn square(at: Pt, h: f64) -> Strip {
+    Strip {
+        along: 0,
+        normal: 2,
+        at: 0.0,
+        lo: at.map(|x| x - 0.5 * h),
+        hi: at.map(|x| x + 0.5 * h),
+    }
+}
+
 /// The potential jump at cell `i` per unit flux of cell `j` (over `μ₀`).
 fn kernel(at: &[Pt], h: f64, (cavity, t): (f64, f64)) -> Vec<f64> {
     let n = at.len();
@@ -1075,13 +1273,7 @@ fn kernel(at: &[Pt], h: f64, (cavity, t): (f64, f64)) -> Vec<f64> {
     for i in 0..n {
         for j in 0..=i {
             let r = dist(at[i], at[j]);
-            let cell = Strip {
-                along: 0,
-                normal: 2,
-                at: 0.0,
-                lo: at[j].map(|x| x - 0.5 * h),
-                hi: at[j].map(|x| x + 0.5 * h),
-            };
+            let cell = square(at[j], h);
             // both sides' own term, over the two cells
             let direct: f64 = if r < 6.0 * h {
                 GAUSS
@@ -1112,7 +1304,6 @@ fn kernel(at: &[Pt], h: f64, (cavity, t): (f64, f64)) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel::curve::Curve;
     use crate::kernel::shape::{Role, Shape, Solid};
 
     /// An 0.8 mm square pad at `x` (mm) with a 0.3 mm barrel in its middle.
@@ -1140,7 +1331,8 @@ mod tests {
         }
     }
 
-    fn ph(height: f64, cavity: f64, hole: Option<(f64, f64)>) -> f64 {
+    /// Inductance, pH, and squares of loss.
+    fn both(height: f64, cavity: f64, hole: Option<(f64, f64)>) -> (f64, f64) {
         let p = PadPath {
             sides: [side(0.5, hole), side(-0.5, None)],
             height,
@@ -1148,7 +1340,11 @@ mod tests {
             thickness: [35e-6; 2],
         };
         let z = p.solve(4).unwrap_or_else(|e| panic!("{e}"));
-        z.inductance[0] * 1e12
+        (z.inductance[0] * 1e12, z.squares.iter().map(|s| s[0]).sum())
+    }
+
+    fn ph(height: f64, cavity: f64, hole: Option<(f64, f64)>) -> f64 {
+        both(height, cavity, hole).0
     }
 
     /// Against the same two pads with the first plane's faces, hole walls and
@@ -1156,8 +1352,10 @@ mod tests {
     /// post): independent code, another formulation.
     #[test]
     fn a_two_pad_part_agrees_with_the_fully_meshed_planes() {
-        let thin = ph(75e-6, 75e-6, Some((0.5e-3, 0.3e-3)));
+        let (thin, squares) = both(75e-6, 75e-6, Some((0.5e-3, 0.3e-3)));
         assert!((thin / 125.8 - 1.0).abs() < 0.04, "{thin}");
+        // its loss, less that of the closed cavity and of the post in it
+        assert!((squares / 1.98 - 1.0).abs() < 0.08, "{squares} squares");
         let thick = ph(100e-6, 800e-6, Some((0.6e-3, 0.3e-3)));
         assert!((thick / 193.7 - 1.0).abs() < 0.04, "{thick}");
     }

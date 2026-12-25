@@ -7,7 +7,9 @@ use crate::board::Model;
 use crate::kernel::agg::ETA;
 use crate::kernel::bg::{BgSpec, background};
 use crate::kernel::curve::bbox_union;
+use crate::material::wall_impedance;
 use crate::padpath::solve_all;
+use crate::policy::{COPPER_SIGMA, PLATING_M};
 use crate::solve::{Column, Operator, tie};
 use sim_numerics::Complex64;
 use sim_numerics::matrix::CMatrix;
@@ -95,6 +97,10 @@ pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
         .zip(freqs)
         .map(|(z, f)| {
             let mut z = z.clone();
+            let wall = wall_impedance(PLATING_M, COPPER_SIGMA, std::f64::consts::TAU * f);
+            for (c, squares) in port_walls(m).into_iter().enumerate() {
+                z.set(c, c, z.get(c, c) + wall * squares);
+            }
             for (zone, p) in m.zones.iter().zip(&above) {
                 let own = p.at(std::f64::consts::TAU * f);
                 for (i, &a) in zone.chains.iter().enumerate() {
@@ -113,6 +119,19 @@ pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
         elements,
         worst_circle: on_ports.into_iter().chain(on_barrels).fold(1.0, f64::min),
     })
+}
+
+/// Squares of wall of each chain's barrel through its cavities.
+fn port_walls(m: &Model) -> Vec<f64> {
+    let one = |p: &MlPost| {
+        let gap = m
+            .gaps
+            .iter()
+            .find(|g| (g.upper, g.lower) == (p.upper, p.lower));
+        gap.map_or(0.0, |g| g.stack.h / (std::f64::consts::TAU * p.r))
+    };
+    let chain = |c: &(Vec<usize>, f64)| c.0.iter().map(|&p| one(&m.posts[p])).sum();
+    m.chains.iter().map(chain).collect()
 }
 
 fn text(e: impl std::fmt::Display) -> String {

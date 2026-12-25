@@ -108,7 +108,8 @@ fn holes_narrower_than_the_plane_spacing_hardly_block_the_planes() -> Result<(),
 }
 
 /// Pads, barrels and planes together, against a 3D field solve of the same
-/// loops in solid copper (0.1 % between two meshes): 426 and 415 pH.
+/// loops in solid copper (0.1 % between two meshes): 426 and 415 pH, 13.7 and
+/// 13.4 mΩ.
 #[test]
 fn a_whole_loop_from_pad_to_pad_agrees_with_a_field_solve() -> Result<(), String> {
     let mut m = board("cmp-u4-a", &["U1", "U4", "R1"])?;
@@ -120,9 +121,12 @@ fn a_whole_loop_from_pad_to_pad_agrees_with_a_field_solve() -> Result<(), String
         s.feet.iter_mut().for_each(|f| f.r = 0.15e-3);
     }
     let r = solve(&m, 0.5, 0.25, &[60e6])?;
-    for (i, field) in [(0, 426.0), (1, 415.0)] {
+    for (i, field, loss) in [(0, 426.0, 13.7), (1, 415.0, 13.4)] {
         let l = loop_ph(&r.z[0], (i, 2), 60e6);
         assert!((l / field - 1.0).abs() < 0.04, "part {i}: {l} pH");
+        let z = &r.z[0];
+        let m = (z.get(i, i) - z.get(i, 2) * z.get(2, i) / z.get(2, 2)).re * 1e3;
+        assert!((m / loss - 1.0).abs() < 0.08, "part {i}: {m} mΩ");
     }
     Ok(())
 }
