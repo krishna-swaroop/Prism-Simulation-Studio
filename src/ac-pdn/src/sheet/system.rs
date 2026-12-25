@@ -220,7 +220,7 @@ impl<'a> System<'a> {
         let far: Vec<Vec<bool>> = (0..nl)
             .map(|l| {
                 let widest = self.layers.widest(l);
-                let away = self.from_copper(&copper[l], 1.5 * widest);
+                let away = self.copper_distance(&copper[l], 1.5 * widest);
                 let one = |t: usize| {
                     let v = self.plan.t[t].map(|v| v as usize);
                     self.missing[l][t]
@@ -269,7 +269,7 @@ impl<'a> System<'a> {
     }
 
     /// Each vertex's distance to a layer's copper along edges, up to `most`.
-    fn from_copper(&self, copper: &[bool], most: f64) -> Vec<f64> {
+    fn copper_distance(&self, copper: &[bool], most: f64) -> Vec<f64> {
         let mut d: Vec<f64> = copper
             .iter()
             .map(|&c| if c { 0.0 } else { f64::INFINITY })
