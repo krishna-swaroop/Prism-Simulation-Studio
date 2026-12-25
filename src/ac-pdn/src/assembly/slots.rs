@@ -30,7 +30,7 @@ use sim_numerics::Complex64;
 use sim_numerics::sparse::{SparseError, SymPattern};
 use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::{PI, TAU};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Cells across an opening's mean width. The field is singular at the rim, so
 /// the opening's part converges slowly: 5, 8 and 14 across read 76, 80 and
@@ -87,8 +87,18 @@ impl Slots {
             return Ok(out);
         }
         let at = Locator::new(core);
-        for g in groups(openings) {
-            g.solve((core, c, &at), (gaps, threads), &mut out)?;
+        let all = groups(openings);
+        // many small openings side by side, or a few on all threads each
+        let (outer, inner) = if all.len() >= threads {
+            (threads, 1)
+        } else {
+            (1, threads)
+        };
+        let one = |g: &Group| g.solve((core, c, &at), (gaps, inner));
+        for x in par_map_items(&all, outer, &one) {
+            let x = x?;
+            out.joined.extend(x.joined);
+            out.blocks.extend(x.blocks);
         }
         Ok(out)
     }
@@ -129,25 +139,31 @@ impl Slots {
     }
 }
 
-/// Joins openings of different planes that overlap.
+/// Joins openings of different planes that overlap, up to a size: in a
+/// hatched pour every opening meets the next through another plane.
 fn groups(openings: &[Opening]) -> Vec<Group<'_>> {
+    const MOST: f64 = 4800.0;
     let mut left: Vec<&Opening> = openings.iter().collect();
     let mut out = Vec::new();
     while let Some(first) = left.pop() {
         let mut mine = vec![first];
+        let (mut area, mut width) = (first.area(), first.width());
         let mut k = 0;
         while k < mine.len() {
             let o = mine[k];
             left.retain(|x| {
-                let meets = x.plane != o.plane && x.overlaps(o);
+                let (all, least) = (area + x.area(), width.min(x.width()));
+                let fits = all * (ACROSS / least).powi(2) < MOST;
+                let meets = fits && x.plane != o.plane && x.overlaps(o);
                 if meets {
                     mine.push(x);
+                    (area, width) = (all, least);
                 }
                 !meets
             });
             k += 1;
         }
-        let a = mine.iter().map(|o| o.width()).fold(f64::INFINITY, f64::min) / ACROSS;
+        let a = (width / ACROSS).max((area / MOST).sqrt());
         out.push(Group { openings: mine, a });
     }
     out
@@ -324,8 +340,8 @@ impl Group<'_> {
         &self,
         (core, c, at): (&Core, &MlConstraint, &Locator),
         (gaps, threads): (&[Gap], usize),
-        out: &mut Slots,
-    ) -> Result<(), String> {
+    ) -> Result<Slots, String> {
+        let mut out = Slots::default();
         let a = self.a;
         let o = self.openings[0].shape.bbox[0];
         let centre = |(i, j): Cell| {
@@ -373,7 +389,7 @@ impl Group<'_> {
             .max_by_key(Vec::len)
             .filter(|x| !x.is_empty())
         else {
-            return Ok(());
+            return Ok(out);
         };
         let mut nc = 0;
         for m in open.values_mut() {
@@ -396,7 +412,7 @@ impl Group<'_> {
         }
         let ne = edges.len();
         if ne == 0 {
-            return Ok(());
+            return Ok(out);
         }
         let around = |p: usize, (i, j): Cell| -> [Option<usize>; 4] {
             // bottom, right, top, left
@@ -530,7 +546,7 @@ impl Group<'_> {
                 });
             }
         }
-        Ok(())
+        Ok(out)
     }
 
     /// Share of the capacitance each cavity loses, as a round hole of the
@@ -660,33 +676,58 @@ enum Side {
 impl Side {
     /// `2π` times the potential at `r` of unit flux, less `1/r` of its own.
     fn smooth(self, r: f64) -> f64 {
-        let Self::Cavity { h, across } = self else {
-            return 0.0;
-        };
-        let own = if across { 0.0 } else { 1.0 / r };
-        if r > 0.3 * h {
-            // the modes over the height
-            let mut s = 0.0;
-            for n in 1..60 {
-                let v = k0(f64::from(n) * PI * r / h);
-                s += if across && n % 2 == 1 { -v } else { v };
-                if v < 1e-9 {
-                    break;
-                }
-            }
-            return 2.0 * s / h - own;
+        match self {
+            Self::Open => 0.0,
+            Self::Cavity { h, across } => cavity(r / h, across) / h,
         }
-        let images: f64 = (1..=30)
-            .map(|m| {
-                let even = 2.0 * f64::from(m) * h;
-                let z = if across { even - h } else { even };
-                2.0 * (1.0 / r.hypot(z) - 1.0 / even)
-            })
-            .sum();
-        // the images left out: Σ 2 / (2m (2m − 1) h) of those across
-        let rest = if across { 0.5 / 30.5 / h } else { 0.0 };
-        images + rest + ((r / (4.0 * h)).ln() + EULER) / h
     }
+}
+
+/// [`Side::smooth`] of a cavity of height 1, from a table of what is left
+/// without `ln x`.
+fn cavity(x: f64, across: bool) -> f64 {
+    const STEP: f64 = 0.002;
+    const END: usize = 2500;
+    static TABLES: OnceLock<[Vec<f64>; 2]> = OnceLock::new();
+    let t = &TABLES.get_or_init(|| {
+        [false, true].map(|across| {
+            let at = |i: usize| (i as f64 * STEP).max(1e-6);
+            let one = |i: usize| cavity_series(at(i), across) - at(i).ln();
+            (0..=END).map(one).collect()
+        })
+    })[usize::from(across)];
+    let k = (x / STEP).floor() as usize;
+    if k >= END {
+        // the modes have died out
+        return if across { 0.0 } else { -1.0 / x };
+    }
+    let f = x / STEP - k as f64;
+    t[k] * (1.0 - f) + t[k + 1] * f + x.ln()
+}
+
+fn cavity_series(x: f64, across: bool) -> f64 {
+    if x > 0.3 {
+        // the modes over the height
+        let mut s = 0.0;
+        for n in 1..60 {
+            let v = k0(f64::from(n) * PI * x);
+            s += if across && n % 2 == 1 { -v } else { v };
+            if v < 1e-9 {
+                break;
+            }
+        }
+        return 2.0 * s - if across { 0.0 } else { 1.0 / x };
+    }
+    let images: f64 = (1..=30)
+        .map(|m| {
+            let even = 2.0 * f64::from(m);
+            let z = if across { even - 1.0 } else { even };
+            2.0 * (1.0 / x.hypot(z) - 1.0 / even)
+        })
+        .sum();
+    // the images left out: Σ 2 / (2m (2m − 1)) of those across
+    let rest = if across { 0.5 / 30.5 } else { 0.0 };
+    images + rest + (0.25 * x).ln() + EULER
 }
 
 /// `K₀(x) = ∫ exp(−x cosh t) dt`.
@@ -775,15 +816,21 @@ impl Table {
 
 #[cfg(test)]
 mod tests {
-    use super::{Side, k0};
+    use super::{cavity, cavity_series, k0};
 
     #[test]
     fn the_two_forms_of_the_cavity_field_meet() {
         assert!((k0(1.0) - 0.421_024_438_240_708).abs() < 1e-9);
         for across in [false, true] {
-            let s = Side::Cavity { h: 1.0, across };
-            let (a, b) = (s.smooth(0.299_999), s.smooth(0.300_001));
+            let (a, b) = (
+                cavity_series(0.299_999, across),
+                cavity_series(0.300_001, across),
+            );
             assert!((a - b).abs() < 2e-3 * a.abs(), "{a} {b}");
+            for x in [0.0013, 0.0371, 0.2991, 0.7777, 3.333, 4.9999] {
+                let (a, b) = (cavity(x, across), cavity_series(x, across));
+                assert!((a - b).abs() < 1e-5 * (1.0 + b.abs()), "{x}: {a} {b}");
+            }
         }
     }
 }

@@ -138,6 +138,24 @@ fn a_slot_adds_what_a_field_solve_says() -> Result<(), String> {
     Ok(())
 }
 
+/// A hatched pour: hundreds of openings that overlap from plane to plane
+/// neither join into one system nor refine the whole mesh.
+#[test]
+fn a_hatched_pour_stays_small() -> Result<(), String> {
+    let mut m = board("cmp-kicad-pours", &["U2", "C1"])?;
+    assert!(m.openings.len() > 500, "{}", m.openings.len());
+    let with = solve(&m, 0.5, 0.15, &[1e8])?;
+    m.openings.clear();
+    let without = solve(&m, 0.5, 0.15, &[1e8])?;
+    assert!(
+        with.unknowns < 2 * without.unknowns,
+        "{} {}",
+        with.unknowns,
+        without.unknowns
+    );
+    Ok(())
+}
+
 /// Pads, barrels and planes together, against a 3D field solve of the same
 /// loops in solid copper (0.1 % between two meshes): 426 and 415 pH, 13.7 and
 /// 13.4 mΩ.

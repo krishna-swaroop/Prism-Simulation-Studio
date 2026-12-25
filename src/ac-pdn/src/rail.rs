@@ -75,7 +75,7 @@ pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
     extra.extend(holes.entries(&c));
     let slots = Slots::new(&core, &c, &m.openings, (&m.gaps, s.threads))?;
     extra.extend(slots.entries());
-    let rims = Rims::new(&core, &c, (&regions, &m.gaps, &m.conductors), &posts);
+    let rims = Rims::new(&core, &c, (&regions, &m.gaps, &m.conductors), &m.posts);
     extra.extend(rims.entries());
     let blocks = assembly::assemble_with(&core, &c, m.gaps.len(), &extra).map_err(text)?;
     let stitch = stitch_matrices(&blocks.pattern, &barrels, &m.stitches).map_err(text)?;
@@ -162,9 +162,14 @@ fn spec_of(m: &Model, s: Settings, posts: &[MlPost]) -> Result<BgSpec, String> {
     let discs = m.columns.iter().flat_map(|c| &c.discs);
     sizes.extend(discs.map(|&(c, r, _)| (c, r.max(s.h_near))));
     for o in &m.openings {
-        let w = o.width();
+        // the field between the planes changes over the opening's width, but
+        // not faster than over their spacing; the wider side counts most
+        let next = m.gaps.iter().filter(|g| g.upper + 1 == g.lower);
+        let beside = next.filter(|g| g.upper == o.plane || g.lower == o.plane);
+        let h = beside.map(|g| g.stack.h).fold(0.0, f64::max);
+        let size = (0.5 * o.width().max(h)).max(s.h_near);
         let rim = o.shape.loops.iter().flatten();
-        sizes.extend(rim.map(|c| (c.start(), (0.5 * w).max(s.h_near))));
+        sizes.extend(rim.map(|c| (c.start(), size)));
     }
     sizes.extend(close_pairs(posts, s.h_near).sizes);
     Ok(BgSpec {

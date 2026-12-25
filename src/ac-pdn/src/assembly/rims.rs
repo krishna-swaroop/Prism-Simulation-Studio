@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 use std::f64::consts::{E, PI};
 use std::sync::Arc;
 
-/// A step spans this share of its distance to the nearest barrel, where the
+/// A step spans this share of its distance to the nearest port barrel, where the
 /// field's detail comes from, but no less than a quarter of the gap and no
 /// more than a twentieth of a wave at 2.5 GHz.
 const REACH: f64 = 0.5;

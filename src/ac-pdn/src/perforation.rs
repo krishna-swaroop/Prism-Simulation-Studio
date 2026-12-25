@@ -29,6 +29,11 @@ pub struct Column {
 /// out within about one spacing of its rim.
 const WIDE: f64 = 10.0;
 
+/// Cells of one opening's grid at most, and the fewest across its width: a
+/// longer one, as the clearance round a pour, stays open.
+const MOST_CELLS: f64 = 250.0;
+const FEWEST: f64 = 3.0;
+
 /// An opening that is not round, filled in the model ([`crate::assembly::slots`]).
 #[derive(Clone)]
 pub struct Opening {
@@ -45,7 +50,12 @@ impl Opening {
     #[must_use]
     pub fn width(&self) -> f64 {
         let length: f64 = self.shape.loops.iter().flatten().map(Curve::length).sum();
-        2.0 * self.shape.area().abs() / length
+        2.0 * self.area() / length
+    }
+
+    #[must_use]
+    pub fn area(&self) -> f64 {
+        self.shape.area().abs()
     }
 
     #[must_use]
@@ -126,7 +136,9 @@ fn fill(plane: usize, c: &Conductor, widest: f64) -> (Conductor, Vec<Hole>, Vec<
                     }
                     let length: f64 = l.iter().map(Curve::length).sum();
                     let area = l.iter().map(Curve::x_dy).sum::<f64>().abs();
-                    if round(l).is_none() && 2.0 * area < widest * length {
+                    let width = 2.0 * area / length;
+                    let long = area > MOST_CELLS * (width / FEWEST).powi(2);
+                    if round(l).is_none() && width < widest && !long {
                         slots.push(Shape::new(vec![l.clone()]));
                     } else {
                         keep.push(l.clone());
