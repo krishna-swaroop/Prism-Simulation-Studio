@@ -35,9 +35,9 @@ def _same(a, b, at="$"):
         for i, (x, y) in enumerate(zip(a, b, strict=True)):
             _same(x, y, f"{at}[{i}]")
     elif isinstance(a, float) or isinstance(b, float):
-        # a difference of two nearly equal numbers keeps fewer digits
-        rel = 1e-3 if at.endswith("spread_of_last_two") else 1e-9
-        assert a == pytest.approx(b, rel=rel, abs=0), at
+        # the difference of two nearly equal numbers is only as good as they are
+        spread = at.endswith("spread_of_last_two")
+        assert a == pytest.approx(b, rel=0 if spread else 1e-9, abs=1e-9 if spread else 0), at
     else:
         assert a == b, at
 
