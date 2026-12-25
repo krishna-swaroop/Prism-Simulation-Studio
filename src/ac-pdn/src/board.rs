@@ -14,7 +14,7 @@
 
 use crate::assembly::via::Stitch;
 use crate::assembly::{Gap, MlPost};
-use crate::kernel::curve::{Curve, Pt, dist};
+use crate::kernel::curve::{BoxGrid, Curve, Pt, dist};
 use crate::kernel::shape::{Conductor, Role, Shape, Solid};
 use crate::pads::{Copper, End, Reach, Zone, bounds};
 use crate::policy::{CLOSE_MAX, MIN_HOLE, MIN_PLANE_SIZE, PLATING_M};
@@ -28,6 +28,8 @@ const FILL_GROUP: u32 = 3;
 const DISC_GROUP: u32 = 5;
 /// Directions a clearance is measured in.
 const RAYS: usize = 32;
+/// The smallest pad in a pour that is a port of its own (m).
+const SMALLEST_PATCH: f64 = 50e-6;
 /// Of those, how many must meet copper for a plane to surround a barrel.
 const RAYS_MET: usize = 12;
 
@@ -41,7 +43,7 @@ pub struct Model {
     pub posts: Vec<MlPost>,
     /// Each port barrel's posts, in series, and the sign that makes their
     /// voltage rail minus reference.
-    pub chains: Vec<(Vec<usize>, f64)>,
+    pub chains: Vec<Vec<(usize, f64)>>,
     /// Each part and its chains, tied at one voltage.
     pub parts: Vec<(String, Vec<usize>)>,
     pub stitches: Vec<Stitch>,
@@ -63,6 +65,8 @@ pub struct Barrel {
     pub net: String,
     /// Conductor and the barrel's position there along its length (m).
     pub meets: BTreeMap<usize, f64>,
+    /// Those of them that are planes there.
+    pub planes: BTreeSet<usize>,
 }
 
 fn curve_of(c: &cell::curve::Curve) -> Curve {
@@ -139,6 +143,7 @@ fn barrels(m: &cell::rail::RailModel) -> Vec<Barrel> {
             r: s.r,
             net: m.layers[s.upper].1.clone(),
             meets: BTreeMap::new(),
+            planes: BTreeSet::new(),
         });
         let top = *b.meets.entry(s.upper).or_insert(0.0);
         b.meets.insert(s.lower, top + s.length);
@@ -187,65 +192,102 @@ fn crossed(
     out
 }
 
-/// The barrels of `net` that a pad's copper on conductor `k` reaches: those
-/// in the pad, else those joined to it by the copper of that conductor when
-/// it is no plane.
+/// Whether two shapes share copper.
+fn touch(a: &Shape, b: &Shape) -> bool {
+    if (0..2).any(|k| a.bbox[1][k] < b.bbox[0][k] || b.bbox[1][k] < a.bbox[0][k]) {
+        return false;
+    }
+    let half = |x: &Shape, y: &Shape| {
+        let mut points = x
+            .loops
+            .iter()
+            .flatten()
+            .flat_map(|c| (0..8).map(|i| c.at(f64::from(i) / 8.0)));
+        points.any(|p| y.contains(p))
+    };
+    half(a, b) || half(b, a)
+}
+
+/// The pieces of a conductor: per added solid the number of its piece, and
+/// per piece whether it holds a zone fill the size of a plane.
+fn pieces(c: &Conductor) -> (Vec<Option<usize>>, Vec<bool>) {
+    let added: Vec<usize> = (0..c.solids.len())
+        .filter(|&i| c.solids[i].role == Role::Add)
+        .collect();
+    let grid = BoxGrid::new(added.iter().map(|&i| c.solids[i].shape.bbox).collect());
+    let mut piece = vec![None; c.solids.len()];
+    let mut planes = Vec::new();
+    for &first in &added {
+        if piece[first].is_some() {
+            continue;
+        }
+        let n = planes.len();
+        piece[first] = Some(n);
+        let (mut queue, mut plane) = (vec![first], false);
+        while let Some(i) = queue.pop() {
+            plane |= is_fill(&c.solids[i]);
+            for k in grid.overlapping(&c.solids[i].shape.bbox) {
+                let j = added[k];
+                if piece[j].is_none() && touch(&c.solids[i].shape, &c.solids[j].shape) {
+                    piece[j] = Some(n);
+                    queue.push(j);
+                }
+            }
+        }
+        planes.push(plane);
+    }
+    (piece, planes)
+}
+
+/// A zone fill the size of a plane.
+fn is_fill(s: &Solid) -> bool {
+    let b = s.shape.bbox;
+    s.group == FILL_GROUP
+        && s.role == Role::Add
+        && (b[1][0] - b[0][0]).max(b[1][1] - b[0][1]) >= MIN_PLANE_SIZE
+}
+
+/// The copper a pad is part of: its barrels on that copper, those in the
+/// pad alone where there are any, and whether the copper is a plane.
 fn reached(
-    (barrels, conductors, planes): (&[Barrel], &[Conductor], &BTreeSet<usize>),
+    (barrels, conductors, parts): (&[Barrel], &[Conductor], &[Pieces]),
     k: usize,
     pad: &board_region::Region,
-) -> Vec<usize> {
+) -> (Vec<usize>, bool) {
     let on = |b: &Barrel| b.meets.contains_key(&k);
     let inside: Vec<usize> = (0..barrels.len())
         .filter(|&i| on(&barrels[i]) && board_region::contains(pad, barrels[i].centre))
         .collect();
-    if !inside.is_empty() || planes.contains(&k) {
-        return inside;
-    }
-    let solids: Vec<&Shape> = conductors[k]
-        .solids
+    let (piece, planes) = &parts[k];
+    let solids = &conductors[k].solids;
+    let mine: BTreeSet<usize> = solids
         .iter()
-        .filter(|s| s.role == Role::Add)
-        .map(|s| &s.shape)
-        .collect();
-    let touch = |a: &Shape, b: &Shape| {
-        let half = |x: &Shape, y: &Shape| {
-            x.loops
-                .iter()
-                .flatten()
-                .any(|c| (0..8).any(|i| y.contains(c.at(f64::from(i) / 8.0))))
-        };
-        half(a, b) || half(b, a)
-    };
-    let mut seen: Vec<bool> = solids
-        .iter()
-        .map(|s| {
-            s.loops
+        .zip(piece)
+        .filter(|(s, _)| {
+            s.shape
+                .loops
                 .iter()
                 .flatten()
                 .any(|c| board_region::contains(pad, c.at(0.5)))
-                || board_region::corner(pad).is_some_and(|p| s.contains(p))
+                || board_region::corner(pad).is_some_and(|p| s.shape.contains(p))
         })
+        .filter_map(|(_, p)| *p)
         .collect();
-    let mut queue: Vec<usize> = (0..solids.len()).filter(|&i| seen[i]).collect();
-    while let Some(i) = queue.pop() {
-        for j in 0..solids.len() {
-            if !seen[j] && touch(solids[i], solids[j]) {
-                seen[j] = true;
-                queue.push(j);
-            }
-        }
+    let pour = mine.iter().any(|&p| planes[p]);
+    if !inside.is_empty() || pour {
+        return (inside, pour);
     }
-    (0..barrels.len())
-        .filter(|&i| {
-            on(&barrels[i])
-                && solids
-                    .iter()
-                    .zip(&seen)
-                    .any(|(s, hit)| *hit && s.contains(barrels[i].centre))
-        })
-        .collect()
+    let on_mine = |b: &Barrel| {
+        let mut own = solids.iter().zip(piece);
+        own.any(|(s, p)| p.is_some_and(|p| mine.contains(&p)) && s.shape.contains(b.centre))
+    };
+    let joined = (0..barrels.len())
+        .filter(|&i| on(&barrels[i]) && on_mine(&barrels[i]))
+        .collect();
+    (joined, false)
 }
+
+type Pieces = (Vec<Option<usize>>, Vec<bool>);
 
 /// Pad copper as the board reader gives it (nm).
 mod board_region {
@@ -323,12 +365,32 @@ pub fn model(
         }
     }
     let conductors: Vec<Conductor> = m.conductors.iter().map(conductor_of).collect();
-    let bars = barrels(&m);
+    let parts: Vec<Pieces> = conductors.iter().map(pieces).collect();
+    // a plane is the pieces with a large fill; the lands beside it are not
+    let whole: Vec<Conductor> = conductors
+        .iter()
+        .zip(&parts)
+        .map(|(c, (piece, plane))| {
+            let solids = c.solids.iter().zip(piece);
+            let kept = solids.filter(|(_, p)| p.is_none_or(|p| plane[p]));
+            Conductor::new(kept.map(|(s, _)| s.clone()).collect())
+        })
+        .collect();
+    let mut bars = barrels(&m);
+    for b in &mut bars {
+        let met = b.meets.keys().copied();
+        b.planes = met
+            .filter(|&k| planes.contains(&k) && whole[k].contains(b.centre))
+            .collect();
+    }
+    let bars = bars;
     let mut build = Builder {
         layers: &m.layers,
         planes: &planes,
         barrels: &bars,
-        conductors: &conductors,
+        conductors: &whole,
+        lands: &conductors,
+        parts: &parts,
         discs: Vec::new(),
         posts: Vec::new(),
         chains: Vec::new(),
@@ -345,7 +407,8 @@ pub fn model(
     for port in &m.pad_ports {
         let own = build.fresh(port);
         let (chains, ends) = build.port(port, (rail, reference))?;
-        let found = if own {
+        let on_barrels = chains.iter().all(|&c| build.ends[c].barrel < bars.len());
+        let found = if own && on_barrels {
             let end = |&c: &usize| (c, build.ends[c]);
             let carried: Vec<(usize, End)> = chains.iter().map(end).collect();
             copper.zones((&ends.0, &ends.1), &carried)
@@ -366,7 +429,7 @@ pub fn model(
         ..p
     };
     let closed = planes.iter().map(|&k| {
-        let mut solids = conductors[k].solids.clone();
+        let mut solids = whole[k].solids.clone();
         solids.extend(
             discs
                 .iter()
@@ -391,7 +454,7 @@ pub fn model(
         posts: posts.into_iter().map(post).collect(),
         chains,
         parts: named,
-        stitches: stitches(&bars, &planes, &new),
+        stitches: stitches(&bars, &new),
         columns: Vec::new(),
         openings: Vec::new(),
         zones,
@@ -401,17 +464,13 @@ pub fn model(
     Ok(model)
 }
 
-fn stitches(
-    bars: &[Barrel],
-    planes: &BTreeSet<usize>,
-    new: &BTreeMap<usize, usize>,
-) -> Vec<Stitch> {
+fn stitches(bars: &[Barrel], new: &BTreeMap<usize, usize>) -> Vec<Stitch> {
     let mut out = Vec::new();
     for b in bars {
         let on: Vec<(usize, f64)> = b
             .meets
             .iter()
-            .filter(|(k, _)| planes.contains(k))
+            .filter(|(k, _)| b.planes.contains(k))
             .map(|(k, z)| (*k, *z))
             .collect();
         out.extend(on.windows(2).map(|w| Stitch {
@@ -433,11 +492,15 @@ struct Builder<'a> {
     layers: &'a [(String, String)],
     planes: &'a BTreeSet<usize>,
     barrels: &'a [Barrel],
+    /// The planes of each conductor, without its smaller pieces.
     conductors: &'a [Conductor],
+    /// All copper of each conductor, and its pieces.
+    lands: &'a [Conductor],
+    parts: &'a [Pieces],
     /// Closed clearances: conductor, centre, radius.
     discs: Vec<(usize, Pt, f64)>,
     posts: Vec<MlPost>,
-    chains: Vec<(Vec<usize>, f64)>,
+    chains: Vec<Vec<(usize, f64)>>,
     /// Where each chain ends.
     ends: Vec<End>,
     /// The chain of a barrel toward a conductor, once built.
@@ -448,11 +511,9 @@ impl Builder<'_> {
     /// Whether the part's pads are copper of their own, whose impedance keeps
     /// it apart from a part on the same barrels; its chains are then its own.
     fn fresh(&mut self, port: &cell::padports::PadPort) -> bool {
-        let own = port
-            .plus
-            .iter()
-            .chain(&port.minus)
-            .all(|(k, _)| !self.planes.contains(k));
+        let copper = (self.barrels, self.lands, self.parts);
+        let mut pads = port.plus.iter().chain(&port.minus);
+        let own = pads.all(|(k, pad)| !reached(copper, *k, pad).1);
         if own {
             self.index.clear();
         }
@@ -467,12 +528,16 @@ impl Builder<'_> {
         port: &cell::padports::PadPort,
         (rail, reference): (&str, &str),
     ) -> Result<(Vec<usize>, (Vec<Reach>, Vec<Reach>)), String> {
-        let copper = (self.barrels, self.conductors, self.planes);
+        let copper = (self.barrels, self.lands, self.parts);
         let reach = |pads: &[(usize, board_region::Region)]| -> Vec<Reach> {
-            let one = |(k, pad): &(usize, board_region::Region)| Reach {
-                on: *k,
-                bounds: bounds(pad),
-                barrels: reached(copper, *k, pad),
+            let one = |(k, pad): &(usize, board_region::Region)| {
+                let (barrels, pour) = reached(copper, *k, pad);
+                Reach {
+                    on: *k,
+                    bounds: bounds(pad),
+                    barrels,
+                    pour,
+                }
             };
             pads.iter().map(one).collect()
         };
@@ -491,14 +556,14 @@ impl Builder<'_> {
             }
             ends = (ends.1, ends.0);
         }
+        let chains = self.patches((&ends.0, &ends.1));
+        if !chains.is_empty() {
+            return Ok((chains, ends));
+        }
         let side = |net: &str, reach: &[Reach]| {
             let at = |r: &Reach| {
                 let (slice, _) = &self.layers[r.on];
-                let pour = if self.planes.contains(&r.on) {
-                    ", in a pour"
-                } else {
-                    ""
-                };
+                let pour = if r.pour { ", in a pour" } else { "" };
                 format!("{slice}{pour}, {} barrels", r.barrels.len())
             };
             let mut all: Vec<String> = reach.iter().map(at).collect();
@@ -514,17 +579,186 @@ impl Builder<'_> {
         ))
     }
 
+    /// The chains of a part whose pads sit in pours. The current enters a pour
+    /// at the pad, so the pad is a post itself, through the gaps from the
+    /// pour down to a plane that lies under the other pad too or is joined to
+    /// it by a barrel. Each pad goes with the nearest of the other net: pairs
+    /// without a loop among them, so that their matrix has an inverse.
+    fn patches(&mut self, (plus, minus): (&[Reach], &[Reach])) -> Vec<usize> {
+        let at = |r: &Reach| [0, 1].map(|k| 0.5 * (r.bounds[0][k] + r.bounds[1][k]));
+        let near = |r: &Reach, others: &[Reach]| {
+            (0..others.len()).min_by(|&a, &b| {
+                let d = |i: usize| dist(at(r), at(&others[i]));
+                d(a).total_cmp(&d(b))
+            })
+        };
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        for (i, r) in plus.iter().enumerate() {
+            pairs.extend(near(r, minus).map(|j| (i, j)));
+        }
+        for (j, r) in minus.iter().enumerate() {
+            pairs.extend(near(r, plus).map(|i| (i, j)));
+        }
+        pairs.sort_unstable();
+        pairs.dedup();
+        // a pair that would close a loop says nothing new
+        let mut group: Vec<usize> = (0..plus.len() + minus.len()).collect();
+        let mut out = Vec::new();
+        for (i, j) in pairs {
+            let (a, b) = (group[i], group[plus.len() + j]);
+            if a == b {
+                continue;
+            }
+            let (up, down) = (self.way_down(&plus[i]), self.way_down(&minus[j]));
+            // the fewest gaps to a plane both reach
+            let common = up
+                .iter()
+                .enumerate()
+                .flat_map(|(m, x)| down.iter().enumerate().map(move |(n, y)| (m, x, n, y)))
+                .filter(|(m, x, n, y)| x.0 == y.0 && (m + n > 0))
+                .min_by_key(|(m, _, n, _)| m + n);
+            let Some((_, x, _, y)) = common else { continue };
+            let mut chain = Vec::new();
+            for (way, sign) in [(&x.1, 1.0), (&y.1, -1.0)] {
+                for &(post, up) in way {
+                    let known = self.posts.iter().position(|p| {
+                        (p.upper, p.lower, p.centre) == (post.upper, post.lower, post.centre)
+                    });
+                    let k = known.unwrap_or_else(|| {
+                        self.posts.push(post);
+                        self.posts.len() - 1
+                    });
+                    chain.push((k, sign * up));
+                }
+            }
+            if chain.is_empty() {
+                continue;
+            }
+            group.iter_mut().filter(|g| **g == b).for_each(|g| *g = a);
+            self.ends.push(End {
+                barrel: usize::MAX,
+                plane: x.0,
+                next: x.0,
+                hole: 0.0,
+            });
+            self.chains.push(chain);
+            out.push(self.chains.len() - 1);
+        }
+        out
+    }
+
+    /// The planes a pad reaches and the posts on the way, each with the sign
+    /// that makes its voltage the pad's side minus the other: its own pour,
+    /// then those under it; or the planes its barrels meet.
+    fn way_down(&self, pad: &Reach) -> Vec<(usize, Vec<(MlPost, f64)>)> {
+        let [lo, hi] = pad.bounds;
+        let size = ((hi[0] - lo[0]) * (hi[1] - lo[1]) / std::f64::consts::PI).sqrt();
+        let middle = [0, 1].map(|k| 0.5 * (lo[k] + hi[k]));
+        if pad.pour {
+            return self.ways_near(pad.on, middle, size);
+        }
+        // the planes its barrels join, and what lies beside those
+        let mut out: Vec<(usize, Vec<(MlPost, f64)>)> = Vec::new();
+        for &b in &pad.barrels {
+            let bar = &self.barrels[b];
+            for &k in &bar.planes {
+                for w in self.ways_near(k, bar.centre, size) {
+                    match out.iter_mut().find(|o| o.0 == w.0) {
+                        Some(o) if o.1.len() <= w.1.len() => {}
+                        Some(o) => *o = w,
+                        None => out.push(w),
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The ways from plane `on` at the nearest point to `middle` from which a
+    /// plane of the other net is met: under a pad with a barrel is the
+    /// barrel's clearance.
+    fn ways_near(&self, on: usize, middle: Pt, size: f64) -> Vec<(usize, Vec<(MlPost, f64)>)> {
+        let net = &self.layers[on].1;
+        let rings = (0..=30).map(|n| f64::from(n) * 50e-6);
+        let spots = rings.flat_map(|d| {
+            (0..if d == 0.0 { 1 } else { 16 }).map(move |i| {
+                let t = std::f64::consts::TAU * f64::from(i) / 16.0;
+                [middle[0] + d * t.cos(), middle[1] + d * t.sin()]
+            })
+        });
+        let mut best = vec![(on, Vec::new())];
+        for centre in spots.filter(|&p| self.conductors[on].contains(p)) {
+            let mut found = self.ways_at(on, centre, size, true);
+            found.extend(self.ways_at(on, centre, size, false).into_iter().skip(1));
+            if found.iter().any(|w| &self.layers[w.0].1 != net) {
+                return found;
+            }
+            if found.len() > best.len() {
+                best = found;
+            }
+        }
+        best
+    }
+
+    /// The planes over or under one point of plane `on`, and the posts there.
+    fn ways_at(
+        &self,
+        on: usize,
+        centre: Pt,
+        size: f64,
+        below: bool,
+    ) -> Vec<(usize, Vec<(MlPost, f64)>)> {
+        let mut out = vec![(on, Vec::new())];
+        let slice = |k: usize| &self.layers[k].0;
+        let mut next: Vec<usize> = self
+            .planes
+            .iter()
+            .copied()
+            .filter(|&k| slice(k) != slice(on) && (k > on) == below)
+            .filter(|&k| self.conductors[k].contains(centre))
+            .collect();
+        if !below {
+            next.reverse();
+        }
+        // clear of every barrel, and on the copper of both planes all round
+        let free = self
+            .barrels
+            .iter()
+            .map(|b| dist(b.centre, centre) - b.r - 20e-6)
+            .fold(size, f64::min);
+        let (mut prev, mut way) = (on, Vec::new());
+        for k in next {
+            let fits = |r: &f64| {
+                (0..RAYS).all(|i| {
+                    let t = std::f64::consts::TAU * i as f64 / RAYS as f64;
+                    let p = [centre[0] + r * t.cos(), centre[1] + r * t.sin()];
+                    self.conductors[prev].contains(p) && self.conductors[k].contains(p)
+                })
+            };
+            let sizes = (0..12).map(|i| free * 0.8f64.powi(i));
+            let Some(r) = sizes.filter(|r| *r > SMALLEST_PATCH).find(fits) else {
+                break;
+            };
+            let post = MlPost {
+                upper: prev.min(k),
+                lower: prev.max(k),
+                centre,
+                r,
+            };
+            way.push((post, if prev < k { 1.0 } else { -1.0 }));
+            out.push((k, way.clone()));
+            prev = k;
+        }
+        out
+    }
+
     /// The chain of barrel `b` toward conductor `pad`, built once.
     fn chain(&mut self, (b, pad): (usize, usize), end: &str, sign: f64) -> Option<usize> {
         if let Some(&c) = self.index.get(&(b, pad)) {
             return Some(c);
         }
         let bar = &self.barrels[b];
-        let from = *bar
-            .meets
-            .keys()
-            .filter(|k| self.planes.contains(k))
-            .min_by_key(|k| k.abs_diff(pad))?;
+        let from = *bar.planes.iter().min_by_key(|k| k.abs_diff(pad))?;
         let path = crossed(
             (self.conductors, self.layers, self.planes),
             (bar, end),
@@ -566,7 +800,9 @@ impl Builder<'_> {
         // a post's voltage is upper minus lower, its first plane the barrel's
         let up = if from < pad { 1.0 } else { -1.0 };
         self.ends.push(last?);
-        self.chains.push((posts, sign * up));
+        let sign = sign * up;
+        self.chains
+            .push(posts.into_iter().map(|p| (p, sign)).collect());
         self.index.insert((b, pad), self.chains.len() - 1);
         Some(self.chains.len() - 1)
     }

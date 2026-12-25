@@ -37,6 +37,8 @@ pub struct Reach {
     pub on: usize,
     pub bounds: [Pt; 2],
     pub barrels: Vec<usize>,
+    /// Its copper is a plane.
+    pub pour: bool,
 }
 
 pub struct Copper<'a> {

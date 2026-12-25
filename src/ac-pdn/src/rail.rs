@@ -87,11 +87,7 @@ pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
         .map(|cp| transfer::Transfer::new(cp, &c, &blocks.pattern))
         .transpose()
         .map_err(text)?;
-    let columns: Vec<Column> = m
-        .chains
-        .iter()
-        .map(|(ch, sign)| chain(&ports, ch, *sign))
-        .collect();
+    let columns: Vec<Column> = m.chains.iter().map(|ch| signed(&ports, ch)).collect();
     let hole_terms = holes.terms(&c, &blocks.pattern).map_err(text)?;
     let slot_terms = slots.terms(&blocks.pattern).map_err(text)?;
     let rim_terms = rims.terms(&blocks.pattern, s.threads).map_err(text)?;
@@ -144,7 +140,7 @@ fn port_walls(m: &Model) -> Vec<f64> {
             .find(|g| (g.upper, g.lower) == (p.upper, p.lower));
         gap.map_or(0.0, |g| g.stack.h / (std::f64::consts::TAU * p.r))
     };
-    let chain = |c: &(Vec<usize>, f64)| c.0.iter().map(|&p| one(&m.posts[p])).sum();
+    let chain = |c: &Vec<(usize, f64)>| c.iter().map(|p| one(&m.posts[p.0])).sum();
     m.chains.iter().map(chain).collect()
 }
 
@@ -187,8 +183,13 @@ fn spec_of(m: &Model, s: Settings, posts: &[MlPost]) -> Result<BgSpec, String> {
 
 /// A chain's posts in series, as one column.
 fn chain(posts: &[Column], chain: &[usize], sign: f64) -> Column {
+    let own: Vec<(usize, f64)> = chain.iter().map(|&p| (p, sign)).collect();
+    signed(posts, &own)
+}
+
+fn signed(posts: &[Column], chain: &[(usize, f64)]) -> Column {
     let mut sum: BTreeMap<usize, Complex64> = BTreeMap::new();
-    for &p in chain {
+    for &(p, sign) in chain {
         for &(i, v) in &posts[p] {
             *sum.entry(i).or_default() += v * sign;
         }
