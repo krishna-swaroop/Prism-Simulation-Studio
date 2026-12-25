@@ -16,13 +16,15 @@ const ROUND: f64 = 8.0;
 pub const RING: usize = 8;
 
 /// How fine the mesh is, m.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Sizes {
+    /// Where the current enters and leaves: full detail there, and less with
+    /// the distance.
+    pub focus: Vec<Pt>,
     pub largest: f64,
     /// Along a copper edge.
     pub edge: f64,
-    /// Along an edge at least this share of the way to the nearest barrel,
-    /// where the field's detail comes from.
+    /// Everywhere at least this share of the way to the nearest `focus`.
     pub away: f64,
     /// Steps across a strip of copper or a gap.
     pub across: f64,
@@ -148,6 +150,58 @@ fn meets(p: Pt, d: Pt, a: Pt, b: Pt) -> Option<f64> {
     (t > SAME && (-1e-9..=1.0 + 1e-9).contains(&s)).then_some(t)
 }
 
+/// The size each place asks for.
+pub struct Local<'a> {
+    sizes: &'a Sizes,
+    grid: Grid,
+}
+
+impl<'a> Local<'a> {
+    #[must_use]
+    pub fn new(sizes: &'a Sizes) -> Self {
+        let mut grid = Grid::new(2e-3);
+        for (k, p) in sizes.focus.iter().enumerate() {
+            grid.put(*p, *p, k as u32);
+        }
+        Self { sizes, grid }
+    }
+
+    /// Distance to the nearest focus, up to where it no longer matters.
+    fn distance(&self, p: Pt) -> f64 {
+        let far = self.sizes.largest / self.sizes.away.max(1e-3);
+        let mut r = 2e-3f64.min(far);
+        loop {
+            let (lo, hi) = span(p, p, r);
+            let near = self.grid.near(lo, hi).into_iter();
+            let d = near
+                .map(|k| dist(self.sizes.focus[k as usize], p))
+                .fold(f64::INFINITY, f64::min);
+            if d <= r || r >= far {
+                break d.min(far);
+            }
+            r = (2.0 * r).min(far);
+        }
+    }
+
+    /// The size at `p` where nothing asks for less.
+    #[must_use]
+    pub fn at(&self, p: Pt) -> f64 {
+        self.least(p).clamp(self.sizes.edge, self.sizes.largest)
+    }
+
+    /// No outline makes the mesh finer than this at `p`.
+    #[must_use]
+    pub fn least(&self, p: Pt) -> f64 {
+        self.sizes.away * self.distance(p)
+    }
+
+    /// Whether a barrel at `p` is one point.
+    #[must_use]
+    pub fn is_far(&self, p: Pt, r: f64) -> bool {
+        self.least(p) > 4.0 * r
+    }
+}
+
 /// A copper edge, the same on several layers or not.
 struct Rim {
     curve: Curve,
@@ -165,28 +219,7 @@ fn chords(c: &Curve) -> Vec<(Pt, Pt)> {
 
 /// The copper edges of all layers, each once, with the size its layer wants:
 /// no more than a share of the distance to the next edge across it.
-fn rims(layers: &[Vec<Curve>], barrels: &[(Pt, f64)], sizes: Sizes) -> Vec<(Rim, Vec<f64>)> {
-    let mut places = Grid::new(2e-3);
-    for (k, (p, _)) in barrels.iter().enumerate() {
-        places.put(*p, *p, k as u32);
-    }
-    let to_barrel = |p: Pt| {
-        let far = sizes.largest / sizes.away.max(1e-3);
-        let mut r = 2e-3;
-        loop {
-            let (lo, hi) = span(p, p, r);
-            let near = places.near(lo, hi).into_iter();
-            let d = near
-                .map(|k| dist(barrels[k as usize].0, p))
-                .fold(f64::INFINITY, f64::min);
-            if d <= r || r >= far {
-                break d.min(far);
-            }
-            r = (2.0 * r).min(far);
-        }
-    };
-    // the size a place on an edge asks for by itself
-    let local = |p: Pt| (sizes.away * to_barrel(p)).clamp(sizes.edge, sizes.largest);
+fn rims(layers: &[Vec<Curve>], local: &Local, sizes: &Sizes) -> Vec<(Rim, Vec<f64>)> {
     let mut known: HashMap<[i64; 6], usize> = HashMap::new();
     let mut out: Vec<Rim> = Vec::new();
     let reach = sizes.across * sizes.edge;
@@ -247,8 +280,10 @@ fn rims(layers: &[Vec<Curve>], barrels: &[(Pt, f64)], sizes: Sizes) -> Vec<(Rim,
         let mut at = vec![0.0];
         let mut stack = vec![(0.0, 1.0)];
         while let Some((a, b)) = stack.pop() {
-            let want = local(r.curve.at(a)).min(local(r.curve.at(b))).min(r.size);
-            let want = want.min(local(r.curve.at(0.5 * (a + b))));
+            // no finer than its place needs, whatever the outline asks
+            let places = [a, 0.5 * (a + b), b].map(|x| local.at(r.curve.at(x)));
+            let place = places.into_iter().fold(f64::INFINITY, f64::min);
+            let want = place.min(r.size.max(local.least(r.curve.at(0.5 * (a + b)))));
             if l * (b - a) > 1.0001 * want {
                 let m = 0.5 * (a + b);
                 stack.extend([(m, b), (a, m)]);
@@ -323,7 +358,7 @@ fn node(points: &mut Points, segments: &[(u32, u32)]) -> Vec<[u32; 2]> {
 
 /// Centres and sides of a quadtree's leaves over a box: none larger than a
 /// size asked for in it, and cells of one size a few wide round finer ones.
-fn quadtree((lo, hi): (Pt, Pt), sources: &[(Pt, f64)], sizes: Sizes) -> Vec<(Pt, f64)> {
+fn quadtree((lo, hi): (Pt, Pt), sources: &[(Pt, f64)], sizes: &Sizes) -> Vec<(Pt, f64)> {
     let top = sizes.largest;
     let n = [0, 1].map(|k| ((hi[k] - lo[k]) / top).ceil().max(1.0) as i64);
     let level = |s: f64| (top / s).log2().ceil().max(0.0) as usize;
@@ -380,13 +415,17 @@ impl Plan {
         layers: &[Vec<Curve>],
         barrels: &[(Pt, f64)],
         more: &[(Pt, f64)],
-        sizes: Sizes,
+        sizes: &Sizes,
     ) -> Result<Self, String> {
-        let rims = rims(layers, barrels, sizes);
+        let local = Local::new(sizes);
+        let rims = rims(layers, &local, sizes);
         let mut points = Points::default();
         let rings: Vec<Vec<u32>> = barrels
             .iter()
             .map(|&(c, r)| {
+                if local.is_far(c, r) {
+                    return vec![points.at(c)];
+                }
                 let on = |k: usize| {
                     let t = std::f64::consts::TAU * (k as f64 + 0.5) / RING as f64;
                     points.at([c[0] + r * t.cos(), c[1] + r * t.sin()])
@@ -405,7 +444,7 @@ impl Plan {
             }
         }
         let chord = std::f64::consts::TAU / RING as f64;
-        for (ring, &(_, r)) in rings.iter().zip(barrels) {
+        for (ring, &(_, r)) in rings.iter().zip(barrels).filter(|x| x.0.len() > 1) {
             sources.extend(ring.iter().map(|&k| (points.p[k as usize], r * chord)));
         }
         let segments = node(&mut points, &segments);
@@ -520,6 +559,30 @@ impl Plan {
     pub fn centre(&self, t: usize) -> Pt {
         let p = self.corners(t);
         [0, 1].map(|k| (p[0][k] + p[1][k] + p[2][k]) / 3.0)
+    }
+
+    /// Per vertex, the radius of a barrel that, in the field of `ln r`, has
+    /// the vertex's voltage when its current enters there alone: from the current's
+    /// balance at the vertex with the neighbours on that field (as Peaceman's
+    /// well in a reservoir grid).
+    #[must_use]
+    pub fn radii(&self) -> Vec<f64> {
+        let mut sum = vec![(0.0, 0.0); self.p.len()];
+        for t in 0..self.t.len() {
+            let p = self.corners(t);
+            for k in 0..3 {
+                // the edge across from corner `c` joins the two others
+                let (a, b, c) = (k, (k + 1) % 3, (k + 2) % 3);
+                let w = 0.5 * dot(sub(p[a], p[c]), sub(p[b], p[c])) / (2.0 * self.area[t]);
+                let log = w * dist(p[a], p[b]).ln();
+                for v in [a, b] {
+                    let s = &mut sum[self.t[t][v] as usize];
+                    *s = (s.0 + w, s.1 + log);
+                }
+            }
+        }
+        let one = |(w, log): (f64, f64)| ((log - std::f64::consts::TAU) / w).exp();
+        sum.into_iter().map(one).collect()
     }
 
     /// `1` where edge `k` of triangle `t` runs from its lower vertex up.

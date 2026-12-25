@@ -32,8 +32,8 @@ const ALONE: usize = 6000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Weight {
-    /// `1 / Z_ser` of a cavity.
-    Series(usize),
+    /// `1 / Z_ser` of all cavities between two layers.
+    Series(usize, usize),
     /// `jωε / h` between two layers that have copper, none between.
     Shunt(usize, usize),
     /// `1 / jωμ₀`.
@@ -41,19 +41,55 @@ enum Weight {
     /// `−Z_wall (h / Z_ser)²`: what the loss on a layer's face differs from
     /// that of the even current of a cavity between closed planes.
     Face(usize, usize),
-    /// `1 / Z_wall` of a barrel, by its plating in nm.
+    /// A barrel's voltage and current.
+    One,
+    /// `−Z_wall` of a barrel, by its plating in nm.
     Barrel(u32),
+    /// `−jωμ₀`: a barrel thinner or thicker than its vertex stands for.
+    Thin,
+}
+
+/// What a layer is at a triangle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    Copper,
+    /// None, but near some: it has a field of its own.
+    Near,
+    /// None far and wide, nor beyond it: flux runs straight on to the next
+    /// layer (`true`: below), whose field it has.
+    Follows(bool),
+    /// None far and wide, between two layers: the two cavities are one.
+    Gone,
 }
 
 /// A field's unknown: `(layer, edge)`.
 type On = (usize, u32);
 
+/// A cavity between two layers at a triangle.
+#[derive(Clone, Copy, Debug)]
+struct Cavity {
+    upper: usize,
+    lower: usize,
+    h: f64,
+    /// Its two sides have one field: flux runs straight through.
+    straight: bool,
+}
+
 /// Openings that touch each other, on one layer or through a cavity.
 struct Group {
     /// `(layer, triangle)`.
     cells: Vec<(usize, u32)>,
-    /// `(layer, edge)`.
-    edges: Vec<(usize, u32)>,
+    edges: Vec<On>,
+}
+
+/// A barrel that joins two layers.
+pub struct Barrel {
+    pub voltage: Column,
+    /// Squares of its wall.
+    pub squares: f64,
+    pub plating: f64,
+    /// Its field besides its vertex's, `∫ B / μ₀` per ampere (m).
+    pub more: f64,
 }
 
 /// Current across a layer's gap, `width` wide.
@@ -89,9 +125,8 @@ pub struct System<'a> {
     /// has copper, one potential in all of them does nothing, so a tree of
     /// edges from the copper to each such vertex carries none.
     idle: Vec<bool>,
-    /// Triangles without copper on any layer and wider than the cavities let
-    /// a field vary in: flux runs straight through the stack there.
-    through: Vec<bool>,
+    /// Per layer and triangle.
+    state: Vec<Vec<State>>,
     /// Unknowns of the edges that are in the sparse system.
     edge: HashMap<(usize, u32), u32>,
     n: usize,
@@ -160,26 +195,79 @@ impl<'a> System<'a> {
             plan,
             layers,
             missing,
+            state: Vec::new(),
             voltage,
             groups: Vec::new(),
             idle: vec![false; plan.edges.len()],
-            through: Vec::new(),
             edge: HashMap::new(),
             n: n as usize,
             reach,
             threads,
         };
+        out.state = out.states(&copper);
         let bare: Vec<bool> = (0..nv).map(|v| (0..nl).all(|l| !copper[l][v])).collect();
-        // one that touches copper has the voltages between the layers on it
-        out.through = (0..nt)
-            .map(|t| {
-                plan.t[t].iter().all(|&v| bare[v as usize])
-                    && layers.is_through((plan, missing), t)
-            })
-            .collect();
         out.idle = out.tree(&bare);
         out.group();
         out
+    }
+
+    fn states(&self, copper: &[Vec<bool>]) -> Vec<Vec<State>> {
+        let (nl, nt) = (self.layers.len(), self.plan.t.len());
+        let far: Vec<Vec<bool>> = (0..nl)
+            .map(|l| {
+                let widest = self.layers.widest(l);
+                let away = self.from_copper(&copper[l], 1.5 * widest);
+                let one = |t: usize| {
+                    let v = self.plan.t[t].map(|v| v as usize);
+                    self.missing[l][t]
+                        && !v.iter().any(|&v| copper[l][v])
+                        && (v.iter().all(|&v| away[v] > widest)
+                            || self.plan.area[t] > 0.43 * widest * widest)
+                };
+                (0..nt).map(one).collect()
+            })
+            .collect();
+        let mut out = vec![vec![State::Copper; nt]; nl];
+        for t in 0..nt {
+            let first = (0..nl).find(|&l| !self.missing[l][t]);
+            let last = (0..nl).rfind(|&l| !self.missing[l][t]);
+            for l in (0..nl).filter(|&l| self.missing[l][t]) {
+                out[l][t] = match (first, last) {
+                    _ if !far[l][t] => State::Near,
+                    (Some(a), _) if l < a => State::Follows(true),
+                    (_, Some(z)) if l > z => State::Follows(false),
+                    (Some(_), _) => State::Gone,
+                    // open all the way: one field, the last layer's
+                    _ if l + 1 < nl && (0..nl).all(|l| far[l][t]) => State::Follows(true),
+                    _ => State::Near,
+                };
+            }
+        }
+        out
+    }
+
+    /// Each vertex's distance to a layer's copper along edges, up to `most`.
+    fn from_copper(&self, copper: &[bool], most: f64) -> Vec<f64> {
+        let mut d: Vec<f64> = copper
+            .iter()
+            .map(|&c| if c { 0.0 } else { f64::INFINITY })
+            .collect();
+        loop {
+            let mut moved = false;
+            for e in &self.plan.edges {
+                let [a, b] = e.map(|v| v as usize);
+                let l = crate::kernel::curve::dist(self.plan.p[a], self.plan.p[b]);
+                for (a, b) in [(a, b), (b, a)] {
+                    if d[a] + l < d[b] && d[a] < most {
+                        d[b] = d[a] + l;
+                        moved = true;
+                    }
+                }
+            }
+            if !moved {
+                return d;
+            }
+        }
     }
 
     /// The edges by which the vertices `bare` are reached from the others.
@@ -188,7 +276,7 @@ impl<'a> System<'a> {
         let mut at: Vec<Vec<u32>> = vec![Vec::new(); bare.len()];
         let mut rim: Vec<u32> = Vec::new();
         for (e, ends) in edges.iter().enumerate() {
-            if self.inner(0, e) {
+            if self.owner(0, e).is_some() {
                 ends.iter().for_each(|&v| at[v as usize].push(e as u32));
             } else if self.plan.e2t[e][1] == NONE {
                 rim.extend(ends);
@@ -221,67 +309,127 @@ impl<'a> System<'a> {
         idle
     }
 
-    fn inner(&self, l: usize, e: usize) -> bool {
+    /// The unknown of layer `l`'s field on edge `e`; `None`: it is zero, or
+    /// the layer is gone there.
+    fn owner(&self, l: usize, e: usize) -> Option<On> {
         let s = self.plan.e2t[e];
-        s[1] != NONE
-            && !(self.idle[e] && (l == 0 || self.one(e)))
-            && s.iter().all(|&t| self.missing[l][t as usize])
+        if s[1] == NONE {
+            return None;
+        }
+        let s = s.map(|t| self.state[l][t as usize]);
+        if s.contains(&State::Copper) || s == [State::Gone; 2] {
+            return None;
+        }
+        for x in s {
+            match x {
+                State::Follows(true) => return self.owner(l + 1, e),
+                State::Follows(false) => return self.owner(l - 1, e),
+                _ => {}
+            }
+        }
+        Some((l, e as u32))
     }
 
-    /// Whether all layers have one field on edge `e`.
-    fn one(&self, e: usize) -> bool {
-        let s = self.plan.e2t[e];
-        s[1] != NONE && s.iter().all(|&t| *self.through.get(t as usize).unwrap_or(&false))
+    /// The unknown, unless the tree has it.
+    fn field(&self, l: usize, e: usize) -> Option<On> {
+        let on = self.owner(l, e)?;
+        (!self.idle[e] || self.owner(0, e) != Some(on)).then_some(on)
     }
 
-    /// The layer whose field layer `l` has on edge `e`.
-    fn owner(&self, l: usize, e: usize) -> usize {
-        if self.one(e) { 0 } else { l }
+    /// The cavity next to layer `l` at triangle `t`, above or below.
+    fn beside(&self, l: usize, t: usize, below: bool) -> Option<Cavity> {
+        let mut k = l;
+        let mut h = 0.0;
+        loop {
+            if below {
+                h += self.layers.cavities.get(k)?.h;
+                k += 1;
+            } else {
+                k = k.checked_sub(1)?;
+                h += self.layers.cavities[k].h;
+            }
+            if self.state[k][t] != State::Gone {
+                break;
+            }
+        }
+        let (upper, lower) = (l.min(k), l.max(k));
+        let straight = self.state[upper][t] == State::Follows(true)
+            || self.state[lower][t] == State::Follows(false);
+        Some(Cavity {
+            upper,
+            lower,
+            h,
+            straight,
+        })
+    }
+
+    /// The cavities of a triangle that take a voltage or a field.
+    fn cavities(&self, t: usize) -> impl Iterator<Item = Cavity> + '_ {
+        let next = move |l: usize| {
+            let there = self.state[l][t] != State::Gone;
+            there.then(|| self.beside(l, t, true)).flatten()
+        };
+        (0..self.layers.len()).filter_map(next).filter(|c| !c.straight)
     }
 
     fn group(&mut self) {
         let (nl, nt) = (self.layers.len(), self.plan.t.len());
-        let id = |l: usize, t: u32| (l * nt) as u32 + t;
-        let mut up: Vec<u32> = (0..(nl * nt) as u32).collect();
+        // the fields on every triangle
+        let mut names: HashMap<On, u32> = HashMap::new();
+        let mut all: Vec<On> = Vec::new();
+        let mut cells: Vec<(usize, u32, [u32; 3])> = Vec::new();
+        for l in 0..nl {
+            for t in 0..nt {
+                if matches!(self.state[l][t], State::Copper | State::Gone) {
+                    continue;
+                }
+                let mut mine = [NONE; 3];
+                for (k, m) in mine.iter_mut().enumerate() {
+                    if let Some(on) = self.field(l, self.plan.t2e[t][k] as usize) {
+                        *m = *names.entry(on).or_insert_with(|| {
+                            all.push(on);
+                            all.len() as u32 - 1
+                        });
+                    }
+                }
+                if mine != [NONE; 3] {
+                    cells.push((l, t as u32, mine));
+                }
+            }
+        }
+        let mut up: Vec<u32> = (0..all.len() as u32).collect();
         let mut join = |a: u32, b: u32| {
             let (a, b) = (find(&mut up, a), find(&mut up, b));
             up[a.max(b) as usize] = a.min(b);
         };
-        for l in 0..nl {
-            for e in (0..self.plan.edges.len()).filter(|&e| self.inner(l, e)) {
-                let [a, b] = self.plan.e2t[e];
-                join(id(l, a), id(l, b));
-            }
-            for t in 0..nt {
-                if l + 1 < nl && self.missing[l][t] && self.missing[l + 1][t] {
-                    join(id(l, t as u32), id(l + 1, t as u32));
+        // openings meet on a layer, or through a cavity
+        let mut above: HashMap<u32, (usize, u32)> = HashMap::new();
+        for (l, t, mine) in &cells {
+            let mut own = mine.iter().copied().filter(|&m| m != NONE);
+            let first = own.next().unwrap_or(0);
+            own.for_each(|m| join(first, m));
+            if let Some((k, other)) = above.insert(*t, (*l, first)) {
+                let met = self.beside(*l, *t as usize, false);
+                if met.is_some_and(|c| c.upper == k) {
+                    join(first, other);
                 }
             }
         }
         let mut named: BTreeMap<u32, Group> = BTreeMap::new();
-        let empty = || Group {
-            cells: Vec::new(),
-            edges: Vec::new(),
-        };
-        for l in 0..nl {
-            for t in (0..nt).filter(|&t| self.missing[l][t]) {
-                let g = named
-                    .entry(find(&mut up, id(l, t as u32)))
-                    .or_insert_with(empty);
-                g.cells.push((l, t as u32));
-            }
-            for e in (0..self.plan.edges.len()).filter(|&e| self.inner(l, e)) {
-                if self.owner(l, e) != l {
-                    continue;
-                }
-                let root = find(&mut up, id(l, self.plan.e2t[e][0]));
-                named.entry(root).or_insert_with(empty).edges.push((l, e as u32));
+        for (l, t, mine) in &cells {
+            let first = mine.iter().copied().find(|&m| m != NONE).unwrap_or(0);
+            let g = named.entry(find(&mut up, first)).or_insert_with(|| Group {
+                cells: Vec::new(),
+                edges: Vec::new(),
+            });
+            g.cells.push((*l, *t));
+        }
+        for (k, on) in all.iter().enumerate() {
+            if let Some(g) = named.get_mut(&find(&mut up, k as u32)) {
+                g.edges.push(*on);
             }
         }
         for g in named.into_values() {
-            if g.edges.is_empty() {
-                continue;
-            }
             if g.edges.len() > ALONE {
                 for &x in &g.edges {
                     self.edge.insert(x, self.n as u32);
@@ -322,6 +470,18 @@ impl<'a> System<'a> {
             .collect()
     }
 
+    /// What a barrel of radius `r` at `ring` has besides, if one vertex stands
+    /// for it ([`Barrel::more`]).
+    #[must_use]
+    pub fn besides(&self, (ring, r): (usize, f64), (upper, lower): (usize, usize), radii: &[f64]) -> f64 {
+        let v = &self.plan.rings[ring];
+        if v.len() > 1 {
+            return 0.0;
+        }
+        let h: f64 = self.layers.cavities[upper..lower].iter().map(|c| c.h).sum();
+        h / std::f64::consts::TAU * (radii[v[0] as usize] / r).ln()
+    }
+
     /// The voltage from `a` to `b` in layer `l`, the mean over a strip
     /// `width` wide.
     fn along(&self, &Strip { layer: l, ends: (a, b), width }: &Strip) -> Vec<(On, f64)> {
@@ -348,56 +508,72 @@ impl<'a> System<'a> {
         sum.into_iter().collect()
     }
 
-    /// A triangle's part of a cavity's field: the voltage's unknowns by their
-    /// rise along each of the triangle's edges, and the layers' own fields.
-    fn local(&self, c: usize, t: usize) -> ([[f64; 3]; 3], [(u32, u32); 3]) {
-        let v = self.plan.t[t].map(|v| self.voltage[c][v as usize]);
-        let ends = [0, 1, 2].map(|k: usize| (v[k], v[(k + 1) % 3]));
-        (mass(self.plan.corners(t)), ends)
+    /// The rise along a triangle's edges of the voltage across a cavity.
+    fn rises(&self, c: Cavity, t: usize) -> Vec<(usize, u32, f64)> {
+        let mut out = Vec::new();
+        for c in c.upper..c.lower {
+            let v = self.plan.t[t].map(|v| self.voltage[c][v as usize]);
+            for k in 0..3 {
+                for (f, s) in [(v[k], -1.0), (v[(k + 1) % 3], 1.0)] {
+                    if f != NONE {
+                        out.push((k, f, s));
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The edges of `t` that layer `l` has a field on: which of the three,
-    /// its number and its sense.
+    /// its unknown and its sense.
     fn fields(&self, l: usize, t: usize) -> impl Iterator<Item = (usize, On, f64)> + '_ {
-        let open = self.missing[l][t];
-        (0..3)
-            .filter(move |_| open)
-            .map(move |k| (k, self.plan.t2e[t][k]))
-            .filter(move |&(_, e)| self.inner(l, e as usize))
-            .map(move |(k, e)| (k, (self.owner(l, e as usize), e), self.plan.sign(t, k)))
+        let open = !matches!(self.state[l][t], State::Copper | State::Gone);
+        (0..3).filter(move |_| open).filter_map(move |k| {
+            let on = self.field(l, self.plan.t2e[t][k] as usize)?;
+            Some((k, on, self.plan.sign(t, k)))
+        })
+    }
+
+    /// The fields of a cavity's two layers as they add to the rise.
+    fn turns(&self, c: Cavity, t: usize) -> impl Iterator<Item = (usize, On, f64)> + '_ {
+        let of = move |l: usize, s: f64| self.fields(l, t).map(move |(k, e, sign)| (k, e, s * sign));
+        of(c.upper, -1.0).chain(of(c.lower, 1.0))
     }
 
     /// The potential on triangle `t` of layer `l` of flux through `s` of
     /// layer `k`, out of the cavity between them.
-    fn pair(&self, (l, t, x): (usize, u32, &Cell), (k, s, y): (usize, u32, &Cell), reach: f64) -> f64 {
-        let straight = self.through[t as usize] && self.through[s as usize];
+    fn pair(
+        &self,
+        (l, t, x): (usize, u32, &Cell),
+        (k, s, y): (usize, u32, &Cell),
+        reach: f64,
+    ) -> f64 {
+        let (t, s) = (t as usize, s as usize);
         if k != l {
-            return if straight {
-                0.0
-            } else {
-                -across(x, y, self.layers.cavities[k.min(l)].h)
+            // the cavity as either of the two has it
+            let below = k > l;
+            let has = |c: &Cavity| (c.upper, c.lower) == (k.min(l), k.max(l));
+            let one = self.beside(l, t, below).filter(has);
+            let two = self.beside(k, s, !below).filter(has);
+            return match (one, two) {
+                (Some(a), Some(b)) if !(a.straight && b.straight) => -across(x, y, a.h),
+                _ => 0.0,
             };
         }
-        let mut sides = self.sides(l, reach);
         let mut own = self.layers.thickness[l];
-        if straight {
-            for d in &mut sides {
-                if let Side::Cavity { h } = *d {
-                    own += 0.5 * h;
-                    *d = Side::Straight;
+        let sides = [false, true].map(|below| {
+            let (a, b) = (self.beside(l, t, below), self.beside(l, s, below));
+            match (a, b) {
+                (Some(a), Some(b)) if a.straight && b.straight => {
+                    own += 0.5 * a.h;
+                    Side::Straight
                 }
+                (Some(a), Some(b)) => Side::Cavity { h: a.h.min(b.h) },
+                _ => Side::Open { reach },
             }
-        }
-        let own = if s == t { own / self.plan.area[t as usize] } else { 0.0 };
+        });
+        let own = if s == t { own / self.plan.area[t] } else { 0.0 };
         same(x, y, &sides) + own
-    }
-
-    fn sides(&self, l: usize, reach: f64) -> [Side; 2] {
-        let cavity = |c: Option<usize>| {
-            c.and_then(|c| self.layers.cavities.get(c))
-                .map_or(Side::Open { reach }, |s| Side::Cavity { h: s.h })
-        };
-        [cavity(l.checked_sub(1)), cavity(Some(l))]
     }
 
     /// The system's terms.
@@ -406,7 +582,7 @@ impl<'a> System<'a> {
     /// An opening whose matrix is not positive definite.
     pub fn operator(
         &self,
-        barrels: &[(Column, f64, f64)],
+        barrels: &[Barrel],
         (mut ports, strips): (Vec<Column>, &BTreeMap<usize, Strip>),
     ) -> Result<Operator<'a>, String> {
         let strips: BTreeMap<usize, (usize, Vec<(On, f64)>)> = strips
@@ -421,29 +597,15 @@ impl<'a> System<'a> {
             }
         }
         let mut raw: BTreeMap<Weight, Vec<(u32, u32, f64)>> = BTreeMap::new();
-        let nl = self.layers.len();
-        for c in 0..nl.saturating_sub(1) {
-            let mut mine = Vec::new();
-            for t in 0..self.plan.t.len() {
-                let (m, ends) = self.local(c, t);
-                // each edge's rise of the voltage, less the upper layer's
-                // field, plus the lower's
-                let mut x: Vec<(usize, u32, f64)> = Vec::new();
-                for (k, (a, b)) in ends.into_iter().enumerate() {
-                    if a != NONE {
-                        x.push((k, a, -1.0));
-                    }
-                    if b != NONE {
-                        x.push((k, b, 1.0));
-                    }
-                }
-                for (l, s) in [(c, -1.0), (c + 1, 1.0)] {
-                    for (k, e, sign) in self.fields(l, t) {
-                        if let Some(&f) = self.edge.get(&e) {
-                            x.push((k, f, s * sign));
-                        }
-                    }
-                }
+        for t in 0..self.plan.t.len() {
+            let m = mass(self.plan.corners(t));
+            for c in self.cavities(t) {
+                let mut x = self.rises(c, t);
+                x.extend(
+                    self.turns(c, t)
+                        .filter_map(|(k, e, s)| Some((k, *self.edge.get(&e)?, s))),
+                );
+                let mine = raw.entry(Weight::Series(c.upper, c.lower)).or_default();
                 for &(k, f, u) in &x {
                     for &(q, g, w) in &x {
                         if f <= g {
@@ -452,12 +614,10 @@ impl<'a> System<'a> {
                     }
                 }
             }
-            raw.insert(Weight::Series(c), mine);
         }
         self.capacitance(&mut raw);
-        let own: Vec<&Group> = self.groups.iter().filter(|g| self.sparse(g)).collect();
         let mut flux = Vec::new();
-        for g in own {
+        for g in self.groups.iter().filter(|g| self.sparse(g)) {
             self.flux(g, &mut flux);
         }
         raw.insert(Weight::Flux, flux);
@@ -485,15 +645,15 @@ impl<'a> System<'a> {
             }
             n += part.count;
         }
-        for (column, squares, plating) in barrels {
-            let mine = raw
-                .entry(Weight::Barrel((plating * 1e9).round() as u32))
-                .or_default();
-            for &(i, a) in column {
-                for &(j, b) in column.iter().filter(|x| i <= x.0) {
-                    mine.push((i as u32, j as u32, a * b / squares));
-                }
+        for b in barrels {
+            let i = n as u32;
+            n += 1;
+            let mut add = |w: Weight, f: u32, v: f64| raw.entry(w).or_default().push((f, i, v));
+            for &(f, v) in &b.voltage {
+                add(Weight::One, f as u32, v);
             }
+            add(Weight::Barrel((b.plating * 1e9).round() as u32), i, b.squares);
+            add(Weight::Thin, i, b.more);
         }
         let places = raw
             .values()
@@ -542,79 +702,75 @@ impl<'a> System<'a> {
 
     /// `Cᵀ G C` of a large group, `G` as far as it is felt.
     fn flux(&self, g: &Group, out: &mut Vec<(u32, u32, f64)>) {
-        let mut by_layer: BTreeMap<usize, Vec<(u32, Cell)>> = BTreeMap::new();
-        for &(l, t) in &g.cells {
-            let cell = Cell::new(self.plan.corners(t as usize));
-            by_layer.entry(l).or_default().push((t, cell));
-        }
-        let turns = |l: usize, t: u32| -> Vec<(u32, f64)> {
-            self.fields(l, t as usize)
-                .map(|(_, e, s)| (self.edge[&e], s))
-                .collect()
+        let turns: Vec<Vec<(u32, f64)>> = g
+            .cells
+            .iter()
+            .map(|&(l, t)| {
+                let own = self.fields(l, t as usize);
+                own.map(|(_, e, s)| (self.edge[&e], s)).collect()
+            })
+            .collect();
+        let cells: Vec<Cell> = g
+            .cells
+            .iter()
+            .map(|&(_, t)| Cell::new(self.plan.corners(t as usize)))
+            .collect();
+        // by place, one grid for what is felt far and one for the rest
+        let is_open = |m: usize| {
+            let (l, t) = g.cells[m];
+            [false, true].iter().any(|&b| self.beside(l, t as usize, b).is_none())
         };
-        for (&l, cells) in &by_layer {
-            let own = self.sides(l, self.reach);
-            for (q, h) in [
-                (l, None),
-                (l + 1, self.layers.cavities.get(l).map(|c| c.h)),
-            ] {
-                let Some(others) = by_layer.get(&q) else {
-                    continue;
-                };
-                let reach = match h {
-                    None => own.iter().map(|s| s.reach()).fold(0.0, f64::max),
-                    Some(h) => Side::Cavity { h }.reach(),
-                };
-                let mut bins: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
-                let key = |p: Pt| {
-                    (
-                        (p[0] / reach).floor() as i64,
-                        (p[1] / reach).floor() as i64,
-                    )
-                };
-                for (k, (_, x)) in others.iter().enumerate() {
-                    bins.entry(key(x.centre)).or_default().push(k as u32);
+        let short = 2.5 * self.layers.cavities.iter().map(|c| c.h).fold(0.0, f64::max);
+        let short = short.max(cells.iter().map(|c| c.size).fold(0.0, f64::max));
+        let key = |p: Pt, by: f64| ((p[0] / by).floor() as i64, (p[1] / by).floor() as i64);
+        let mut near: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
+        let mut open: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
+        for (m, c) in cells.iter().enumerate() {
+            near.entry(key(c.centre, short)).or_default().push(m as u32);
+            if is_open(m) {
+                open.entry(key(c.centre, self.reach)).or_default().push(m as u32);
+            }
+        }
+        let around = |grid: &HashMap<(i64, i64), Vec<u32>>, p: Pt, by: f64| -> Vec<u32> {
+            let (i, j) = key(p, by);
+            let near = (-1..=1).flat_map(|a| (-1..=1).map(move |b| (i + a, j + b)));
+            near.filter_map(|k| grid.get(&k)).flatten().copied().collect()
+        };
+        let all: Vec<usize> = (0..cells.len()).collect();
+        let one = |some: &&[usize]| {
+            let mut found: HashMap<(u32, u32), f64> = HashMap::new();
+            for &m in *some {
+                let (l, t) = g.cells[m];
+                let mut others = around(&near, cells[m].centre, short);
+                if is_open(m) {
+                    others.extend(around(&open, cells[m].centre, self.reach));
+                    others.sort_unstable();
+                    others.dedup();
                 }
-                let one = |(t, x): &(u32, Cell)| {
-                    let mut found: HashMap<(u32, u32), f64> = HashMap::new();
-                    let mine = turns(l, *t);
-                    let (i, j) = key(x.centre);
-                    let near = (-1..=1).flat_map(|a| (-1..=1).map(move |b| (i + a, j + b)));
-                    for &k in near.filter_map(|b| bins.get(&b)).flatten() {
-                        let (s, y) = &others[k as usize];
-                        let d = crate::kernel::curve::dist(x.centre, y.centre);
-                        if d > reach.max(1.5 * x.size.max(y.size)) || (h.is_none() && s < t) {
-                            continue;
-                        }
-                        let v = self.pair((l, *t, x), (q, *s, y), self.reach);
-                        let theirs = turns(q, *s);
-                        // the pair and its mirror
-                        let twice = h.is_some() || s != t;
-                        for &(f, a) in &mine {
-                            for &(e, b) in &theirs {
-                                let v = v * a * b;
-                                if twice {
-                                    let v = if f == e { 2.0 * v } else { v };
-                                    *found.entry((f.min(e), f.max(e))).or_default() += v;
-                                } else if f <= e {
-                                    *found.entry((f, e)).or_default() += v;
-                                }
+                for n in others.into_iter().map(|n| n as usize).filter(|&n| n >= m) {
+                    let (k, s) = g.cells[n];
+                    let v = self.pair((l, t, &cells[m]), (k, s, &cells[n]), self.reach);
+                    if v == 0.0 {
+                        continue;
+                    }
+                    for &(f, a) in &turns[m] {
+                        for &(e, b) in &turns[n] {
+                            let v = v * a * b;
+                            // the pair and its mirror
+                            if m != n {
+                                let v = if f == e { 2.0 * v } else { v };
+                                *found.entry((f.min(e), f.max(e))).or_default() += v;
+                            } else if f <= e {
+                                *found.entry((f, e)).or_default() += v;
                             }
                         }
                     }
-                    found
-                };
-                let mut sum: HashMap<(u32, u32), f64> = HashMap::new();
-                for part in par_map_items(cells, self.threads, &one) {
-                    for (k, v) in part {
-                        *sum.entry(k).or_default() += v;
-                    }
                 }
-                let mut sum: Vec<_> = sum.into_iter().map(|((i, j), v)| (i, j, v)).collect();
-                sum.sort_unstable_by_key(|x| (x.0, x.1));
-                out.extend(sum);
             }
-        }
+            found.into_iter().map(|((i, j), v)| (i, j, v)).collect::<Vec<_>>()
+        };
+        let chunks: Vec<&[usize]> = all.chunks(256).collect();
+        out.extend(par_map_items(&chunks, self.threads, &one).into_iter().flatten());
     }
 
     /// The shapes a small group's field takes: those that answer the voltages
@@ -650,9 +806,6 @@ impl<'a> System<'a> {
             let (l, t) = g.cells[m];
             let mut row = vec![0.0; ne];
             for (n, &(k, s)) in g.cells.iter().enumerate() {
-                if k.abs_diff(l) > 1 {
-                    continue;
-                }
                 let v = self.pair((l, t, &cells[m]), (k, s, &cells[n]), 1.0);
                 for &(e, turn) in &turns[n] {
                     row[e] += v * turn;
@@ -670,42 +823,36 @@ impl<'a> System<'a> {
             }
         }
         // the cavities
-        let mut plan: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
-        for &(l, t) in &g.cells {
-            for c in [l.checked_sub(1), Some(l)].into_iter().flatten() {
-                if c + 1 < self.layers.len() {
-                    plan.entry(c).or_default().push(t);
+        let mut under: Vec<u32> = g.cells.iter().map(|x| x.1).collect();
+        under.sort_unstable();
+        under.dedup();
+        let mut by: BTreeMap<(usize, usize), Vec<(Cavity, usize)>> = BTreeMap::new();
+        for t in under.into_iter().map(|t| t as usize) {
+            for c in self.cavities(t) {
+                if self.turns(c, t).next().is_some() {
+                    by.entry((c.upper, c.lower)).or_default().push((c, t));
                 }
             }
         }
         let mut drives = Vec::new();
-        for (c, mut cells) in plan {
-            cells.sort_unstable();
-            cells.dedup();
-            let h = self.layers.cavities[c].h;
+        for (between, cells) in by {
+            let h = cells[0].0.h;
             let mut columns: BTreeMap<u32, usize> = BTreeMap::new();
             let mut drive: Vec<(usize, usize, f64)> = Vec::new();
             let mut series = Mat::<f64>::zeros(ne, ne);
-            for &t in &cells {
-                let t = t as usize;
-                let (m, ends) = self.local(c, t);
-                let mut e: Vec<(usize, usize, f64)> = Vec::new();
-                for (l, s) in [(c, -1.0), (c + 1, 1.0)] {
-                    let own = self.fields(l, t);
-                    e.extend(own.map(|(k, x, sign)| (k, name[&x], s * sign)));
-                }
+            for (c, t) in cells {
+                let m = mass(self.plan.corners(t));
+                let e: Vec<(usize, usize, f64)> =
+                    self.turns(c, t).map(|(k, x, s)| (k, name[&x], s)).collect();
+                let rises = self.rises(c, t);
                 for &(k, x, u) in &e {
                     for &(r, y, w) in &e {
                         series[(x, y)] += u * w * m[k][r] / h;
                     }
-                    for (r, (a, b)) in ends.into_iter().enumerate() {
-                        for (f, w) in [(a, -1.0), (b, 1.0)] {
-                            if f != NONE {
-                                let n = columns.len();
-                                let f = *columns.entry(f).or_insert(n);
-                                drive.push((x, f, u * w * m[k][r] / h));
-                            }
-                        }
+                    for &(r, f, w) in &rises {
+                        let n = columns.len();
+                        let f = *columns.entry(f).or_insert(n);
+                        drive.push((x, f, u * w * m[k][r] / h));
                     }
                 }
             }
@@ -713,7 +860,7 @@ impl<'a> System<'a> {
             columns.iter().for_each(|(&f, &k)| names[k] = f);
             let mut x = Mat::<f64>::zeros(ne, names.len());
             drive.iter().for_each(|&(i, j, v)| x[(i, j)] += v);
-            drives.push((c, names, x, series));
+            drives.push(((between, h), names, x, series));
         }
         let field = q.clone();
         for d in &drives {
@@ -762,14 +909,15 @@ impl<'a> System<'a> {
         };
         own(Weight::Flux, &field, 1.0);
         for (c, _, _, series) in &drives {
-            own(Weight::Series(*c), series, self.layers.cavities[*c].h);
+            let ((a, b), h) = *c;
+            own(Weight::Series(a, b), series, h);
         }
         let to = shapes.transpose() * &x;
         let mut from = 0;
         for (c, names, ..) in &drives {
-            let h = self.layers.cavities[*c].h;
+            let ((a, b), h) = *c;
             for (k, &f) in names.iter().enumerate() {
-                let one = (0..r).map(|i| (Weight::Series(*c), i as u32, f, h * to[(i, from + k)]));
+                let one = (0..r).map(|i| (Weight::Series(a, b), i as u32, f, h * to[(i, from + k)]));
                 out.drives.extend(one);
             }
             from += names.len();
@@ -818,21 +966,44 @@ impl<'a> System<'a> {
             }
             b
         };
-        for l in 0..nl {
-            for (c, side) in [l.checked_sub(1), Some(l)].into_iter().zip(self.sides(l, OUTER)) {
-                let cavity = c.filter(|&c| c + 1 < nl);
-                // the layers whose flux is felt here, and its sense
-                let mut from = vec![(l, false, 1.0)];
-                if let Some(c) = cavity {
-                    from.push((if c == l { l + 1 } else { c }, true, -1.0));
+        for (l, below) in (0..nl).flat_map(|l| [(l, false), (l, true)]) {
+            // the triangles by what lies on this side of the layer
+            let mut open: Vec<usize> = Vec::new();
+            let mut within: BTreeMap<usize, (f64, Vec<usize>)> = BTreeMap::new();
+            for t in (0..self.plan.t.len()).filter(|&t| self.state[l][t] != State::Gone) {
+                match self.beside(l, t, below) {
+                    None => open.push(t),
+                    // the copper under a layer that is far off faces the air
+                    Some(c) if c.straight && !self.missing[l][t] => open.push(t),
+                    Some(c) if c.straight => {}
+                    Some(c) => {
+                        let other = if below { c.lower } else { c.upper };
+                        within.entry(other).or_insert((c.h, Vec::new())).1.push(t);
+                    }
                 }
-                // the even current turns the other way seen from below
-                let sense = if cavity == Some(l) { 1.0 } else { -1.0 };
+            }
+            let outer = if below { nl - 1 } else { 0 };
+            let mut sides = vec![(None, Side::Open { reach: OUTER }, open)];
+            sides.extend(
+                within
+                    .into_iter()
+                    .map(|(k, (h, t))| (Some((k, h)), Side::Cavity { h }, t)),
+            );
+            for (cavity, side, places) in sides {
+                // the layers whose flux is felt here, and its sense
+                let from = match cavity {
+                    None => vec![(outer, false, 1.0)],
+                    Some((k, _)) => {
+                        // the even current turns the other way seen from below
+                        let sense = if below { 1.0 } else { -1.0 };
+                        vec![(l, false, sense), (k, true, -sense)]
+                    }
+                };
                 let mine: Vec<(usize, bool, f64)> = (0..cells.len())
                     .flat_map(|m| {
                         let at = g.cells[m].0;
                         let here = from.iter().filter(move |f| f.0 == at);
-                        here.map(move |f| (m, f.1, f.2 * sense))
+                        here.map(move |f| (m, f.1, f.2))
                     })
                     .collect();
                 if mine.is_empty() {
@@ -841,13 +1012,15 @@ impl<'a> System<'a> {
                 let reach = side.reach();
                 let near: Vec<usize> = mine.iter().map(|m| m.0).collect();
                 let b = box_of(&near, reach);
-                let around: Vec<usize> = (0..self.plan.t.len())
+                let around: Vec<usize> = places
+                    .into_iter()
                     .filter(|&t| {
                         let p = self.plan.centre(t);
                         (0..2).all(|k| b[0][k] < p[k] && p[k] < b[1][k])
                     })
                     .collect();
-                let weight = Weight::Face(l, c.unwrap_or(0).min(nl - 2));
+                let own = if below { l } else { l.max(1) - 1 };
+                let weight = Weight::Face(l, own.min(nl - 2));
                 // each shape's flux through the cells felt here
                 let felt = Mat::from_fn(mine.len(), r, |m, i| {
                     mine[m].2 / std::f64::consts::TAU * flux[mine[m].0][i]
@@ -862,7 +1035,10 @@ impl<'a> System<'a> {
                             continue;
                         }
                         let here = Cell::new(self.plan.corners(t));
-                        let even = cavity.map(|c| self.even(c, t, shapes, name));
+                        let even = self
+                            .beside(l, t, below)
+                            .filter(|_| cavity.is_some())
+                            .map(|c| self.even(c, t, shapes, name));
                         let w = self.plan.area[t] / 3.0;
                         if missing {
                             // unless it is another group's opening
@@ -968,25 +1144,17 @@ impl<'a> System<'a> {
 
     /// The even current of cavity `c` on triangle `t`, `−e / h` along its
     /// three edges: by voltage unknowns, and by shape.
-    fn even(&self, c: usize, t: usize, shapes: &Mat<f64>, name: &HashMap<On, usize>) -> Even {
-        let h = self.layers.cavities[c].h;
-        let (_, ends) = self.local(c, t);
+    fn even(&self, c: Cavity, t: usize, shapes: &Mat<f64>, name: &HashMap<On, usize>) -> Even {
         let mut volts: BTreeMap<u32, [f64; 3]> = BTreeMap::new();
-        for (k, (a, b)) in ends.into_iter().enumerate() {
-            for (f, s) in [(a, 1.0), (b, -1.0)] {
-                if f != NONE {
-                    volts.entry(f).or_default()[k] += s / h;
-                }
-            }
+        for (k, f, s) in self.rises(c, t) {
+            volts.entry(f).or_default()[k] -= s / c.h;
         }
         let mut own = Vec::new();
-        for (l, s) in [(c, 1.0), (c + 1, -1.0)] {
-            for (k, e, sign) in self.fields(l, t) {
-                if let Some(&row) = name.get(&e) {
-                    own.resize(shapes.ncols(), [0.0; 3]);
-                    for (i, o) in own.iter_mut().enumerate() {
-                        o[k] += s * sign / h * shapes[(row, i)];
-                    }
+        for (k, e, s) in self.turns(c, t) {
+            if let Some(&row) = name.get(&e) {
+                own.resize(shapes.ncols(), [0.0; 3]);
+                for (i, o) in own.iter_mut().enumerate() {
+                    o[k] -= s / c.h * shapes[(row, i)];
                 }
             }
         }
@@ -1207,19 +1375,25 @@ pub struct Operator<'a> {
 
 impl Operator<'_> {
     fn weight(&self, k: Weight, w: f64) -> Complex64 {
-        let y = |c: usize| self.layers.cavities[c].series(w).inv();
+        let z = |a: usize, b: usize| {
+            (a..b)
+                .map(|c| self.layers.cavities[c].series(w))
+                .sum::<Complex64>()
+        };
         match k {
-            Weight::Series(c) => y(c),
+            Weight::Series(a, b) => z(a, b).inv(),
             Weight::Shunt(u, l) => (u..l)
                 .map(|c| self.layers.cavities[c].shunt(w).inv())
                 .sum::<Complex64>()
                 .inv(),
             Weight::Flux => Complex64::new(0.0, w * MU0).inv(),
             Weight::Face(l, c) => {
-                let q = y(c) * self.layers.cavities[c].h;
+                let q = self.layers.cavities[c].h / z(c, c + 1);
                 -wall_impedance(self.layers.thickness[l], COPPER_SIGMA, w) * q * q
             }
-            Weight::Barrel(t) => wall_impedance(f64::from(t) * 1e-9, COPPER_SIGMA, w).inv(),
+            Weight::One => Complex64::new(1.0, 0.0),
+            Weight::Barrel(t) => -wall_impedance(f64::from(t) * 1e-9, COPPER_SIGMA, w),
+            Weight::Thin => Complex64::new(0.0, -w * MU0),
         }
     }
 

@@ -45,6 +45,7 @@ fn main() -> Result<(), String> {
     let r = if let Some(v) = sheet {
         let v: Vec<f64> = v.split(',').map(num).collect::<Result<_, _>>()?;
         let sizes = ac_pdn::sheet::plan::Sizes {
+            focus: Vec::new(),
             largest: s.h,
             edge: v[0] * 1e-3,
             margin: v[1] * 1e-3,

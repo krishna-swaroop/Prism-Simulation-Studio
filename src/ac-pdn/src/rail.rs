@@ -145,7 +145,7 @@ fn from_pads(
 /// A mesh, system or solve that fails, named.
 pub fn run_sheet(
     m: &Model,
-    (sizes, reach, threads): (sheet::plan::Sizes, f64, usize),
+    (mut sizes, reach, threads): (sheet::plan::Sizes, f64, usize),
     freqs: &[f64],
 ) -> Result<Outcome, String> {
     let show = std::env::var_os("TIMES").is_some();
@@ -156,7 +156,10 @@ pub fn run_sheet(
         }
     };
     let layers = sheet::layers::Layers::new(&m.planes, &m.gaps)?;
-    let edges = layers.edges(&m.conductors, threads);
+    let on_strips = m.strips.values().flat_map(|s| [s.from, s.to]);
+    sizes.focus = m.posts.iter().map(|p| p.centre).chain(on_strips).collect();
+    let local = sheet::plan::Local::new(&sizes);
+    let edges = layers.edges(&m.conductors, &local, threads);
     tell("copper edges");
     let mut circles: Vec<_> = m.posts.iter().map(|p| (p.centre, p.r)).collect();
     circles.extend(m.stitches.iter().map(|s| (s.post.centre, s.post.r)));
@@ -170,13 +173,13 @@ pub fn run_sheet(
     };
     let mut more: Vec<([f64; 2], f64)> = Vec::new();
     let (plan, missing) = loop {
-        let plan = sheet::plan::Plan::new(&edges, &circles, &more, sizes)?;
+        let plan = sheet::plan::Plan::new(&edges, &circles, &more, &sizes)?;
         let missing = layers.missing(&plan, &m.conductors);
         // where a layer has no copper, cells no wider than its cavities let
         // the field between two planes be told
         let before = more.len();
         for t in 0..plan.t.len() {
-            if let Some(size) = layers.too_wide((&plan, &missing), t) {
+            if let Some(size) = layers.too_wide((&plan, &missing), &local, t) {
                 more.push((plan.centre(t), size));
             }
         }
@@ -195,16 +198,18 @@ pub fn run_sheet(
         return Err("sizes only".into());
     }
     let span = |p: &MlPost| (layers.of[p.upper], layers.of[p.lower]);
+    let radii = plan.radii();
     let barrels = m
         .stitches
         .iter()
         .map(|s| {
-            let squares = s.length / (std::f64::consts::TAU * s.post.r);
-            Ok((
-                sys.on_ring(ring(&s.post)?, span(&s.post), 1.0),
-                squares,
-                s.plating,
-            ))
+            let k = ring(&s.post)?;
+            Ok(sheet::system::Barrel {
+                voltage: sys.on_ring(k, span(&s.post), 1.0),
+                squares: s.length / (std::f64::consts::TAU * s.post.r),
+                plating: s.plating,
+                more: sys.besides((k, s.post.r), span(&s.post), &radii),
+            })
         })
         .collect::<Result<Vec<_>, String>>()?;
     let columns = m

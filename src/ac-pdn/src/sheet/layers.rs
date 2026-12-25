@@ -1,6 +1,6 @@
 //! Which triangles of the mesh each layer has copper on.
 
-use super::plan::{NONE, Plan};
+use super::plan::{Local, NONE, Plan};
 use crate::assembly::Gap;
 use crate::kernel::curve::{Curve, Pt, cross, dist, sub};
 use crate::kernel::region::{Clause, Region, scale_of};
@@ -9,13 +9,17 @@ use crate::policy::COPPER_THICKNESS;
 use pi_board::material::Stack;
 use std::collections::BTreeMap;
 
-/// How far a simpler outline may leave the drawn one (m).
+/// How far a simpler outline may leave the drawn one: the least (m), and as a
+/// share of the size its place asks for and of its own size.
 const OFF: f64 = 5e-6;
+const OFF_PLACE: f64 = 0.1;
+const OFF_OWN: f64 = 0.075;
 
-/// Closed outlines as few straight lines, each within [`OFF`] of the drawn
-/// one: fills are drawn with thousands of short steps. The same outline comes
-/// out the same wherever its curves start.
-fn simpler(curves: &[Curve]) -> Vec<Curve> {
+/// Closed outlines as few straight lines, each close to the drawn one: fills
+/// are drawn with thousands of short steps. The same outline comes out the
+/// same wherever its curves start; one that is small where little detail is
+/// asked for keeps its area.
+fn simpler(curves: &[Curve], local: &Local) -> Vec<Curve> {
     let key = |p: Pt| p.map(|x| (x * 1e8).round() as i64);
     let mut from: BTreeMap<[i64; 2], Vec<usize>> = BTreeMap::new();
     for (i, c) in curves.iter().enumerate() {
@@ -32,7 +36,7 @@ fn simpler(curves: &[Curve]) -> Vec<Curve> {
             let n = match c {
                 Curve::Line { .. } => 1,
                 Curve::Arc { r, sweep, .. } => {
-                    let step = 2.0 * (1.0 - (0.5 * OFF / r).min(0.5)).acos();
+                    let step = 2.0 * (1.0 - (0.2 * OFF / r).min(0.5)).acos();
                     (sweep.abs() / step).ceil().max(1.0) as usize
                 }
             };
@@ -55,26 +59,51 @@ fn simpler(curves: &[Curve]) -> Vec<Curve> {
             .max_by(|&a, &b| dist(loops[a], loops[0]).total_cmp(&dist(loops[b], loops[0])))
             .unwrap_or(0);
         loops.push(loops[0]);
+        let (area, middle) = area_of(&loops);
+        let own = area.abs().sqrt();
+        let off = |p: Pt| (OFF_PLACE * local.least(p)).min(OFF_OWN * own).max(OFF);
         let mut kept = vec![0];
-        fewer(&loops, (0, far), &mut kept);
-        fewer(&loops, (far, loops.len() - 1), &mut kept);
-        out.extend(kept.windows(2).map(|w| Curve::Line {
-            a: loops[w[0]],
-            b: loops[w[1]],
-        }));
+        fewer(&loops, (0, far), &off, &mut kept);
+        fewer(&loops, (far, loops.len() - 1), &off, &mut kept);
+        let mut few: Vec<Pt> = kept.iter().map(|&k| loops[k]).collect();
+        let (left, _) = area_of(&few);
+        if own < 5.0 * local.least(middle) && left.abs() > 0.3 * area.abs() {
+            let k = (area / left).abs().sqrt();
+            for p in &mut few {
+                *p = [0, 1].map(|i| middle[i] + k * (p[i] - middle[i]));
+            }
+        }
+        out.extend(few.windows(2).map(|w| Curve::Line { a: w[0], b: w[1] }));
     }
     out
 }
 
-/// The points between two that a line does not come within [`OFF`] of.
-fn fewer(p: &[Pt], (a, b): (usize, usize), kept: &mut Vec<usize>) {
+/// Area and middle of a closed run of points.
+fn area_of(p: &[Pt]) -> (f64, Pt) {
+    let (mut a, mut m) = (0.0, [0.0; 2]);
+    for w in p.windows(2) {
+        let (u, v) = (sub(w[0], p[0]), sub(w[1], p[0]));
+        let x = 0.5 * cross(u, v);
+        a += x;
+        for i in 0..2 {
+            m[i] += x * (u[i] + v[i]) / 3.0;
+        }
+    }
+    if a == 0.0 {
+        return (0.0, p[0]);
+    }
+    (a, [0, 1].map(|i| p[0][i] + m[i] / a))
+}
+
+/// The points between two that a line does not come close to.
+fn fewer(p: &[Pt], (a, b): (usize, usize), near: &dyn Fn(Pt) -> f64, kept: &mut Vec<usize>) {
     let mut stack = vec![(a, b)];
     while let Some((a, b)) = stack.pop() {
         let d = sub(p[b], p[a]);
         let l = d[0].hypot(d[1]).max(1e-12);
         let off = |i: usize| (cross(sub(p[i], p[a]), d) / l).abs();
         match (a + 1..b).max_by(|&i, &j| off(i).total_cmp(&off(j))) {
-            Some(i) if off(i) > OFF => stack.extend([(i, b), (a, i)]),
+            Some(i) if off(i) > near(p[i]) => stack.extend([(i, b), (a, i)]),
             _ => kept.push(b),
         }
     }
@@ -140,35 +169,41 @@ impl Layers {
 
     /// The widest triangle without copper on layer `l` that tells the field
     /// between two planes.
-    fn widest(&self, l: usize) -> f64 {
+    #[must_use]
+    pub fn widest(&self, l: usize) -> f64 {
         let beside = [l.checked_sub(1), Some(l)].into_iter().flatten();
         let heights = beside.filter_map(|c| self.cavities.get(c).map(|s| s.h));
         2.5 * heights.fold(f64::INFINITY, f64::min)
     }
 
-    /// Whether a triangle has no copper on any layer and is too wide for the
-    /// field between them to be told.
+    /// The size a triangle must have at an edge between copper and none, if
+    /// it is wider and its place asks for the detail.
     #[must_use]
-    pub fn is_through(&self, (plan, missing): (&Plan, &[Vec<bool>]), t: usize) -> bool {
-        let least = (0..self.len()).map(|l| self.widest(l)).fold(f64::INFINITY, f64::min);
-        missing.iter().all(|m| m[t]) && plan.area[t] > 0.43 * least * least
-    }
-
-    /// The size a triangle must have where some layers have copper and others
-    /// not, if it is wider.
-    #[must_use]
-    pub fn too_wide(&self, (plan, missing): (&Plan, &[Vec<bool>]), t: usize) -> Option<f64> {
-        if missing.iter().all(|m| m[t]) {
-            return None;
-        }
-        let open = (0..self.len()).filter(|&l| missing[l][t]);
-        let least = open.map(|l| self.widest(l)).fold(f64::INFINITY, f64::min);
+    pub fn too_wide(
+        &self,
+        (plan, missing): (&Plan, &[Vec<bool>]),
+        local: &Local,
+        t: usize,
+    ) -> Option<f64> {
+        let least = (0..self.len())
+            .filter(|&l| missing[l][t] && plan.t2e[t].iter().any(|&e| {
+                let o = plan.e2t[e as usize];
+                o.iter().any(|&o| o != NONE && !missing[l][o as usize])
+            }))
+            .map(|l| self.widest(l))
+            .fold(f64::INFINITY, f64::min);
+        let least = least.max(local.least(plan.centre(t)));
         (plan.area[t] > 0.75 * least * least).then_some(least)
     }
 
     /// The copper edges of each layer.
     #[must_use]
-    pub fn edges(&self, conductors: &[Conductor], threads: usize) -> Vec<Vec<Curve>> {
+    pub fn edges(
+        &self,
+        conductors: &[Conductor],
+        local: &Local,
+        threads: usize,
+    ) -> Vec<Vec<Curve>> {
         let scale = scale_of(conductors);
         let all: Vec<usize> = (0..conductors.len()).collect();
         let one = |&k: &usize| {
@@ -181,7 +216,7 @@ impl Layers {
         let found = crate::kernel::cut::par_map_items(&all, threads, &one);
         let mut out = vec![Vec::new(); self.len()];
         for (k, c) in found.into_iter().enumerate() {
-            out[self.of[k]].extend(simpler(&c));
+            out[self.of[k]].extend(simpler(&c, local));
         }
         out
     }
