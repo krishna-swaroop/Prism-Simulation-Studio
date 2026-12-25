@@ -39,5 +39,6 @@ pub mod pads;
 pub mod perforation;
 pub mod policy;
 pub mod rail;
+pub mod sheet;
 pub mod solve;
 pub mod terms;

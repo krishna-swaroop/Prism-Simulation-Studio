@@ -12,6 +12,7 @@ use crate::kernel::curve::bbox_union;
 use crate::material::wall_impedance;
 use crate::padpath::solve_all;
 use crate::policy::{COPPER_SIGMA, PLATING_M};
+use crate::sheet;
 use crate::solve::{Column, Operator, tie};
 use sim_numerics::Complex64;
 use sim_numerics::matrix::CMatrix;
@@ -96,16 +97,30 @@ pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
         .with_holes(&holes, hole_terms)
         .with_slots(&slots, slot_terms)
         .with_rims(rim_terms);
+    let z = sys.sweep(&columns, freqs, s.threads).map_err(text)?;
+    let z = from_pads(m, z, (freqs, s.threads))?;
+    Ok(Outcome {
+        parts: m.parts.iter().map(|p| p.0.clone()).collect(),
+        z,
+        unknowns: sys.n(),
+        elements,
+        left_open: slots.left_open,
+        worst_circle: on_ports.into_iter().chain(on_barrels).fold(1.0, f64::min),
+    })
+}
+
+/// The chains' matrix with what lies above the first plane, by part.
+fn from_pads(
+    m: &Model,
+    z: Vec<CMatrix>,
+    (freqs, threads): (&[f64], usize),
+) -> Result<Vec<CMatrix>, String> {
     let nodes: Vec<Vec<usize>> = m.parts.iter().map(|p| p.1.clone()).collect();
     let paths: Vec<_> = m.zones.iter().map(|z| &z.path).collect();
-    let above = solve_all(&paths, s.threads)?;
-    let z = sys
-        .sweep(&columns, freqs, s.threads)
-        .map_err(text)?
-        .iter()
+    let above = solve_all(&paths, threads)?;
+    z.into_iter()
         .zip(freqs)
-        .map(|(z, f)| {
-            let mut z = z.clone();
+        .map(|(mut z, f)| {
             let wall = wall_impedance(PLATING_M, COPPER_SIGMA, std::f64::consts::TAU * f);
             for (c, squares) in port_walls(m).into_iter().enumerate() {
                 z.set(c, c, z.get(c, c) + wall * squares);
@@ -120,14 +135,106 @@ pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
             }
             tie(&z, &nodes)
         })
-        .collect::<Result<_, _>>()?;
+        .collect()
+}
+
+/// The impedance of a model of [`crate::board::plain`] between its parts, by
+/// closed planes and the field of what they lack ([`sheet`]).
+///
+/// # Errors
+/// A mesh, system or solve that fails, named.
+pub fn run_sheet(
+    m: &Model,
+    (sizes, reach, threads): (sheet::plan::Sizes, f64, usize),
+    freqs: &[f64],
+) -> Result<Outcome, String> {
+    let show = std::env::var_os("TIMES").is_some();
+    let t0 = std::time::Instant::now();
+    let tell = |what: &str| {
+        if show {
+            eprintln!("{:8.2} s {what}", t0.elapsed().as_secs_f64());
+        }
+    };
+    let layers = sheet::layers::Layers::new(&m.planes, &m.gaps)?;
+    let edges = layers.edges(&m.conductors, threads);
+    tell("copper edges");
+    let mut circles: Vec<_> = m.posts.iter().map(|p| (p.centre, p.r)).collect();
+    circles.extend(m.stitches.iter().map(|s| (s.post.centre, s.post.r)));
+    circles.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    circles.dedup_by(|a, b| a.0 == b.0);
+    let ring = |p: &MlPost| {
+        circles
+            .iter()
+            .position(|c| c.0 == p.centre)
+            .ok_or("a barrel without a circle")
+    };
+    let mut more: Vec<([f64; 2], f64)> = Vec::new();
+    let (plan, missing) = loop {
+        let plan = sheet::plan::Plan::new(&edges, &circles, &more, sizes)?;
+        let missing = layers.missing(&plan, &m.conductors);
+        // where a layer has no copper, cells no wider than its cavities let
+        // the field between two planes be told
+        let before = more.len();
+        for t in 0..plan.t.len() {
+            if let Some(size) = layers.too_wide((&plan, &missing), t) {
+                more.push((plan.centre(t), size));
+            }
+        }
+        tell(&format!("{} triangles", plan.t.len()));
+        if more.len() == before {
+            break (plan, missing);
+        }
+    };
+    let sys = sheet::system::System::new((&plan, &layers, &missing), (reach, threads));
+    let (groups, most, sparse) = sys.sizes();
+    tell(&format!(
+        "{} unknowns, {groups} openings of up to {most} edges, {sparse} edges besides",
+        sys.n()
+    ));
+    let span = |p: &MlPost| (layers.of[p.upper], layers.of[p.lower]);
+    let barrels = m
+        .stitches
+        .iter()
+        .map(|s| {
+            let squares = s.length / (std::f64::consts::TAU * s.post.r);
+            Ok((
+                sys.on_ring(ring(&s.post)?, span(&s.post), 1.0),
+                squares,
+                s.plating,
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let columns = m
+        .chains
+        .iter()
+        .map(|chain| {
+            let mut all = Vec::new();
+            for &(p, sign) in chain {
+                let p = &m.posts[p];
+                all.extend(sys.on_ring(ring(p)?, span(p), sign));
+            }
+            Ok(all)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let strips = m.strips.iter().map(|(&c, s)| {
+        let strip = sheet::system::Strip {
+            layer: layers.of[s.on],
+            ends: (s.from, s.to),
+            width: s.width,
+        };
+        (c, strip)
+    });
+    let op = sys.operator(&barrels, (columns, &strips.collect()))?;
+    tell(&format!("{} entries", op.pattern.nnz_lower()));
+    let z = op.sweep(freqs)?;
+    tell("solved");
     Ok(Outcome {
         parts: m.parts.iter().map(|p| p.0.clone()).collect(),
-        z,
+        z: from_pads(m, z, (freqs, threads))?,
         unknowns: sys.n(),
-        elements,
-        left_open: slots.left_open,
-        worst_circle: on_ports.into_iter().chain(on_barrels).fold(1.0, f64::min),
+        elements: plan.t.len(),
+        left_open: 0,
+        worst_circle: 1.0,
     })
 }
 

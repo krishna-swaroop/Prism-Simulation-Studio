@@ -22,7 +22,13 @@ fn main() -> Result<(), String> {
     };
     let bytes = std::fs::read(bundle).map_err(|e| e.to_string())?;
     let parts: Vec<String> = parts.split(',').map(str::to_string).collect();
-    let mut m = ac_pdn::board::model(&bytes, (rail, reference), &parts)?;
+    // SHEET=edge,margin,reach,steps,away (mm): closed planes and what they lack
+    let sheet = std::env::var("SHEET").ok();
+    let mut m = if sheet.is_some() {
+        ac_pdn::board::plain(&bytes, (rail, reference), &parts)?
+    } else {
+        ac_pdn::board::model(&bytes, (rail, reference), &parts)?
+    };
     if thick {
         m.gaps
             .iter_mut()
@@ -36,7 +42,20 @@ fn main() -> Result<(), String> {
         h_near: num(near)? * 1e-3,
         threads: threads.min(6),
     };
-    let r = ac_pdn::rail::run(&m, s, &freqs)?;
+    let r = if let Some(v) = sheet {
+        let v: Vec<f64> = v.split(',').map(num).collect::<Result<_, _>>()?;
+        let sizes = ac_pdn::sheet::plan::Sizes {
+            largest: s.h,
+            edge: v[0] * 1e-3,
+            margin: v[1] * 1e-3,
+            steps: v[3] as i64,
+            away: v[4],
+            across: v.get(5).copied().unwrap_or(3.0),
+        };
+        ac_pdn::rail::run_sheet(&m, (sizes, v[2] * 1e-3, s.threads), &freqs)?
+    } else {
+        ac_pdn::rail::run(&m, s, &freqs)?
+    };
     println!(
         "{:?} planes {:?} posts {} unknowns {} elements {} circle {:.4} {:.2} s",
         r.parts,

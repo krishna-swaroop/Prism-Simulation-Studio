@@ -47,6 +47,9 @@ pub struct Model {
     /// Each part and its chains, tied at one voltage.
     pub parts: Vec<(String, Vec<usize>)>,
     pub stitches: Vec<Stitch>,
+    /// Parts across the gap between two pieces of copper of one layer, by
+    /// chain, whose posts are then none.
+    pub strips: BTreeMap<usize, Strip>,
     /// The bridged holes ([`Model::bridge_holes`]).
     pub columns: Vec<crate::perforation::Column>,
     /// The bridged openings that are not round.
@@ -56,6 +59,16 @@ pub struct Model {
     /// The parts whose pads and barrels above the first plane are left out,
     /// and why.
     pub bare: Vec<(String, String)>,
+}
+
+/// The current of a part across a layer's gap: from pad to pad, `width` wide.
+#[derive(Clone, Copy, Debug)]
+pub struct Strip {
+    /// A conductor of the layer.
+    pub on: usize,
+    pub from: Pt,
+    pub to: Pt,
+    pub width: f64,
 }
 
 /// A drilled barrel: what it is made of and which conductors it meets.
@@ -332,10 +345,24 @@ mod board_region {
 /// # Errors
 /// The bundle, a net without a plane, or a part whose barrels cross no
 /// cavity between the two nets.
-pub fn model(
+pub fn model(bundle: &[u8], nets: (&str, &str), parts: &[String]) -> Result<Model, String> {
+    let mut m = build(bundle, nets, (parts, false))?;
+    m.bridge_holes();
+    Ok(m)
+}
+
+/// The same with the copper as it is, for [`crate::sheet`].
+///
+/// # Errors
+/// As [`model`].
+pub fn plain(bundle: &[u8], nets: (&str, &str), parts: &[String]) -> Result<Model, String> {
+    build(bundle, nets, (parts, true))
+}
+
+fn build(
     bundle: &[u8],
     (rail, reference): (&str, &str),
-    parts: &[String],
+    (parts, plain): (&[String], bool),
 ) -> Result<Model, String> {
     let bundle = prism_bundle::EngineBundle::open(bundle).map_err(|e| e.to_string())?;
     let board = cell::source::Board::of(&bundle)?;
@@ -356,7 +383,7 @@ pub fn model(
         reference,
     };
     let m = cell::padports::rail_model(&board, &nets, &groups, MIN_HOLE)?;
-    let planes: BTreeSet<usize> = (0..m.layers.len())
+    let mut planes: BTreeSet<usize> = (0..m.layers.len())
         .filter(|&k| is_plane(&m.conductors[k]))
         .collect();
     for net in [rail, reference] {
@@ -376,7 +403,22 @@ pub fn model(
             Conductor::new(kept.map(|(s, _)| s.clone()).collect())
         })
         .collect();
+    let mut whole = whole;
     let mut bars = barrels(&m);
+    if plain {
+        // the layer of a part in a pour, with all its copper
+        for port in &m.pad_ports {
+            let pads = || port.plus.iter().chain(&port.minus);
+            if pads().any(|(k, pad)| reached((&bars, &conductors, &parts), *k, pad).1) {
+                let on = |k: usize| pads().any(|p| m.layers[p.0].0 == m.layers[k].0);
+                for k in (0..m.layers.len()).filter(|&k| on(k)) {
+                    planes.insert(k);
+                    whole[k] = conductors[k].clone();
+                }
+            }
+        }
+    }
+    let planes = planes;
     for b in &mut bars {
         let met = b.meets.keys().copied();
         b.planes = met
@@ -396,6 +438,8 @@ pub fn model(
         chains: Vec::new(),
         ends: Vec::new(),
         index: BTreeMap::new(),
+        strips: BTreeMap::new(),
+        plain,
     };
     let copper = Copper {
         layers: &m.layers,
@@ -422,6 +466,7 @@ pub fn model(
         named.push((port.name.clone(), chains));
     }
     let (posts, chains, discs) = (build.posts, build.chains, build.discs);
+    let strips = build.strips;
     let new: BTreeMap<usize, usize> = planes.iter().enumerate().map(|(n, &k)| (k, n)).collect();
     let post = |p: MlPost| MlPost {
         upper: new[&p.upper],
@@ -438,7 +483,12 @@ pub fn model(
         );
         Conductor::new(solids)
     });
-    let mut model = Model {
+    let strip = |(c, s): (usize, Strip)| {
+        let on = new[&s.on];
+        (c, Strip { on, ..s })
+    };
+    Ok(Model {
+        strips: strips.into_iter().map(strip).collect(),
         planes: planes.iter().map(|&k| m.layers[k].clone()).collect(),
         conductors: closed.collect(),
         gaps: m
@@ -459,9 +509,7 @@ pub fn model(
         openings: Vec::new(),
         zones,
         bare,
-    };
-    model.bridge_holes();
-    Ok(model)
+    })
 }
 
 fn stitches(bars: &[Barrel], new: &BTreeMap<usize, usize>) -> Vec<Stitch> {
@@ -505,6 +553,8 @@ struct Builder<'a> {
     ends: Vec<End>,
     /// The chain of a barrel toward a conductor, once built.
     index: BTreeMap<(usize, usize), usize>,
+    strips: BTreeMap<usize, Strip>,
+    plain: bool,
 }
 
 impl Builder<'_> {
@@ -542,6 +592,12 @@ impl Builder<'_> {
             pads.iter().map(one).collect()
         };
         let (plus, minus) = (reach(&port.plus), reach(&port.minus));
+        if self.plain && plus.iter().chain(&minus).any(|p| p.pour) {
+            let chains = self.across((&plus, &minus));
+            if !chains.is_empty() {
+                return Ok((chains, (plus, minus)));
+            }
+        }
         let mut ends = (plus, minus);
         for (end, sign) in [(reference, 1.0), (rail, -1.0)] {
             let mut chains: Vec<usize> = Vec::new();
@@ -643,6 +699,53 @@ impl Builder<'_> {
             });
             self.chains.push(chain);
             out.push(self.chains.len() - 1);
+        }
+        out
+    }
+
+    /// The chains of a part on a layer with pours: strips of current from
+    /// each pad to the nearest of the other net, without a loop among them.
+    fn across(&mut self, (plus, minus): (&[Reach], &[Reach])) -> Vec<usize> {
+        let at = |r: &Reach| [0, 1].map(|k| 0.5 * (r.bounds[0][k] + r.bounds[1][k]));
+        let slice = |r: &Reach| &self.layers[r.on].0;
+        let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
+        for (i, p) in plus.iter().enumerate() {
+            for (j, q) in minus.iter().enumerate() {
+                if slice(p) == slice(q) {
+                    pairs.push((dist(at(p), at(q)), i, j));
+                }
+            }
+        }
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut group: Vec<usize> = (0..plus.len() + minus.len()).collect();
+        let mut out = Vec::new();
+        for (_, i, j) in pairs {
+            let (a, b) = (group[i], group[plus.len() + j]);
+            // a pad that has its neighbour needs no other
+            let alone = |n: usize| group.iter().filter(|g| **g == n).count() == 1;
+            if a == b || !(alone(a) || alone(b)) {
+                continue;
+            }
+            let (from, to) = (at(&plus[i]), at(&minus[j]));
+            let d = [to[0] - from[0], to[1] - from[1]];
+            let l = d[0].hypot(d[1]);
+            // a pad's extent across the current
+            let wide = |r: &Reach| {
+                let s = [0, 1].map(|k| r.bounds[1][k] - r.bounds[0][k]);
+                (s[0] * d[1] / l).abs().max((s[1] * d[0] / l).abs())
+            };
+            let width = wide(&plus[i]).min(wide(&minus[j]));
+            group.iter_mut().filter(|g| **g == b).for_each(|g| *g = a);
+            let on = plus[i].on;
+            self.ends.push(End {
+                barrel: usize::MAX,
+                plane: on,
+                next: on,
+                hole: 0.0,
+            });
+            out.push(self.chains.len());
+            self.strips.insert(self.chains.len(), Strip { on, from, to, width });
+            self.chains.push(Vec::new());
         }
         out
     }
