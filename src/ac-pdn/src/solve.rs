@@ -117,6 +117,7 @@ impl<'a> Operator<'a> {
                 let y = |g: usize| self.gaps[g].stack.h / self.gaps[g].stack.series(w);
                 Complex64::new(0.0, w * MU0) * y(i) * y(j)
             }
+            Weight::Slot(slots::Part::Left(g)) => self.gaps[g].stack.series(w).inv(),
             Weight::Slot(slots::Part::Open(g)) => {
                 let b = self
                     .slots

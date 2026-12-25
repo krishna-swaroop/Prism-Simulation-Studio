@@ -48,6 +48,8 @@ pub enum Part {
     Shunt(usize),
     /// A cavity's stiffness under the openings, removed.
     Open(usize),
+    /// The same under the openings too large to solve, at every frequency.
+    Left(usize),
 }
 
 /// One dense term: rows are the unknowns of the first cavity, columns of the
@@ -68,7 +70,14 @@ pub struct Slots {
     /// Per cavity, the traces of what the openings take from its stiffness
     /// and of that stiffness under them.
     traces: BTreeMap<usize, [f64; 2]>,
+    /// Entries of [`Part::Left`], `(cavity, row, column, value)`.
+    left: Vec<(usize, u32, u32, f64)>,
+    /// Openings left open: their system would be too large.
+    pub left_open: usize,
 }
+
+/// Unknowns one group of openings may join: their terms are dense.
+const MOST_JOINED: usize = 4000;
 
 type Cell = (i32, i32);
 
@@ -106,6 +115,8 @@ impl Slots {
             let x = x?;
             out.joined.extend(x.joined);
             out.blocks.extend(x.blocks);
+            out.left.extend(x.left);
+            out.left_open += x.left_open;
             for (g, t) in x.traces {
                 let sum = out.traces.entry(g).or_default();
                 *sum = [sum[0] + t[0], sum[1] + t[1]];
@@ -146,6 +157,11 @@ impl Slots {
                 }
             }
         }
+        for &(g, a, b, v) in &self.left {
+            out.entry(Part::Left(g))
+                .or_insert_with(|| TermBuilder::new(Arc::clone(pattern)))
+                .add(a as usize, b as usize, v)?;
+        }
         Ok(out.into_iter().map(|(p, t)| (p, t.finish())).collect())
     }
 }
@@ -168,6 +184,29 @@ impl Slots {
         let now = (one + m2 * ((1.0 - s) / s)).inv();
         (one - now) / (1.0 - s)
     }
+}
+
+/// How many unknowns of a chain's cavities lie under some points.
+fn joins(
+    core: &Core,
+    piece: &HashMap<(u32, u32), u32>,
+    c: &MlConstraint,
+    (chain, points): (&[usize], &[Vec<(u32, Pt, f64)>]),
+) -> usize {
+    let mut elems: Vec<u32> = points.iter().flatten().map(|p| p.0).collect();
+    elems.sort_unstable();
+    elems.dedup();
+    let one = |&g: &usize| {
+        let here = elems.iter().filter_map(|&e| piece.get(&(g as u32, e)));
+        let mut fs: Vec<u32> = here
+            .flat_map(|&k| local_basis(c, &core.pieces[k as usize]))
+            .map(|x| x.0)
+            .collect();
+        fs.sort_unstable();
+        fs.dedup();
+        fs.len()
+    };
+    chain.iter().map(one).sum()
 }
 
 /// Of a cavity's stiffness under openings in both its planes, what is taken
@@ -459,7 +498,7 @@ impl Group<'_> {
             ]
             .map(|x| x.copied())
         };
-        let mut q = self.flux(&open, &around, (&chain, gaps), (nc, ne));
+        let mut q = Mat::<f64>::zeros(ne, ne);
         // the cavities' own part, and what drives it
         let mut cols: Vec<BTreeMap<u32, usize>> = vec![BTreeMap::new(); chain.len()];
         let mut drive: Vec<Vec<(usize, usize, f64)>> = vec![Vec::new(); chain.len()];
@@ -470,6 +509,34 @@ impl Group<'_> {
         let points: Vec<Vec<(u32, Pt, f64)>> =
             all.iter().map(|&x| at.over(core, corner(x), a)).collect();
         let lost = self.lost((&chain, gaps));
+        if joins(core, &at.piece, c, (&chain, &points)) > MOST_JOINED {
+            for &g in &chain {
+                let planes = [gaps[g].upper, gaps[g].lower];
+                let mut sum: HashMap<(u32, u32), f64> = HashMap::new();
+                for (x, points) in all.iter().zip(&points) {
+                    let is_open = |p| open.get(p).is_some_and(|m| m.contains_key(x));
+                    if !planes.iter().any(is_open) {
+                        continue;
+                    }
+                    for &(elem, p, area) in points {
+                        let found = sample((core, c, at), &mut known, (g, elem), p);
+                        let Some((share, u)) = found else { continue };
+                        for (f, d) in &u {
+                            for (k, w) in u.iter().filter(|(k, _)| f <= k) {
+                                *sum.entry((*f, *k)).or_default() -=
+                                    KEPT * area * share * (d[0] * w[0] + d[1] * w[1]);
+                            }
+                        }
+                    }
+                }
+                let mut sum: Vec<_> = sum.into_iter().collect();
+                sum.sort_unstable_by_key(|x| x.0);
+                out.left
+                    .extend(sum.into_iter().map(|((a, b), v)| (g, a, b, v)));
+            }
+            out.left_open = self.openings.len();
+            return Ok(out);
+        }
         for (n, &g) in chain.iter().enumerate() {
             let h = gaps[g].stack.h;
             for (&(i, j), points) in all.iter().zip(&points) {
@@ -535,6 +602,17 @@ impl Group<'_> {
                 }
             }
         }
+        let names: Vec<Vec<u32>> = cols
+            .iter()
+            .map(|m| {
+                let mut v = vec![0; m.len()];
+                for (&f, &k) in m {
+                    v[k] = f;
+                }
+                v
+            })
+            .collect();
+        q += self.flux(&open, &around, (&chain, gaps), (nc, ne));
         let dense = |n: usize, m: usize, v: &[(usize, usize, f64)]| {
             let mut x = Mat::<f64>::zeros(n, m);
             for &(i, j, v) in v {
@@ -557,16 +635,6 @@ impl Group<'_> {
         let y: Vec<Mat<f64>> = x
             .iter()
             .map(|x| half_solve(factor.L(), x, threads))
-            .collect();
-        let names: Vec<Vec<u32>> = cols
-            .iter()
-            .map(|m| {
-                let mut v = vec![0; m.len()];
-                for (&f, &k) in m {
-                    v[k] = f;
-                }
-                v
-            })
             .collect();
         let mut joined: Vec<u32> = names.iter().flatten().copied().collect();
         joined.sort_unstable();

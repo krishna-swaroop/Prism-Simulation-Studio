@@ -47,6 +47,9 @@ fn main() -> Result<(), String> {
         r.worst_circle,
         t0.elapsed().as_secs_f64()
     );
+    if r.left_open > 0 {
+        println!("left open: {} openings", r.left_open);
+    }
     if let Some(out) = rest.first() {
         let mut f = std::fs::File::create(out).map_err(|e| e.to_string())?;
         let n = r.parts.len();

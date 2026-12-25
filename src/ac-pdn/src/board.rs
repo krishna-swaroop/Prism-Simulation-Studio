@@ -491,9 +491,26 @@ impl Builder<'_> {
             }
             ends = (ends.1, ends.0);
         }
+        let side = |net: &str, reach: &[Reach]| {
+            let at = |r: &Reach| {
+                let (slice, _) = &self.layers[r.on];
+                let pour = if self.planes.contains(&r.on) {
+                    ", in a pour"
+                } else {
+                    ""
+                };
+                format!("{slice}{pour}, {} barrels", r.barrels.len())
+            };
+            let mut all: Vec<String> = reach.iter().map(at).collect();
+            all.sort_unstable();
+            all.dedup();
+            format!("{net} pads on {}", all.join("; "))
+        };
         Err(format!(
-            "{}: no barrel of the part crosses a cavity between {rail} and {reference}",
-            port.name
+            "{}: no barrel of the part crosses a cavity between {rail} and {reference} ({}; {})",
+            port.name,
+            side(rail, &ends.0),
+            side(reference, &ends.1),
         ))
     }
 

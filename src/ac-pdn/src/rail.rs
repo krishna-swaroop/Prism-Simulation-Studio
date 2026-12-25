@@ -35,6 +35,9 @@ pub struct Outcome {
     pub z: Vec<CMatrix>,
     pub unknowns: usize,
     pub elements: usize,
+    /// Openings that are not round and too large to bridge: taken as open,
+    /// which reads their loops high.
+    pub left_open: usize,
     /// Worst share of a port or barrel circle that bounds its gap (1: all).
     pub worst_circle: f64,
 }
@@ -127,6 +130,7 @@ pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
         z,
         unknowns: sys.n(),
         elements,
+        left_open: slots.left_open,
         worst_circle: on_ports.into_iter().chain(on_barrels).fold(1.0, f64::min),
     })
 }
