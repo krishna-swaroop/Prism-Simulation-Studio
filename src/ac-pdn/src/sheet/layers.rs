@@ -217,6 +217,79 @@ impl Layers {
         2.5 * heights.fold(f64::INFINITY, f64::min)
     }
 
+    /// Points where copper of two nets meets on one layer, which would join
+    /// them: `(layer, point)`.
+    #[must_use]
+    pub fn touching(
+        &self,
+        (plan, missing): (&Plan, &[Vec<bool>]),
+        (conductors, planes): (&[Conductor], &[(String, String)]),
+    ) -> Vec<(usize, Pt)> {
+        let mut out = Vec::new();
+        for (l, missing) in missing.iter().enumerate() {
+            // per vertex on a copper edge, the net of its copper
+            let mut net: BTreeMap<u32, usize> = BTreeMap::new();
+            for e in (0..plan.edges.len()).filter(|&e| plan.rim[e]) {
+                for t in plan.e2t[e] {
+                    if t == NONE || missing[t as usize] {
+                        continue;
+                    }
+                    let p = plan.centre(t as usize);
+                    let mine = (0..conductors.len())
+                        .find(|&k| self.of[k] == l && conductors[k].contains(p));
+                    let Some(k) = mine else { continue };
+                    for v in plan.edges[e] {
+                        let first = *net.entry(v).or_insert(k);
+                        if planes[first].1 != planes[k].1 {
+                            out.push((l, plan.p[v as usize]));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Takes copper out of `missing`'s layers that nothing joins to the rest:
+    /// `held` are the vertices and points per layer where a barrel lands or a
+    /// part stands.
+    pub fn drop_loose(plan: &Plan, missing: &mut [Vec<bool>], held: &[(Vec<u32>, Vec<Pt>)]) {
+        for (missing, (vertices, points)) in missing.iter_mut().zip(held) {
+            let mut on = vec![false; plan.p.len()];
+            vertices.iter().for_each(|&v| on[v as usize] = true);
+            let inside = |t: usize| {
+                let p = plan.corners(t);
+                points.iter().any(|&x| {
+                    (0..3).all(|k| cross(sub(p[(k + 1) % 3], p[k]), sub(x, p[k])) >= -1e-15)
+                })
+            };
+            let mut seen = missing.clone();
+            for first in 0..plan.t.len() {
+                if seen[first] {
+                    continue;
+                }
+                seen[first] = true;
+                let (mut piece, mut k, mut kept) = (vec![first], 0, false);
+                while k < piece.len() {
+                    let t = piece[k];
+                    k += 1;
+                    kept |= plan.t[t].iter().any(|&v| on[v as usize]) || inside(t);
+                    for e in plan.t2e[t] {
+                        for o in plan.e2t[e as usize] {
+                            if o != NONE && !seen[o as usize] {
+                                seen[o as usize] = true;
+                                piece.push(o as usize);
+                            }
+                        }
+                    }
+                }
+                if !kept {
+                    piece.into_iter().for_each(|t| missing[t] = true);
+                }
+            }
+        }
+    }
+
     /// The size a triangle must have at an edge between copper and none, if
     /// it is wider and its place asks for the detail.
     #[must_use]

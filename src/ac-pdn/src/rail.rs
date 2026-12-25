@@ -138,6 +138,9 @@ fn from_pads(
         .collect()
 }
 
+/// Distance from the parts within which open space is felt as far as asked (m).
+const NEAR: f64 = 3e-3;
+
 /// The impedance of a model of [`crate::board::plain`] between its parts, by
 /// closed planes and the field of what they lack ([`sheet`]).
 ///
@@ -172,7 +175,7 @@ pub fn run_sheet(
             .ok_or("a barrel without a circle")
     };
     let mut more: Vec<([f64; 2], f64)> = Vec::new();
-    let (plan, missing) = loop {
+    let (plan, mut missing) = loop {
         let plan = sheet::plan::Plan::new(&edges, &circles, &more, &sizes)?;
         let missing = layers.missing(&plan, &m.conductors);
         // where a layer has no copper, cells no wider than its cavities let
@@ -188,6 +191,49 @@ pub fn run_sheet(
             break (plan, missing);
         }
     };
+    let touching = layers.touching((&plan, &missing), (&m.conductors, &m.planes));
+    if show {
+        tell(&format!(
+            "{} points where nets touch {:?}",
+            touching.len(),
+            &touching[..touching.len().min(3)]
+        ));
+    }
+    if show {
+        let mut n = 0;
+        let mut at = Vec::new();
+        for l in 0..layers.len() {
+            for t in (0..plan.t.len()).filter(|&t| !missing[l][t]) {
+                let c = plan.centre(t);
+                let mut nets: Vec<&str> = (0..m.conductors.len())
+                    .filter(|&k| layers.of[k] == l && m.conductors[k].contains(c))
+                    .map(|k| m.planes[k].1.as_str())
+                    .collect();
+                nets.dedup();
+                if nets.len() > 1 {
+                    n += 1;
+                    at.push((l, c.map(|x| (x * 1e5).round() / 100.0)));
+                }
+            }
+        }
+        tell(&format!("{n} triangles of two nets {:?}", &at[..at.len().min(4)]));
+    }
+    let mut held = vec![(Vec::new(), Vec::new()); layers.len()];
+    let posts = m.stitches.iter().map(|s| &s.post).chain(&m.posts);
+    for p in posts {
+        for k in [p.upper, p.lower] {
+            held[layers.of[k]].0.extend(&plan.rings[ring(p)?]);
+        }
+    }
+    for s in m.strips.values() {
+        held[layers.of[s.on]].1.extend([s.from, s.to]);
+    }
+    sheet::layers::Layers::drop_loose(&plan, &mut missing, &held);
+    // far from the parts the openings' own detail matters less, and so does
+    // what they feel of each other through the air
+    let reach = (0..plan.t.len())
+        .map(|t| reach * (NEAR / local.distance(plan.centre(t))).min(1.0))
+        .collect();
     let sys = sheet::system::System::new((&plan, &layers, &missing), (reach, threads));
     let (groups, most, sparse) = sys.sizes();
     tell(&format!(

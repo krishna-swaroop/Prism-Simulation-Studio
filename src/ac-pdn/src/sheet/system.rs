@@ -128,17 +128,15 @@ pub struct System<'a> {
     /// Per cavity and vertex, the voltage's unknown.
     voltage: Vec<Vec<u32>>,
     groups: Vec<Group>,
-    /// Edges whose field in the top layer is taken as zero: where no layer
-    /// has copper, one potential in all of them does nothing, so a tree of
-    /// edges from the copper to each such vertex carries none.
+    /// Edges whose field in the top layer is taken as zero ([`Self::tree`]).
     idle: Vec<bool>,
     /// Per layer and triangle.
     state: Vec<Vec<State>>,
     /// Unknowns of the edges that are in the sparse system.
     edge: HashMap<(usize, u32), u32>,
     n: usize,
-    /// How far open space is felt (m).
-    reach: f64,
+    /// How far open space is felt from each triangle (m).
+    reach: Vec<f64>,
     threads: usize,
 }
 
@@ -173,7 +171,7 @@ impl<'a> System<'a> {
     #[must_use]
     pub fn new(
         (plan, layers, missing): (&'a Plan, &'a Layers, &'a [Vec<bool>]),
-        (reach, threads): (f64, usize),
+        (reach, threads): (Vec<f64>, usize),
     ) -> Self {
         let (nl, nt, nv) = (layers.len(), plan.t.len(), plan.p.len());
         let mut copper = vec![vec![false; nv]; nl];
@@ -212,8 +210,7 @@ impl<'a> System<'a> {
             threads,
         };
         out.state = out.states(&copper);
-        let bare: Vec<bool> = (0..nv).map(|v| (0..nl).all(|l| !copper[l][v])).collect();
-        out.idle = out.tree(&bare);
+        out.idle = out.tree();
         out.group();
         out
     }
@@ -251,19 +248,19 @@ impl<'a> System<'a> {
             }
         }
         // where a layer goes with the copper above beside where it goes with
-        // that below, it would join the two
-        for state in &mut out {
-            let mut way = vec![[false; 2]; self.plan.p.len()];
+        // that below, it would join the two; and a corner with copper below
+        // it has that one's potential
+        for (l, state) in out.iter_mut().enumerate() {
+            let mut below = vec![false; self.plan.p.len()];
             for t in 0..nt {
-                if let State::Follows(below) = state[t] {
-                    for v in self.plan.t[t] {
-                        way[v as usize][usize::from(below)] = true;
-                    }
+                let down = state[t] == State::Follows(true);
+                for v in self.plan.t[t].map(|v| v as usize) {
+                    below[v] |= down || (l + 1..nl).any(|k| copper[k][v]);
                 }
             }
             for t in 0..nt {
-                let both = |&v: &u32| way[v as usize] == [true; 2];
-                if matches!(state[t], State::Follows(_)) && self.plan.t[t].iter().any(both) {
+                let any = || self.plan.t[t].iter().any(|&v| below[v as usize]);
+                if state[t] == State::Follows(false) && any() {
                     state[t] = State::Near;
                 }
             }
@@ -295,39 +292,24 @@ impl<'a> System<'a> {
         }
     }
 
-    /// The edges by which the vertices `bare` are reached from the others.
-    fn tree(&self, bare: &[bool]) -> Vec<bool> {
+    /// Edges that join all the pieces copper falls into, and each vertex
+    /// without any, with no edge to spare: the potential of such a piece, the
+    /// same in all layers, does nothing by itself.
+    fn tree(&self) -> Vec<bool> {
         let edges = &self.plan.edges;
-        let mut at: Vec<Vec<u32>> = vec![Vec::new(); bare.len()];
-        let mut rim: Vec<u32> = Vec::new();
-        for (e, ends) in edges.iter().enumerate() {
-            if self.owner(0, e).is_some() {
-                ends.iter().for_each(|&v| at[v as usize].push(e as u32));
-            } else if self.plan.e2t[e][1] == NONE {
-                rim.extend(ends);
-            }
-        }
+        let nl = self.layers.len();
+        // one potential where some layer has no field along the edge
+        let mut up: Vec<u32> = (0..self.plan.p.len() as u32).collect();
         let mut idle = vec![false; edges.len()];
-        let mut seen: Vec<bool> = bare.iter().map(|b| !b).collect();
-        let mut queue: std::collections::VecDeque<u32> =
-            (0..bare.len() as u32).filter(|&v| !bare[v as usize]).collect();
-        while let Some(v) = queue.pop_front() {
-            for &e in &at[v as usize] {
-                let [a, b] = edges[e as usize];
-                let o = if a == v { b } else { a };
-                if seen[o as usize] {
+        for all in [false, true] {
+            for (e, &[a, b]) in edges.iter().enumerate() {
+                if (0..nl).all(|l| self.owner(l, e).is_some()) != all {
                     continue;
                 }
-                idle[e as usize] = true;
-                seen[o as usize] = true;
-                queue.push_back(o);
-                // the box's outline is one conductor
-                if rim.contains(&o) {
-                    for r in std::mem::take(&mut rim) {
-                        if !std::mem::replace(&mut seen[r as usize], true) {
-                            queue.push_back(r);
-                        }
-                    }
+                let (a, b) = (find(&mut up, a), find(&mut up, b));
+                if a != b {
+                    up[a.max(b) as usize] = a.min(b);
+                    idle[e] = all;
                 }
             }
         }
@@ -757,12 +739,13 @@ impl<'a> System<'a> {
         let short = 2.5 * self.layers.cavities.iter().map(|c| c.h).fold(0.0, f64::max);
         let short = short.max(cells.iter().map(|c| c.size).fold(0.0, f64::max));
         let key = |p: Pt, by: f64| ((p[0] / by).floor() as i64, (p[1] / by).floor() as i64);
+        let longest = self.reach.iter().copied().fold(0.0, f64::max);
         let mut near: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
         let mut open: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
         for (m, c) in cells.iter().enumerate() {
             near.entry(key(c.centre, short)).or_default().push(m as u32);
             if is_open(m) {
-                open.entry(key(c.centre, self.reach)).or_default().push(m as u32);
+                open.entry(key(c.centre, longest)).or_default().push(m as u32);
             }
         }
         let around = |grid: &HashMap<(i64, i64), Vec<u32>>, p: Pt, by: f64| -> Vec<u32> {
@@ -777,13 +760,18 @@ impl<'a> System<'a> {
                 let (l, t) = g.cells[m];
                 let mut others = around(&near, cells[m].centre, short);
                 if is_open(m) {
-                    others.extend(around(&open, cells[m].centre, self.reach));
+                    others.extend(around(&open, cells[m].centre, longest));
                     others.sort_unstable();
                     others.dedup();
                 }
                 for n in others.into_iter().map(|n| n as usize).filter(|&n| n >= m) {
                     let (k, s) = g.cells[n];
-                    let v = self.pair((l, t, &cells[m]), (k, s, &cells[n]), self.reach);
+                    let reach = self.reach[t as usize].min(self.reach[s as usize]);
+                    let d = crate::kernel::curve::dist(cells[m].centre, cells[n].centre);
+                    if d > reach.max(short) {
+                        continue;
+                    }
+                    let v = self.pair((l, t, &cells[m]), (k, s, &cells[n]), reach);
                     if v == 0.0 {
                         continue;
                     }
@@ -844,25 +832,29 @@ impl<'a> System<'a> {
             g.cells.iter().enumerate().map(to).collect::<Vec<f64>>()
         };
         let potential = par_map_items(&rows, threads, &one);
-        let potential = Mat::from_fn(rows.len(), rows.len(), |i, j| {
+        let mut potential = Mat::from_fn(rows.len(), rows.len(), |i, j| {
             0.5 * (potential[i][j] + potential[j][i])
         });
-        let mut half = Mat::<f64>::zeros(rows.len(), ne);
-        for (n, turns) in turns.iter().enumerate() {
-            for &(e, turn) in turns {
-                for m in 0..rows.len() {
-                    half[(m, e)] += turn * potential[(m, n)];
-                }
-            }
-        }
-        let mut q = Mat::<f64>::zeros(ne, ne);
-        for k in 0..ne {
-            for (m, turns) in turns.iter().enumerate() {
+        // Cᵀ G C
+        let of_edges = |potential: &Mat<f64>| {
+            let mut half = Mat::<f64>::zeros(rows.len(), ne);
+            for (n, turns) in turns.iter().enumerate() {
                 for &(e, turn) in turns {
-                    q[(e, k)] += turn * half[(m, k)];
+                    for m in 0..rows.len() {
+                        half[(m, e)] += turn * potential[(m, n)];
+                    }
                 }
             }
-        }
+            let mut q = Mat::<f64>::zeros(ne, ne);
+            for k in 0..ne {
+                for (m, turns) in turns.iter().enumerate() {
+                    for &(e, turn) in turns {
+                        q[(e, k)] += turn * half[(m, k)];
+                    }
+                }
+            }
+            q
+        };
         // the cavities
         let mut under: Vec<u32> = g.cells.iter().map(|x| x.1).collect();
         under.sort_unstable();
@@ -904,13 +896,22 @@ impl<'a> System<'a> {
             drive.iter().for_each(|&(i, j, v)| x[(i, j)] += v);
             drives.push(((between, h), names, x, series));
         }
-        for d in &drives {
-            q += &d.3;
+        let whole = |potential: &Mat<f64>| {
+            let mut q = of_edges(potential);
+            for d in &drives {
+                q += &d.3;
+            }
+            q
+        };
+        let mut q = whole(&potential);
+        if lower(&mut q).is_err() {
+            potential = positive(&potential)?;
+            q = whole(&potential);
+            lower(&mut q).map_err(|e| {
+                let p = self.plan.centre(g.cells[0].1 as usize).map(|x| x * 1e3);
+                format!("an opening at {p:?} mm: {e}")
+            })?;
         }
-        lower(&mut q).map_err(|e| {
-            let p = self.plan.centre(g.cells[0].1 as usize).map(|x| x * 1e3);
-            format!("an opening at {p:?} mm: {e}")
-        })?;
         // what drives it: the voltages of each cavity and the ports
         let wide: usize = drives.iter().map(|d| d.1.len()).sum();
         let mut loads: Vec<(usize, Vec<(usize, f64)>)> = Vec::new();
@@ -1370,6 +1371,19 @@ impl Loss {
     }
 }
 
+/// The nearest matrix without negative energies: far from the parts cells may
+/// be wide against a cavity's height, and the rules then a little off.
+fn positive(m: &Mat<f64>) -> Result<Mat<f64>, String> {
+    let e = m
+        .self_adjoint_eigen(Triangle::Lower)
+        .map_err(|e| format!("{e:?}"))?;
+    let (s, u) = (e.S(), e.U());
+    let n = m.nrows();
+    let least = 1e-6 * (0..n).map(|i| s[i]).fold(0.0, f64::max);
+    let scaled = Mat::from_fn(n, n, |i, j| u[(i, j)] * s[j].max(least));
+    Ok(&scaled * u.transpose())
+}
+
 /// The share of a shape's energy in its flux below which it has none.
 const STILL: f64 = 1e-6;
 
@@ -1403,6 +1417,9 @@ fn crowding(
     ratio.resize(n, -1.0);
     Ok((r * mix, ratio))
 }
+
+/// What the factors of the frequencies solved at once may take (bytes).
+const MOST_BYTES: u64 = 6_000_000_000;
 
 /// Share of the strongest answer below which a shape is left out.
 const WEAK: f64 = 1e-13;
@@ -1548,6 +1565,11 @@ impl Operator<'_> {
         let ports: Vec<Vec<(usize, Complex64)>> = self.ports.iter().map(complex).collect();
         let b = SparseColumns::new(self.pattern.n(), &ports).map_err(text)?;
         let n = ports.len();
+        let need = symbolic.bytes(n).max(1);
+        if need > MOST_BYTES {
+            return Err(format!("one frequency needs {:.0} GB", need as f64 / 1e9));
+        }
+        let at_once = ((MOST_BYTES / need) as usize).clamp(1, self.threads);
         let one = |f: &f64| -> Result<CMatrix, String> {
             let w = std::f64::consts::TAU * f;
             let mut a = SymMatrix::zeros(Arc::clone(&self.pattern));
@@ -1563,6 +1585,6 @@ impl Operator<'_> {
                 .map_err(text)?;
             Ok(CMatrix::from_fn(n, |i, j| z[i * n + j]))
         };
-        par_map_items(freqs, self.threads, &one).into_iter().collect()
+        par_map_items(freqs, at_once, &one).into_iter().collect()
     }
 }

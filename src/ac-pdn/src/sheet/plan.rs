@@ -167,7 +167,8 @@ impl<'a> Local<'a> {
     }
 
     /// Distance to the nearest focus, up to where it no longer matters.
-    fn distance(&self, p: Pt) -> f64 {
+    #[must_use]
+    pub fn distance(&self, p: Pt) -> f64 {
         let far = self.sizes.largest / self.sizes.away.max(1e-3);
         let mut r = 2e-3f64.min(far);
         loop {
