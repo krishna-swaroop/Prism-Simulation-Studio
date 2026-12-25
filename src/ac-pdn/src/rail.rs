@@ -199,6 +199,18 @@ pub fn run_sheet(
     }
     let span = |p: &MlPost| (layers.of[p.upper], layers.of[p.lower]);
     let radii = plan.radii();
+    if show {
+        let bad = |p: &MlPost| {
+            ring(p).is_ok_and(|k| {
+                let (a, b) = span(p);
+                !sys.lands(k, a) || !sys.lands(k, b)
+            })
+        };
+        let n = m.stitches.iter().filter(|s| bad(&s.post)).count();
+        tell(&format!("{n} of {} barrels off their copper", m.stitches.len()));
+        let n = m.posts.iter().filter(|p| bad(p)).count();
+        tell(&format!("{n} of {} posts off their copper", m.posts.len()));
+    }
     let barrels = m
         .stitches
         .iter()

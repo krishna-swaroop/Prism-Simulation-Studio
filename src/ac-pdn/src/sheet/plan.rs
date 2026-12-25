@@ -83,13 +83,13 @@ impl Points {
 }
 
 /// Boxes by place.
-struct Grid {
+pub(super) struct Grid {
     cell: f64,
     bins: HashMap<(i64, i64), Vec<u32>>,
 }
 
 impl Grid {
-    fn new(cell: f64) -> Self {
+    pub(super) fn new(cell: f64) -> Self {
         Self {
             cell,
             bins: HashMap::new(),
@@ -102,13 +102,13 @@ impl Grid {
         (a..=b).flat_map(move |i| (c..=d).map(move |j| (i, j)))
     }
 
-    fn put(&mut self, lo: Pt, hi: Pt, k: u32) {
+    pub(super) fn put(&mut self, lo: Pt, hi: Pt, k: u32) {
         for c in self.cells(lo, hi) {
             self.bins.entry(c).or_default().push(k);
         }
     }
 
-    fn near(&self, lo: Pt, hi: Pt) -> Vec<u32> {
+    pub(super) fn near(&self, lo: Pt, hi: Pt) -> Vec<u32> {
         let mut v: Vec<u32> = self
             .cells(lo, hi)
             .filter_map(|c| self.bins.get(&c))
@@ -121,13 +121,13 @@ impl Grid {
     }
 }
 
-fn span(a: Pt, b: Pt, by: f64) -> (Pt, Pt) {
+pub(super) fn span(a: Pt, b: Pt, by: f64) -> (Pt, Pt) {
     let f = |k: usize| (a[k].min(b[k]) - by, a[k].max(b[k]) + by);
     let ((x0, x1), (y0, y1)) = (f(0), f(1));
     ([x0, y0], [x1, y1])
 }
 
-fn to_segment(p: Pt, a: Pt, b: Pt) -> (f64, f64) {
+pub(super) fn to_segment(p: Pt, a: Pt, b: Pt) -> (f64, f64) {
     let d = sub(b, a);
     let l = dot(d, d);
     let s = if l > 0.0 {

@@ -1,6 +1,6 @@
 //! Which triangles of the mesh each layer has copper on.
 
-use super::plan::{Local, NONE, Plan};
+use super::plan::{Grid, Local, NONE, Plan, span, to_segment};
 use crate::assembly::Gap;
 use crate::kernel::curve::{Curve, Pt, cross, dist, sub};
 use crate::kernel::region::{Clause, Region, scale_of};
@@ -15,11 +15,12 @@ const OFF: f64 = 5e-6;
 const OFF_PLACE: f64 = 0.1;
 const OFF_OWN: f64 = 0.075;
 
-/// Closed outlines as few straight lines, each close to the drawn one: fills
-/// are drawn with thousands of short steps. The same outline comes out the
-/// same wherever its curves start; one that is small where little detail is
-/// asked for keeps its area.
-fn simpler(curves: &[Curve], local: &Local) -> Vec<Curve> {
+/// Share of the way to the next outline that one may leave its drawn place.
+const OFF_NEXT: f64 = 0.2;
+
+/// Closed runs of points along curves, arcs in steps; the first point is the
+/// lowest and comes again at the end.
+fn outlines(curves: &[Curve]) -> Vec<Vec<Pt>> {
     let key = |p: Pt| p.map(|x| (x * 1e8).round() as i64);
     let mut from: BTreeMap<[i64; 2], Vec<usize>> = BTreeMap::new();
     for (i, c) in curves.iter().enumerate() {
@@ -28,7 +29,7 @@ fn simpler(curves: &[Curve], local: &Local) -> Vec<Curve> {
     let mut used = vec![false; curves.len()];
     let mut out = Vec::new();
     for first in 0..curves.len() {
-        let mut loops: Vec<Pt> = Vec::new();
+        let mut points: Vec<Pt> = Vec::new();
         let mut next = Some(first).filter(|&i| !used[i]);
         while let Some(i) = next {
             used[i] = true;
@@ -40,31 +41,70 @@ fn simpler(curves: &[Curve], local: &Local) -> Vec<Curve> {
                     (sweep.abs() / step).ceil().max(1.0) as usize
                 }
             };
-            loops.extend((0..n).map(|k| c.at(k as f64 / n as f64)));
+            points.extend((0..n).map(|k| c.at(k as f64 / n as f64)));
             let near = from.get(&key(c.end()));
             next = near.and_then(|v| v.iter().copied().find(|&j| !used[j]));
         }
-        if loops.len() < 3 {
+        if points.len() < 3 {
             continue;
         }
         let low = |a: &usize, b: &usize| {
-            loops[*a]
-                .partial_cmp(&loops[*b])
+            points[*a]
+                .partial_cmp(&points[*b])
                 .unwrap_or(std::cmp::Ordering::Equal)
         };
-        let start = (0..loops.len()).min_by(low).unwrap_or(0);
-        loops.rotate_left(start);
+        let start = (0..points.len()).min_by(low).unwrap_or(0);
+        points.rotate_left(start);
+        points.push(points[0]);
+        out.push(points);
+    }
+    out
+}
+
+/// A layer's outlines as few straight lines, each close to the drawn one:
+/// fills are drawn with thousands of short steps. The same outline comes out
+/// the same wherever its curves start; one that is small where little detail
+/// is asked for keeps its area.
+fn simpler(outlines: &[Vec<Pt>], local: &Local) -> Vec<Curve> {
+    // the way from each point to the next outline
+    let mut grid = Grid::new(0.3e-3);
+    let mut all = Vec::new();
+    for (n, p) in outlines.iter().enumerate() {
+        for w in p.windows(2) {
+            let (lo, hi) = span(w[0], w[1], 0.0);
+            grid.put(lo, hi, all.len() as u32);
+            all.push((n, w[0], w[1]));
+        }
+    }
+    let next = |n: usize, p: Pt, most: f64| {
+        let (lo, hi) = span(p, p, most);
+        let others = grid.near(lo, hi).into_iter().map(|k| all[k as usize]);
+        others
+            .filter(|o| o.0 != n)
+            .map(|o| to_segment(p, o.1, o.2).1)
+            .fold(most, f64::min)
+    };
+    let mut out = Vec::new();
+    for (n, loops) in outlines.iter().enumerate() {
         // the two ends of the outline stay
         let far = (0..loops.len())
             .max_by(|&a, &b| dist(loops[a], loops[0]).total_cmp(&dist(loops[b], loops[0])))
             .unwrap_or(0);
-        loops.push(loops[0]);
-        let (area, middle) = area_of(&loops);
+        let (area, middle) = area_of(loops);
         let own = area.abs().sqrt();
-        let off = |p: Pt| (OFF_PLACE * local.least(p)).min(OFF_OWN * own).max(OFF);
+        let off: Vec<f64> = loops
+            .iter()
+            .map(|&p| {
+                let free = (OFF_PLACE * local.least(p)).min(OFF_OWN * own);
+                if free <= OFF {
+                    return OFF;
+                }
+                (OFF_NEXT * next(n, p, free / OFF_NEXT)).max(OFF)
+            })
+            .collect();
         let mut kept = vec![0];
-        fewer(&loops, (0, far), &off, &mut kept);
-        fewer(&loops, (far, loops.len() - 1), &off, &mut kept);
+        fewer(loops, (0, far), &off, &mut kept);
+        fewer(loops, (far, loops.len() - 1), &off, &mut kept);
         let mut few: Vec<Pt> = kept.iter().map(|&k| loops[k]).collect();
         let (left, _) = area_of(&few);
         if own < 5.0 * local.least(middle) && left.abs() > 0.3 * area.abs() {
@@ -96,14 +136,15 @@ fn area_of(p: &[Pt]) -> (f64, Pt) {
 }
 
 /// The points between two that a line does not come close to.
-fn fewer(p: &[Pt], (a, b): (usize, usize), near: &dyn Fn(Pt) -> f64, kept: &mut Vec<usize>) {
+fn fewer(p: &[Pt], (a, b): (usize, usize), near: &[f64], kept: &mut Vec<usize>) {
     let mut stack = vec![(a, b)];
     while let Some((a, b)) = stack.pop() {
         let d = sub(p[b], p[a]);
         let l = d[0].hypot(d[1]).max(1e-12);
         let off = |i: usize| (cross(sub(p[i], p[a]), d) / l).abs();
-        match (a + 1..b).max_by(|&i, &j| off(i).total_cmp(&off(j))) {
-            Some(i) if off(i) > near(p[i]) => stack.extend([(i, b), (a, i)]),
+        let over = |i: usize| off(i) / near[i];
+        match (a + 1..b).max_by(|&i, &j| over(i).total_cmp(&over(j))) {
+            Some(i) if over(i) > 1.0 => stack.extend([(i, b), (a, i)]),
             _ => kept.push(b),
         }
     }
@@ -214,11 +255,11 @@ impl Layers {
             Region::union_of(conductors, &[clause], scale).curves
         };
         let found = crate::kernel::cut::par_map_items(&all, threads, &one);
-        let mut out = vec![Vec::new(); self.len()];
+        let mut by_layer = vec![Vec::new(); self.len()];
         for (k, c) in found.into_iter().enumerate() {
-            out[self.of[k]].extend(simpler(&c, local));
+            by_layer[self.of[k]].extend(outlines(&c));
         }
-        out
+        crate::kernel::cut::par_map_items(&by_layer, threads, &|x| simpler(x, local))
     }
 
     /// Per layer, whether each triangle lacks copper there. Triangles that no
