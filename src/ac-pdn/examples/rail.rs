@@ -128,9 +128,15 @@ fn crop(m: &mut ac_pdn::board::Model, w: [[f64; 2]; 2]) {
         s.push(frame.clone());
         *c = Conductor::new(s);
     }
+    let keep = std::env::var("EDGE_RADII")
+        .ok()
+        .and_then(|x| x.parse::<f64>().ok())
+        .unwrap_or(0.0);
     m.stitches.retain(|s| {
         let p = s.post.centre;
-        (0..2).all(|k| w[0][k] < p[k] && p[k] < w[1][k])
+        // as the 3D mesh does: a barrel cut by the edge is left out
+        let far = keep * s.post.r;
+        (0..2).all(|k| w[0][k] + far < p[k] && p[k] < w[1][k] - far)
     });
 }
 
