@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use rslab::{CscMatrix, LdltSolver, LdltSymbolic, OrderingMethod, Settings, SparseRhs};
+use rslab::{CscMatrix, LdltSolver, LdltSymbolic, OrderingMethod, Settings, SparseRhs, rspool};
 
 use super::pattern::check_len;
 use super::{SparseColumns, SparseError, SymMatrix, SymPattern, check};
@@ -12,6 +12,26 @@ use crate::Complex64;
 impl From<rslab::RslabError> for SparseError {
     fn from(error: rslab::RslabError) -> Self {
         Self::Backend(error.to_string())
+    }
+}
+
+/// Threads to lend to factorisations.
+pub struct Pool(Option<Arc<rspool::Workers>>);
+
+impl Pool {
+    /// `threads` of them; none if there is one or the system gives none.
+    #[must_use]
+    pub fn new(threads: usize) -> Self {
+        let made = (threads > 1).then(|| rspool::Workers::new(threads).ok());
+        Self(made.flatten().map(Arc::new))
+    }
+
+    /// Runs `f` with at most `most` of the threads lent to it.
+    pub fn lend<R>(&self, most: usize, f: impl FnOnce() -> R) -> R {
+        match &self.0 {
+            Some(p) => rspool::install(p.clone(), || rspool::with_threads(most.max(1), f)),
+            None => f(),
+        }
     }
 }
 
@@ -30,13 +50,7 @@ impl SymbolicAnalysis {
     /// # Errors
     /// [`SparseError::Backend`].
     pub fn new(pattern: Arc<SymPattern>, weak: &[usize]) -> Result<Self, SparseError> {
-        let way = match std::env::var("ORDER").as_deref() {
-            Ok("nd") => OrderingMethod::MetisND,
-            Ok("amd") => OrderingMethod::Amd,
-            Ok("auto") => OrderingMethod::Auto,
-            _ => OrderingMethod::Amf,
-        };
-        let mut settings = Settings::default().with_ordering(way);
+        let mut settings = Settings::default().with_ordering(OrderingMethod::Amf);
         settings.serial = true;
         let mut template = CscMatrix {
             n: pattern.n(),
@@ -65,6 +79,19 @@ impl SymbolicAnalysis {
             ldlt,
             settings,
         })
+    }
+
+    /// Lets a factorisation and its solves use the threads lent to them
+    /// ([`Pool`]): parts of the elimination tree side by side, each on one
+    /// thread, so the digits stay the same.
+    #[must_use]
+    pub fn on_lent_threads(mut self) -> Self {
+        self.settings.serial = false;
+        let kernels = &mut self.settings.tuning.kernels;
+        kernels.par_gemm = usize::MAX;
+        kernels.par_cdiv = usize::MAX;
+        kernels.fork_min_flops = usize::MAX;
+        self
     }
 
     /// The analysed pattern.

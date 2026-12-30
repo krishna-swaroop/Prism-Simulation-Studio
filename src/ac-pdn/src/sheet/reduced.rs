@@ -398,7 +398,16 @@ pub fn sweep(op: &Operator, freqs: &[f64], kinds: &[usize], show: bool) -> Resul
         if show {
             eprintln!("         space of {}: onto it {t2:.2}, cleaned {t3:.2}, all {:.2} s", space.width(), t1.elapsed().as_secs_f64());
         }
-        if left.is_empty() || checks >= CHECKS {
+        // the full solutions tell of their own frequencies only: nowhere else
+        // may the last ones have moved the answer either
+        let moved: Vec<f64> = (0..freqs.len())
+            .map(|k| had.as_ref().map_or(1.0, |h| apart(&now[k], &h[k], ports)))
+            .collect();
+        let still = moved.iter().all(|&m| m < CLOSE);
+        if show {
+            eprintln!("         moved by {:.1e}", moved.iter().copied().fold(0.0, f64::max));
+        }
+        if left.is_empty() || (still && checks >= CHECKS) {
             return Ok(done.into_iter().zip(now).map(|(d, g)| d.unwrap_or(g)).collect());
         }
         // where the last step changed the answer most, and far from any
@@ -409,10 +418,7 @@ pub fn sweep(op: &Operator, freqs: &[f64], kinds: &[usize], show: bool) -> Resul
         };
         let mut rank: Vec<(f64, usize)> = left
             .iter()
-            .map(|&k| {
-                let moved = had.as_ref().map_or(1.0, |h| apart(&now[k], &h[k], ports));
-                (moved.max(1e-9) * gap(k), k)
-            })
+            .map(|&k| (moved[k].max(1e-9) * gap(k), k))
             .collect();
         rank.sort_by(|a, b| b.0.total_cmp(&a.0));
         next.clear();

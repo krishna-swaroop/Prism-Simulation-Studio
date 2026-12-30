@@ -54,5 +54,5 @@ mod pattern;
 
 pub use columns::SparseColumns;
 pub use error::SparseError;
-pub use factor::{Factorization, SymbolicAnalysis};
+pub use factor::{Factorization, Pool, SymbolicAnalysis};
 pub use pattern::{SymMatrix, SymPattern};

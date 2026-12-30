@@ -17,7 +17,7 @@ use faer::{Mat, Par};
 use sim_numerics::Complex64;
 use sim_numerics::matrix::CMatrix;
 use sim_numerics::sparse::{
-    Factorization, SymMatrix, SymPattern, SymbolicAnalysis,
+    Factorization, Pool, SymMatrix, SymPattern, SymbolicAnalysis,
 };
 use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 use std::f64::consts::PI;
@@ -1538,6 +1538,9 @@ fn crowding(
 /// What the factors of the frequencies solved at once may take (bytes).
 const MOST_BYTES: u64 = 6_000_000_000;
 
+/// Frequencies solved at once: more take memory and are no faster.
+const AT_ONCE: usize = 3;
+
 /// Share of the strongest answer below which a shape is left out.
 const WEAK: f64 = 1e-13;
 
@@ -1716,11 +1719,21 @@ impl Operator<'_> {
         if need > MOST_BYTES {
             return Err(format!("one frequency needs {:.0} GB", need as f64 / 1e9));
         }
+        let at_once = ((MOST_BYTES / need) as usize).clamp(1, AT_ONCE.min(self.threads));
+        // the threads left over help inside each
+        let inside = self.threads.div_ceil(at_once);
+        let symbolic = if inside > 1 { symbolic.on_lent_threads() } else { symbolic };
+        let pool = Pool::new(if inside > 1 { self.threads } else { 1 });
+        if std::env::var_os("OPENINGS").is_some() {
+            eprintln!("         {:.2} GB a frequency, {at_once} at once", need as f64 / 1e9);
+        }
         Ok(Solver {
             op: self,
             symbolic,
             ports,
-            at_once: ((MOST_BYTES / need) as usize).clamp(1, self.threads),
+            at_once,
+            pool,
+            inside,
         })
     }
 
@@ -1748,6 +1761,9 @@ pub(super) struct Solver<'a> {
     symbolic: SymbolicAnalysis,
     ports: Vec<Vec<(usize, Complex64)>>,
     at_once: usize,
+    pool: Pool,
+    /// Threads for one frequency.
+    inside: usize,
 }
 
 impl Solver<'_> {
@@ -1781,6 +1797,6 @@ impl Solver<'_> {
             };
             Ok((CMatrix::from_fn(ports, |i, j| 0.5 * (z(i, j) + z(j, i))), x))
         };
-        par_map_items(freqs, self.at_once, &one)
+        par_map_items(freqs, self.at_once, &|f| self.pool.lend(self.inside, || one(f)))
     }
 }
