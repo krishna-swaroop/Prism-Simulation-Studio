@@ -29,7 +29,9 @@ pub type Column = Vec<(usize, f64)>;
 
 /// Edge unknowns one group of openings may have to be solved on its own, all
 /// with all; larger ones go into the sparse system.
-const ALONE: usize = 6000;
+fn alone_most() -> usize {
+    std::env::var("ALONE").ok().and_then(|v| v.parse().ok()).unwrap_or(6000)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Weight {
@@ -438,7 +440,7 @@ impl<'a> System<'a> {
             }
         }
         for g in named.into_values() {
-            if g.edges.len() > ALONE {
+            if g.edges.len() > alone_most() {
                 for &x in &g.edges {
                     self.edge.insert(x, self.n as u32);
                     self.n += 1;
@@ -835,40 +837,36 @@ impl<'a> System<'a> {
                 own.map(|(_, e, s)| (name[&e], s)).collect()
             })
             .collect();
-        // the flux: G C, then Cᵀ (G C)
         // the potential of each cell's flux on each cell
-        let rows: Vec<usize> = (0..g.cells.len()).collect();
-        let one = |&m: &usize| {
-            let (l, t) = g.cells[m];
-            let to = |(n, &(k, s)): (usize, &(usize, u32))| {
-                self.pair((l, t, &cells[m]), (k, s, &cells[n]), 1.0)
-            };
-            g.cells.iter().enumerate().map(to).collect::<Vec<f64>>()
-        };
-        let potential = par_map_items(&rows, threads, &one);
-        let mut potential = Mat::from_fn(rows.len(), rows.len(), |i, j| {
-            0.5 * (potential[i][j] + potential[j][i])
+        let nc = g.cells.len();
+        let mut potential = columns(nc, nc, threads, &|n, to: &mut [f64]| {
+            let (k, s) = g.cells[n];
+            for (m, to) in to.iter_mut().enumerate().skip(n) {
+                let (l, t) = g.cells[m];
+                let there = self.pair((l, t, &cells[m]), (k, s, &cells[n]), 1.0);
+                let back = self.pair((k, s, &cells[n]), (l, t, &cells[m]), 1.0);
+                *to = 0.5 * (there + back);
+            }
         });
+        mirror(&mut potential);
         tell("potential");
-        // Cᵀ G C
+        // the cells beside each edge
+        let mut beside: Vec<Vec<(usize, f64)>> = vec![Vec::new(); ne];
+        for (m, turns) in turns.iter().enumerate() {
+            turns.iter().for_each(|&(e, turn)| beside[e].push((m, turn)));
+        }
+        // Cᵀ G C, the lower triangle
         let of_edges = |potential: &Mat<f64>| {
-            let mut half = Mat::<f64>::zeros(rows.len(), ne);
-            for (n, turns) in turns.iter().enumerate() {
-                for &(e, turn) in turns {
-                    for m in 0..rows.len() {
-                        half[(m, e)] += turn * potential[(m, n)];
-                    }
+            columns(ne, ne, threads, &|k, to: &mut [f64]| {
+                let mut from = vec![0.0; nc];
+                for &(n, turn) in &beside[k] {
+                    let column = potential.col(n).iter();
+                    from.iter_mut().zip(column).for_each(|(a, v)| *a += turn * v);
                 }
-            }
-            let mut q = Mat::<f64>::zeros(ne, ne);
-            for k in 0..ne {
-                for (m, turns) in turns.iter().enumerate() {
-                    for &(e, turn) in turns {
-                        q[(e, k)] += turn * half[(m, k)];
-                    }
+                for (e, to) in to.iter_mut().enumerate().skip(k) {
+                    *to = beside[e].iter().map(|&(m, turn)| turn * from[m]).sum();
                 }
-            }
-            q
+            })
         };
         // the cavities
         let mut under: Vec<u32> = g.cells.iter().map(|x| x.1).collect();
@@ -888,7 +886,7 @@ impl<'a> System<'a> {
             let h = cells[0].0.h;
             let mut columns: BTreeMap<u32, usize> = BTreeMap::new();
             let mut drive: Vec<(usize, usize, f64)> = Vec::new();
-            let mut series = Mat::<f64>::zeros(ne, ne);
+            let mut series: BTreeMap<(usize, usize), f64> = BTreeMap::new();
             for (c, t) in cells {
                 let m = mass(self.plan.corners(t));
                 let e: Vec<(usize, usize, f64)> =
@@ -896,7 +894,7 @@ impl<'a> System<'a> {
                 let rises = self.rises(c, t);
                 for &(k, x, u) in &e {
                     for &(r, y, w) in &e {
-                        series[(x, y)] += u * w * m[k][r] / h;
+                        *series.entry((x, y)).or_default() += u * w * m[k][r] / h;
                     }
                     for &(r, f, w) in &rises {
                         let n = columns.len();
@@ -913,17 +911,19 @@ impl<'a> System<'a> {
         }
         let whole = |potential: &Mat<f64>| {
             let mut q = of_edges(potential);
-            for d in &drives {
-                q += &d.3;
+            for (&(i, j), &v) in drives.iter().flat_map(|d| &d.3) {
+                if i >= j {
+                    q[(i, j)] += v;
+                }
             }
             q
         };
         let mut q = whole(&potential);
         tell("edges");
-        if lower(&mut q).is_err() {
+        if lower(&mut q, threads).is_err() {
             potential = positive(&potential)?;
             q = whole(&potential);
-            lower(&mut q).map_err(|e| {
+            lower(&mut q, threads).map_err(|e| {
                 let p = self.plan.centre(g.cells[0].1 as usize).map(|x| x * 1e3);
                 format!("an opening at {p:?} mm: {e}")
             })?;
@@ -948,7 +948,7 @@ impl<'a> System<'a> {
         for (k, (_, on)) in loads.iter().enumerate() {
             on.iter().for_each(|&(i, v)| x[(i, wide + k)] += v);
         }
-        let shapes = shapes(&q, &x)?;
+        let shapes = shapes(&q, &x, threads)?;
         tell("shapes");
         // by how their own flux crowds the current
         let mut loss = Mat::<f64>::zeros(shapes.ncols(), shapes.ncols());
@@ -957,7 +957,7 @@ impl<'a> System<'a> {
         let flux = Mat::from_fn(g.cells.len(), shapes.ncols(), |m, k| {
             turns[m].iter().map(|&(e, s)| s * shapes[(e, k)]).sum()
         });
-        let (shapes, modes) = crowding(&shapes, (&flux, &potential), &loss)?;
+        let (shapes, modes) = crowding(&shapes, (&flux, &potential), &loss, threads)?;
         tell("crowding");
         let r = shapes.ncols();
         if std::env::var_os("OPENINGS").is_some() {
@@ -970,20 +970,23 @@ impl<'a> System<'a> {
             ports: Vec::new(),
             voltages: Vec::new(),
         };
-        let mut own = |w: Weight, m: &Mat<f64>, k: f64| {
-            let v = shapes.transpose() * (m * &shapes);
-            for i in 0..r {
-                for j in i..r {
-                    let v = 0.5 * k * (v[(i, j)] + v[(j, i)]);
-                    out.own.push((w, i as u32, j as u32, v));
-                }
-            }
-        };
         for (c, _, _, series) in &drives {
             let ((a, b), h) = *c;
-            own(Weight::Series(a, b), series, h);
+            let mut through = Mat::<f64>::zeros(ne, r);
+            for k in 0..r {
+                for (&(i, j), &v) in series {
+                    through[(i, k)] += v * shapes[(j, k)];
+                }
+            }
+            let v = times(&shapes, &through, threads);
+            for i in 0..r {
+                for j in i..r {
+                    let v = 0.5 * h * (v[(i, j)] + v[(j, i)]);
+                    out.own.push((Weight::Series(a, b), i as u32, j as u32, v));
+                }
+            }
         }
-        let to = shapes.transpose() * &x;
+        let to = times(&shapes, &x, threads);
         let mut from = 0;
         for (c, names, ..) in &drives {
             let ((a, b), h) = *c;
@@ -1456,13 +1459,14 @@ fn crowding(
     r: &Mat<f64>,
     (flux, potential): (&Mat<f64>, &Mat<f64>),
     loss: &Mat<f64>,
+    threads: usize,
 ) -> Result<(Mat<f64>, Vec<f64>), String> {
     let n = r.ncols();
     let eigen = |m: &Mat<f64>| {
         let e = m.self_adjoint_eigen(Triangle::Lower);
         e.map_err(|e| format!("{e:?}"))
     };
-    let energy = eigen(&(flux.transpose() * (potential * flux)))?;
+    let energy = eigen(&times(flux, &product(potential, flux, threads), threads))?;
     let (s, u) = (energy.S(), energy.U());
     // of a shape's whole energy, one: those with hardly any in their flux
     // count as without it
@@ -1487,9 +1491,9 @@ const MOST_BYTES: u64 = 6_000_000_000;
 const WEAK: f64 = 1e-13;
 
 /// An orthonormal basis of `Q⁻¹ X`, `Q = L Lᵀ`, without its weak directions.
-fn shapes(l: &Mat<f64>, x: &Mat<f64>) -> Result<Mat<f64>, String> {
+fn shapes(l: &Mat<f64>, x: &Mat<f64>, threads: usize) -> Result<Mat<f64>, String> {
     let mut y = x.clone();
-    solve_lower_triangular_in_place(l.as_ref(), y.as_mut(), Par::Seq);
+    solve_lower_triangular_in_place(l.as_ref(), y.as_mut(), par(threads));
     // each column alike: a voltage and an ampere have no common measure
     for c in y.col_iter_mut() {
         let n = c.norm_l2();
@@ -1497,7 +1501,7 @@ fn shapes(l: &Mat<f64>, x: &Mat<f64>) -> Result<Mat<f64>, String> {
             c.iter_mut().for_each(|v| *v /= n);
         }
     }
-    let g = y.transpose() * &y;
+    let g = times(&y, &y, threads);
     let e = g
         .self_adjoint_eigen(Triangle::Lower)
         .map_err(|e| format!("{e:?}"))?;
@@ -1506,14 +1510,61 @@ fn shapes(l: &Mat<f64>, x: &Mat<f64>) -> Result<Mat<f64>, String> {
     let top = (0..n).map(|i| s[i]).fold(0.0, f64::max);
     let kept: Vec<usize> = (0..n).filter(|&i| s[i] > WEAK * top).collect();
     let basis = Mat::from_fn(n, kept.len(), |i, j| u[(i, kept[j])] / s[kept[j]].sqrt());
-    let mut out = &y * &basis;
-    solve_upper_triangular_in_place(l.transpose(), out.as_mut(), Par::Seq);
+    let mut out = product(&y, &basis, threads);
+    solve_upper_triangular_in_place(l.transpose(), out.as_mut(), par(threads));
     Ok(out)
 }
 
+fn par(threads: usize) -> Par {
+    if threads > 1 { Par::rayon(threads) } else { Par::Seq }
+}
+
+/// `aᵀ b`.
+fn times(a: &Mat<f64>, b: &Mat<f64>, threads: usize) -> Mat<f64> {
+    let mut to = Mat::zeros(a.ncols(), b.ncols());
+    let new = faer::Accum::Replace;
+    faer::linalg::matmul::matmul(to.as_mut(), new, a.transpose(), b, 1.0, par(threads));
+    to
+}
+
+/// `a b`.
+fn product(a: &Mat<f64>, b: &Mat<f64>, threads: usize) -> Mat<f64> {
+    let mut to = Mat::zeros(a.nrows(), b.ncols());
+    let new = faer::Accum::Replace;
+    faer::linalg::matmul::matmul(to.as_mut(), new, a, b, 1.0, par(threads));
+    to
+}
+
+/// A matrix whose columns `f` fills, several at once.
+fn columns(rows: usize, n: usize, threads: usize, f: &(dyn Fn(usize, &mut [f64]) + Sync)) -> Mat<f64> {
+    let mut out = Mat::<f64>::zeros(rows, n);
+    let cells: Vec<std::sync::Mutex<(usize, faer::ColMut<'_, f64>)>> =
+        out.col_iter_mut().enumerate().map(std::sync::Mutex::new).collect();
+    par_map_items(&cells, threads, &|c| {
+        // each is taken once
+        if let Ok(mut c) = c.lock() {
+            let k = c.0;
+            if let Some(to) = c.1.as_mut().try_as_col_major_mut() {
+                f(k, to.as_slice_mut());
+            }
+        }
+    });
+    drop(cells);
+    out
+}
+
+/// The upper triangle from the lower one.
+fn mirror(m: &mut Mat<f64>) {
+    for j in 0..m.ncols() {
+        for i in 0..j {
+            m[(i, j)] = m[(j, i)];
+        }
+    }
+}
+
 /// The Cholesky factor in place of a symmetric matrix.
-fn lower(q: &mut Mat<f64>) -> Result<(), String> {
-    let par = Par::Seq;
+fn lower(q: &mut Mat<f64>, threads: usize) -> Result<(), String> {
+    let par = par(threads);
     use faer::linalg::cholesky::llt::factor::{cholesky_in_place, cholesky_in_place_scratch};
     let size = cholesky_in_place_scratch::<f64>(q.nrows(), par, Spec::default());
     let mut memory = MemBuffer::new(size);

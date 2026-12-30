@@ -9,7 +9,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-faer = { version = "0.24.4", default-features = false, features = ["std", "linalg"] }
+faer = { version = "0.24.4", default-features = false, features = ["std", "linalg", "rayon"] }
 board-model = { path = "../board-model" }
 pi-board = { path = "../pi-board" }
 prism-bundle = { path = "../prism-bundle" }
