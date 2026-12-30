@@ -3,6 +3,7 @@
 use super::field::{Cell, Side, across, same};
 use super::layers::Layers;
 use super::plan::{NONE, Plan};
+use super::reduced;
 use crate::kernel::curve::{Pt, cross, sub};
 use crate::kernel::cut::par_map_items;
 use crate::material::{Series, wall_impedance};
@@ -17,7 +18,7 @@ use faer::{Mat, Par, Side as Triangle, Spec};
 use sim_numerics::Complex64;
 use sim_numerics::matrix::CMatrix;
 use sim_numerics::sparse::{
-    Factorization, SparseColumns, SymMatrix, SymPattern, SymbolicAnalysis,
+    Factorization, SymMatrix, SymPattern, SymbolicAnalysis,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
@@ -31,7 +32,7 @@ pub type Column = Vec<(usize, f64)>;
 const ALONE: usize = 6000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Weight {
+pub(super) enum Weight {
     /// `1 / Z_ser` of all cavities between two layers.
     Series(usize, usize),
     /// `jωε / h` between two layers that have copper, none between.
@@ -661,6 +662,7 @@ impl<'a> System<'a> {
             }
             n += part.count;
         }
+        let first_barrel = n;
         for b in barrels {
             let i = n as u32;
             n += 1;
@@ -677,7 +679,11 @@ impl<'a> System<'a> {
             .map(|&(i, j, _)| (i as usize, j as usize));
         let pattern = Arc::new(SymPattern::from_entries(n, places).map_err(text)?);
         let mut terms = Vec::new();
+        let show = std::env::var_os("GROUPS").is_some();
         for (w, v) in raw {
+            if show {
+                eprintln!("weight {w:?} {} entries", v.len());
+            }
             let mut t = TermBuilder::new(Arc::clone(&pattern));
             for (i, j, x) in v {
                 t.add(i as usize, j as usize, x).map_err(text)?;
@@ -689,6 +695,7 @@ impl<'a> System<'a> {
             pattern,
             terms,
             ports,
+            kinds: vec![0, self.n - self.edge.len(), first_barrel],
             threads: self.threads,
         })
     }
@@ -940,6 +947,9 @@ impl<'a> System<'a> {
         });
         let (shapes, modes) = crowding(&shapes, (&flux, &potential), &loss)?;
         let r = shapes.ncols();
+        if std::env::var_os("GROUPS").is_some() {
+            eprintln!("group {ne} edges {} cells {wide} voltages {r} shapes", g.cells.len());
+        }
         let mut out = Few {
             count: r,
             own: Vec::new(),
@@ -1513,10 +1523,18 @@ pub struct Operator<'a> {
     pub pattern: Arc<SymPattern>,
     terms: Vec<(Weight, Term)>,
     ports: Vec<Column>,
+    /// First unknown of each kind: voltages, fields, barrel currents.
+    kinds: Vec<usize>,
     threads: usize,
 }
 
 impl Operator<'_> {
+    /// Unknowns.
+    #[must_use]
+    pub fn n(&self) -> usize {
+        self.pattern.n()
+    }
+
     fn weight(&self, k: Weight, w: f64) -> Complex64 {
         let z = |a: usize, b: usize| {
             (a..b)
@@ -1548,11 +1566,24 @@ impl Operator<'_> {
         }
     }
 
-    /// The port matrix at each of `freqs`.
-    ///
-    /// # Errors
-    /// A frequency whose system does not factor.
-    pub fn sweep(&self, freqs: &[f64]) -> Result<Vec<CMatrix>, String> {
+    pub(super) fn terms(&self) -> &[(Weight, Term)] {
+        &self.terms
+    }
+
+    pub(super) fn ports(&self) -> &[Column] {
+        &self.ports
+    }
+
+    pub(super) fn threads(&self) -> usize {
+        self.threads
+    }
+
+    /// Term `k`'s weight.
+    pub(super) fn theta(&self, k: usize, w: f64) -> Complex64 {
+        self.weight(self.terms[k].0, w)
+    }
+
+    pub(super) fn solver(&self) -> Result<Solver<'_>, String> {
         let symbolic = SymbolicAnalysis::new(Arc::clone(&self.pattern), &[]).map_err(text)?;
         let complex = |c: &Column| {
             let mut sum: BTreeMap<usize, f64> = BTreeMap::new();
@@ -1563,28 +1594,75 @@ impl Operator<'_> {
             all.map(|(i, v)| (i, Complex64::new(v, 0.0))).collect()
         };
         let ports: Vec<Vec<(usize, Complex64)>> = self.ports.iter().map(complex).collect();
-        let b = SparseColumns::new(self.pattern.n(), &ports).map_err(text)?;
-        let n = ports.len();
-        let need = symbolic.bytes(n).max(1);
+        let need = symbolic.bytes(ports.len()).max(1);
         if need > MOST_BYTES {
             return Err(format!("one frequency needs {:.0} GB", need as f64 / 1e9));
         }
-        let at_once = ((MOST_BYTES / need) as usize).clamp(1, self.threads);
-        let one = |f: &f64| -> Result<CMatrix, String> {
+        Ok(Solver {
+            op: self,
+            symbolic,
+            ports,
+            at_once: ((MOST_BYTES / need) as usize).clamp(1, self.threads),
+        })
+    }
+
+    /// The port matrix at each of `freqs`: few in full, the others from them
+    /// ([`reduced`]).
+    ///
+    /// # Errors
+    /// A frequency whose system does not factor.
+    pub fn sweep(&self, freqs: &[f64]) -> Result<Vec<CMatrix>, String> {
+        let show = std::env::var_os("TIMES").is_some();
+        if freqs.len() > FEW && std::env::var_os("FULL").is_none() {
+            return reduced::sweep(self, freqs, &self.kinds, show);
+        }
+        let all = self.solver()?.fields(freqs);
+        all.into_iter().map(|r| r.map(|x| x.0)).collect()
+    }
+}
+
+/// Frequencies up to which each is solved in full.
+const FEW: usize = 6;
+
+/// The operator ready to be factored.
+pub(super) struct Solver<'a> {
+    op: &'a Operator<'a>,
+    symbolic: SymbolicAnalysis,
+    ports: Vec<Vec<(usize, Complex64)>>,
+    at_once: usize,
+}
+
+impl Solver<'_> {
+    pub(super) fn at_once(&self) -> usize {
+        self.at_once
+    }
+
+    /// The port matrix and the unknowns (a column per port) at each of
+    /// `freqs`.
+    pub(super) fn fields(&self, freqs: &[f64]) -> Vec<Result<(CMatrix, Vec<Complex64>), String>> {
+        let (n, ports) = (self.op.n(), self.ports.len());
+        let mut b = vec![Complex64::new(0.0, 0.0); n * ports];
+        for (p, c) in self.ports.iter().enumerate() {
+            c.iter().for_each(|&(i, v)| b[p * n + i] = v);
+        }
+        let one = |f: &f64| {
             let w = std::f64::consts::TAU * f;
-            let mut a = SymMatrix::zeros(Arc::clone(&self.pattern));
+            let mut a = SymMatrix::zeros(Arc::clone(&self.op.pattern));
             let values = a.values_mut();
-            for (k, t) in &self.terms {
-                let theta = self.weight(*k, w);
+            for (k, t) in &self.op.terms {
+                let theta = self.op.weight(*k, w);
                 for (slot, _, _, v) in t.entries() {
                     values[slot] += theta * v;
                 }
             }
-            let z = Factorization::new(&symbolic, &a)
-                .and_then(|f| f.port_matrix(&b))
+            let x = Factorization::new(&self.symbolic, &a)
+                .and_then(|f| f.solve(&b, ports))
                 .map_err(text)?;
-            Ok(CMatrix::from_fn(n, |i, j| z[i * n + j]))
+            let z = |i: usize, j: usize| -> Complex64 {
+                self.ports[i].iter().map(|&(k, v)| v * x[j * n + k]).sum()
+            };
+            Ok((CMatrix::from_fn(ports, |i, j| 0.5 * (z(i, j) + z(j, i))), x))
         };
-        par_map_items(freqs, at_once, &one).into_iter().collect()
+        par_map_items(freqs, self.at_once, &one)
     }
 }
