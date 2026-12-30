@@ -75,6 +75,7 @@ pub fn flow(
     parts: &[String],
     (area, threads): (Option<[[f64; 2]; 2]>, usize),
 ) -> Result<Option<Flow>, String> {
+    let t0 = std::time::Instant::now();
     let bundle = prism_bundle::EngineBundle::open(bundle).map_err(text)?;
     let geometry = bundle.geometry().map_err(text)?;
     let both: BTreeSet<String> = [nets.0.to_string(), nets.1.to_string()].into();
@@ -98,6 +99,7 @@ pub fn flow(
             cropped(&model, &window).map_err(text)?.0
         }
     };
+    tell(t0, "copper");
     let mine = |key: &str| -> Option<usize> {
         parts.iter().position(|p| {
             if p.contains('.') {
@@ -137,6 +139,7 @@ pub fn flow(
         }
     }
     let mesh = cut(&model, &boxes)?;
+    tell(t0, "mesh");
     let sheet = |key: &str| {
         let t = model.conductor(key).and_then(|c| c.thickness_m);
         1.0 / (COPPER_SIGMA * t.unwrap_or(COPPER_THICKNESS))
@@ -310,9 +313,11 @@ fn solve(
             source: 0,
         })
         .collect();
+    let t0 = std::time::Instant::now();
     let factor = FaerCholesky
         .factor(&assemble(size, &all, &shunts, &[]))
         .map_err(text)?;
+    tell(t0, "factor");
     let ports: Vec<usize> = (0..p).collect();
     let volts: Vec<Vec<f64>> = par_map_items(&ports, threads, &|&part| {
         let mut out = vec![0.0; size];
@@ -373,7 +378,9 @@ fn solve(
             with.push((e, all));
         }
     }
+    tell(t0, "flows");
     let inductance = energy(&with, p, threads)?;
+    tell(t0, "energy");
     Ok(Some(Flow {
         parts: p,
         resistance,
@@ -478,6 +485,8 @@ struct Source<'a> {
     moment: Vec<f64>,
     long: f64,
     current: &'a [f64],
+    /// Gauss points, two along the current and two across.
+    few: [[f64; 3]; 4],
 }
 
 /// Points of a box along each way that stand for what is in it.
@@ -487,6 +496,8 @@ const LEAF: usize = 24;
 const FAR: f64 = 1.7;
 /// Two elements are points to each other past this many of their sizes.
 const APART: f64 = 5.0;
+/// Two elements are a few points each past this many; nearer, the closed form.
+const BESIDE: f64 = 1.5;
 
 struct Node {
     range: (usize, usize),
@@ -536,22 +547,38 @@ fn energy(all: &[(Element, Vec<f64>)], p: usize, threads: usize) -> Result<Vec<f
 }
 
 fn source<'a>(element: &'a Element, current: &'a [f64], axis: Axis) -> Option<Source<'a>> {
-    let (at, long, wide) = match element {
+    let (at, long, wide, flat) = match element {
         Element::Bar(b) if b.axis() == axis => {
             let k = axis.index();
             let wide = (0..3)
                 .filter(|&i| i != k)
                 .map(|i| b.extent(i))
                 .fold(0.0, f64::max);
-            (b.centre(), b.length(), wide)
+            let across = (0..3).find(|&i| i != k && b.extent(i) > 0.0);
+            (b.centre(), b.length(), wide, across)
         }
         Element::Barrel(b) if axis == Axis::Z => {
             let ([x, y], [low, high]) = (b.centre(), b.z());
-            ([x, y, 0.5 * (low + high)], b.length(), 2.0 * b.r_outer())
+            (
+                [x, y, 0.5 * (low + high)],
+                b.length(),
+                2.0 * b.r_outer(),
+                Some(0),
+            )
         }
         _ => return None,
     };
+    let off = 0.5 / 3f64.sqrt();
+    let few = [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)].map(|(a, b)| {
+        let mut p = at;
+        p[axis.index()] += a * off * long;
+        if let Some(k) = flat {
+            p[k] += b * off * wide;
+        }
+        p
+    });
     Some(Source {
+        few,
         element,
         at,
         size: long.hypot(wide),
@@ -671,8 +698,15 @@ fn potential(s: &Source, all: &[Source], nodes: &[Node], p: usize) -> Result<Vec
         } else {
             for o in &all[node.range.0..node.range.1] {
                 let r = away(s.at, o.at);
-                let m = if r > APART * s.size.max(o.size) {
+                let size = s.size.max(o.size);
+                let m = if r > APART * size {
                     unit * o.long / r
+                } else if r > BESIDE * size {
+                    let all = s
+                        .few
+                        .iter()
+                        .flat_map(|a| o.few.iter().map(|b| away(*a, *b).recip()));
+                    unit * o.long * all.sum::<f64>() / 16.0
                 } else {
                     evaluate(s.element, o.element).map_err(text)?.value
                 };
@@ -763,6 +797,12 @@ fn positive(n: usize, of: impl Fn(usize) -> f64) -> Result<Vec<f64>, String> {
             .sum()
     };
     Ok((0..n * n).map(one).collect())
+}
+
+fn tell(t: std::time::Instant, what: &str) {
+    if std::env::var_os("TIMES").is_some() {
+        eprintln!("  steady {:.2} s {what}", t.elapsed().as_secs_f64());
+    }
 }
 
 fn text(e: impl std::fmt::Display) -> String {

@@ -72,6 +72,10 @@ fn main() -> Result<(), String> {
                 flow.branches,
                 t.elapsed().as_secs_f64()
             );
+            if std::env::var("STEADY").as_deref() == Ok("only") {
+                println!("R {:?} L {:?}", flow.resistance, flow.inductance);
+                return Ok(());
+            }
             ac_pdn::rail::run_from_dc(&m, settings, (&flow, &freqs))?
         } else {
             ac_pdn::rail::run_sheet(&m, settings, &freqs)?
