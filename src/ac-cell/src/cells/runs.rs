@@ -85,19 +85,20 @@ pub(super) fn covered_here(sl: Slices, forms: &[Option<Form>]) -> Vec<bool> {
     (0..sl.count).map(|s| count[s] == 1 && all[s]).collect()
 }
 
-/// An ancestor (or the node itself) as the shield's cavity test reads it:
-/// its cell and its overlap keys.
-pub(super) type Frame<'a> = (&'a Cell, Keys);
-
 /// The keys of cell `c`'s whole-cell overlap map (the walk on its own
 /// metal in its own box), kept only where `parent`'s map holds them too.
 pub(super) fn node_keys(c: &Cell, sl: Slices, parent: Option<&Keys>) -> Result<Keys, PolyError> {
-    let mut keys: std::collections::HashSet<(usize, usize)> =
-        crate::cavity::whole(c, sl.rank, sl.min_area)?
-            .into_keys()
-            .collect();
+    if let Some(p) = parent
+        && p.is_empty()
+    {
+        return Ok(std::sync::Arc::clone(p));
+    }
+    let mut keys = crate::cavity::whole_keys(c, sl.rank, sl.min_area)?;
     if let Some(p) = parent {
         keys.retain(|k| p.contains(k));
+        if keys.len() == p.len() {
+            return Ok(std::sync::Arc::clone(p));
+        }
     }
     Ok(std::sync::Arc::new(keys))
 }
@@ -105,9 +106,6 @@ pub(super) fn node_keys(c: &Cell, sl: Slices, parent: Option<&Keys>) -> Result<K
 /// The shield test's cavity part: whether, at this
 /// node, some slice above `s` has an overlap record whose bottom slice
 /// lies below `s` (a cavity passing through `s`).
-pub(super) fn cavity_through(stack: &[Frame], s: usize, sl: Slices) -> bool {
-    let Some((_, keys)) = stack.last() else {
-        return false;
-    };
+pub(super) fn cavity_through(keys: &Keys, s: usize, sl: Slices) -> bool {
     keys.iter().any(|&(i, j)| sl.rank[i] < s && sl.rank[j] > s)
 }

@@ -5,7 +5,7 @@ use crate::cells::Cells;
 use crate::circuit::Val;
 use crate::material::Stack;
 use crate::network::Winding;
-use crate::solve::{Cav, Group, Kind, Post, cell_branches};
+use crate::solve::{Cav, Group, Kind, Post};
 use crate::structure::Structure;
 use sim_numerics::sparse::SparseError;
 
@@ -31,8 +31,11 @@ pub(crate) struct Prep {
     pub branches: Vec<(Vec<(u32, f64)>, Kind)>,
     pub stacks: Vec<Stack>,
     pub leaves: Vec<Leaf>,
-    /// Coupled via groups (two or more live posts) and their inductance.
+    /// Coupled via groups (two or more live posts in a coupled block) and
+    /// their inductance.
     pub vias: Vias,
+    /// Unsplit coupled via group count `[groups, sections]` for `Counts`.
+    pub orig_via_groups: [usize; 2],
     /// Each prepared node's unknown (`u32::MAX`: none).
     pub index: Vec<u32>,
     pub unknowns: usize,
@@ -70,16 +73,26 @@ fn shorted(kind: &Kind, f: f64, stack: &crate::solve::StackFn<'_>) -> bool {
     })
 }
 
+/// Per layer, the first cavity holding it (`(layers, upper)`).
+fn holder_of(s: &Structure) -> std::collections::HashMap<usize, ([usize; 2], bool)> {
+    let mut holder = std::collections::HashMap::new();
+    for sh in &s.shunts {
+        holder.entry(sh.layers[0]).or_insert((sh.layers, true));
+        holder.entry(sh.layers[1]).or_insert((sh.layers, false));
+    }
+    holder
+}
+
 /// The plates (cavity and side) the joins use, sorted, each once: what
 /// [`short_key`] judges.
 #[must_use]
 pub(crate) fn plates(s: &Structure) -> Vec<([usize; 2], bool)> {
-    let mut plates: Vec<([usize; 2], bool)> = cell_branches(s)
+    let holder = holder_of(s);
+    let mut plates: Vec<([usize; 2], bool)> = s
+        .sn
+        .joins
         .iter()
-        .filter_map(|(_, k)| match *k {
-            Kind::Lateral { pair, upper, .. } => Some((pair, upper)),
-            _ => None,
-        })
+        .filter_map(|j| holder.get(&j.layer).copied())
         .collect();
     plates.sort_unstable();
     plates.dedup();
@@ -107,26 +120,80 @@ pub(crate) fn short_key(
         .collect()
 }
 
-/// The coupled via groups of `posts` with their inductance, and the posts
-/// standing alone (rods).
-fn via_groups(x: &Parts, live: &dyn Fn(usize) -> bool) -> (Vias, Vec<usize>) {
+/// Splits a block-diagonal inductance matrix `l` over `keep` into its
+/// connected components of non-zero mutual coupling: singletons whose self
+/// inductance equals the uncut rod become standalone barrels, while cut
+/// singletons and larger blocks keep their exact submatrix.
+fn split_via_blocks(
+    posts: &[Post],
+    (g, keep): (&[usize], &[usize]),
+    l: &[Vec<f64>],
+    vias: &mut Vias,
+    single: &mut Vec<usize>,
+) {
+    let m = keep.len();
+    let mut seen = vec![false; m];
+    for root in 0..m {
+        if seen[root] {
+            continue;
+        }
+        let mut comp = vec![root];
+        seen[root] = true;
+        let mut head = 0;
+        while head < comp.len() {
+            let u = comp[head];
+            head += 1;
+            let ku = keep[u];
+            for v in 0..m {
+                if !seen[v] && (l[ku][keep[v]] != 0.0 || l[keep[v]][ku] != 0.0) {
+                    seen[v] = true;
+                    comp.push(v);
+                }
+            }
+        }
+        comp.sort_unstable();
+        if comp.len() == 1 {
+            let ka = keep[comp[0]];
+            let p = &posts[g[ka]];
+            let full = crate::vias::rod((p.span[1] - p.span[0]).abs(), p.r);
+            if (l[ka][ka] - full).abs() <= 1e-12 * full.abs().max(1e-30) {
+                single.push(g[ka]);
+            } else {
+                vias.push((vec![g[ka]], vec![vec![l[ka][ka]]]));
+            }
+        } else {
+            let sub = comp
+                .iter()
+                .map(|&a| comp.iter().map(|&b| l[keep[a]][keep[b]]).collect())
+                .collect();
+            vias.push((comp.iter().map(|&i| g[keep[i]]).collect(), sub));
+        }
+    }
+}
+
+/// The coupled via groups of `posts` with their inductance, the posts
+/// standing alone (rods), and the unsplit `[groups, sections]` count.
+fn via_groups(
+    x: &Parts,
+    raw_groups: &[Vec<usize>],
+    live: &dyn Fn(usize) -> bool,
+) -> (Vias, Vec<usize>, [usize; 2]) {
     let (mut vias, mut single) = (Vec::new(), Vec::new());
-    for g in crate::vias::groups(x.posts, x.ports) {
+    let mut orig = [0usize; 2];
+    for g in raw_groups {
         let keep: Vec<usize> = (0..g.len()).filter(|&i| live(g[i])).collect();
         match keep[..] {
             [] => {}
             [i] if g.len() == 1 => single.push(g[i]),
             _ => {
-                let l = crate::vias::inductance(x.posts, &g);
-                let sub = keep
-                    .iter()
-                    .map(|&a| keep.iter().map(|&b| l[a][b]).collect())
-                    .collect();
-                vias.push((keep.iter().map(|&i| g[i]).collect(), sub));
+                orig[0] += 1;
+                orig[1] += keep.len();
+                let l = crate::vias::inductance(x.posts, g);
+                split_via_blocks(x.posts, (g, &keep), &l, &mut vias, &mut single);
             }
         }
     }
-    (vias, single)
+    (vias, single, orig)
 }
 
 /// The arms' inductances as leaves (`L_k`, or an open), with the stacks
@@ -207,15 +274,83 @@ fn group_branches(
 /// Per post, its steps and direction: its sections in the network, else
 /// its two nodes as one step.
 fn post_steps(x: &Parts) -> Vec<(Vec<[u32; 2]>, f64)> {
+    let finder = crate::contact::Finder::new(x.cells);
     x.posts
         .iter()
         .zip(x.at)
         .map(|(p, a)| {
-            crate::solve::locate(x.cells, p.centre)
+            finder
+                .as_ref()
+                .map_or_else(
+                    || crate::solve::locate(x.cells, p.centre),
+                    |f| f.locate(x.cells, p.centre),
+                )
                 .and_then(|leaf| crate::network::steps(&x.s.sn, leaf, p.layers))
                 .unwrap_or_else(|| (vec![*a], 1.0))
         })
         .collect()
+}
+
+/// Streams all 2-terminal branches of `s` directly into `leaves`/`ones`/`ties`
+/// without allocating intermediate `Vec<(u32, f64)>` terms.
+fn push_cell_branches(
+    x: &Parts,
+    leaves: &mut Vec<Leaf>,
+    ones: &mut Vec<([u32; 2], Val)>,
+    ties: &mut Vec<[u32; 2]>,
+) {
+    let holder = holder_of(x.s);
+    let mut short_cache: std::collections::HashMap<([usize; 2], bool), bool> = Default::default();
+    let mut push_one = |pair_nodes: [u32; 2], kind: Kind| {
+        leaves.push(Leaf::Kind(kind));
+        ones.push((pair_nodes, Val::Leaf(leaves.len() as u32 - 1)));
+    };
+    for (nodes, y) in &x.s.fixed {
+        if let [(a, _), (b, _)] = nodes[..] {
+            push_one([a, b], Kind::Fixed { y: *y });
+        }
+    }
+    for j in &x.s.sn.joins {
+        if let Some(&(pair, upper)) = holder.get(&j.layer) {
+            let is_short = x.short_at.is_some_and(|f| {
+                *short_cache.entry((pair, upper)).or_insert_with(|| {
+                    shorted(
+                        &Kind::Lateral {
+                            pair,
+                            upper,
+                            k: 1.0,
+                        },
+                        f,
+                        x.stack,
+                    )
+                })
+            });
+            if is_short {
+                ties.push(j.nodes);
+            } else {
+                push_one(j.nodes, Kind::Lateral { pair, upper, k: j.k });
+            }
+        }
+    }
+    for a in &x.s.sn.adapters {
+        push_one(
+            a.nodes,
+            Kind::Adapter {
+                pair: a.layers,
+                bracket: a.bracket,
+            },
+        );
+    }
+    for sh in &x.s.shunts {
+        push_one(
+            [sh.p5.unwrap_or(sh.nodes[0]), sh.nodes[1]],
+            Kind::Shunt {
+                pair: sh.layers,
+                area: sh.area,
+                edge: sh.edge,
+            },
+        );
+    }
 }
 
 /// The section network's elements, reduced by the circuit passes.
@@ -223,19 +358,11 @@ fn post_steps(x: &Parts) -> Vec<(Vec<[u32; 2]>, f64)> {
 /// # Errors
 /// A transformer left unabsorbed.
 pub(crate) fn passes(x: &Parts) -> Result<Prep, SparseError> {
-    let mut leaves = Vec::new();
-    let mut ones = Vec::new();
+    let cap = x.s.sn.joins.len() + x.s.sn.adapters.len() + x.s.shunts.len() + x.s.fixed.len();
+    let mut leaves = Vec::with_capacity(cap + x.s.sn.arms.len());
+    let mut ones = Vec::with_capacity(cap);
     let mut ties = Vec::new();
-    for (terms, kind) in cell_branches(x.s) {
-        if let [(a, _), (b, _)] = terms[..] {
-            if x.short_at.is_some_and(|f| shorted(&kind, f, x.stack)) {
-                ties.push([a, b]);
-                continue;
-            }
-            leaves.push(Leaf::Kind(kind));
-            ones.push(([a, b], Val::Leaf(leaves.len() as u32 - 1)));
-        }
-    }
+    push_cell_branches(x, &mut leaves, &mut ones, &mut ties);
     let (arms, stacks) = arms(x, &mut leaves);
     let steps = post_steps(x);
     // the group connections' chains ride the passes as steps of their own
@@ -244,9 +371,10 @@ pub(crate) fn passes(x: &Parts) -> Result<Prep, SparseError> {
             .iter()
             .flat_map(|([u, v], _)| [(u.clone(), 1.0), (v.clone(), -1.0)])
             .collect();
-    let mut strings: Vec<(Vec<usize>, bool)> = crate::vias::groups(x.posts, x.ports)
-        .into_iter()
-        .map(|g| (g, false))
+    let raw_groups = crate::vias::groups(x.posts, x.ports);
+    let mut strings: Vec<(Vec<usize>, bool)> = raw_groups
+        .iter()
+        .map(|g| (g.clone(), false))
         .collect();
     strings.extend(x.chains.iter().map(|(p, _)| (p.clone(), true)));
     let dc = leaves.iter().map(Leaf::conducts).collect();
@@ -290,7 +418,7 @@ pub(crate) fn passes(x: &Parts) -> Result<Prep, SparseError> {
         branches.push((u, Kind::Net(v)));
     }
     branches.extend(group_branches(x, &out.steps[steps.len()..], &tie_steps));
-    let (vias, single) = via_groups(x, &|k| !inc[k].is_empty());
+    let (vias, single, orig_via_groups) = via_groups(x, &raw_groups, &|k| !inc[k].is_empty());
     for k in single {
         branches.push((inc[k].clone(), Kind::Barrel { post: k }));
     }
@@ -299,6 +427,7 @@ pub(crate) fn passes(x: &Parts) -> Result<Prep, SparseError> {
         stacks,
         leaves,
         vias,
+        orig_via_groups,
         index: out.index,
         unknowns: out.unknowns,
         inc,
@@ -329,4 +458,39 @@ pub(crate) fn port_columns(
                 .collect()
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dead_coupled_partner_keeps_cut_self_inductance() {
+        let posts = [
+            Post {
+                centre: [0.0, 0.0],
+                r: 0.15e-3,
+                layers: [0, 2],
+                span: [0.0, 1.6e-3],
+                wall: None,
+                planes: Some([true, true]),
+            },
+            Post {
+                centre: [0.4e-3, 0.0],
+                r: 0.15e-3,
+                layers: [0, 1],
+                span: [0.0, 0.8e-3],
+                wall: None,
+                planes: Some([true, true]),
+            },
+        ];
+        let g = [0usize, 1];
+        let l = crate::vias::inductance(&posts, &g);
+        let full = crate::vias::rod(1.6e-3, 0.15e-3);
+        assert!((l[0][0] - full).abs() > 1e-12 * full);
+        let (mut vias, mut single) = (Vec::new(), Vec::new());
+        split_via_blocks(&posts, (&g, &[0]), &l, &mut vias, &mut single);
+        assert!(single.is_empty());
+        assert_eq!(vias, vec![(vec![0], vec![vec![l[0][0]]])]);
+    }
 }

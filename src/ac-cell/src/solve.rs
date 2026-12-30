@@ -102,23 +102,205 @@ pub(crate) struct Group {
     pub links: Vec<(usize, f64)>,
 }
 
+/// Precomputed per-stack frequency quantities for one `w` (rad/s).
+struct StackFreq {
+    shunt_scale: Complex64,
+    fringe: f64,
+    lat_z: [Complex64; 2],
+    adapter_z: Complex64,
+    arm_face: Complex64,
+}
+
+impl StackFreq {
+    fn of(s: &Stack, w: f64) -> Self {
+        let (su, mu) = crate::series::metal(s, 0, w);
+        let (sl, ml) = crate::series::metal(s, 1, w);
+        let lat = |(zs, zm): (Complex64, Complex64)| {
+            if zm.norm() > 0.0 {
+                zm
+            } else if zs.norm() > 0.0 {
+                zs * LATERAL_SHORT
+            } else {
+                Complex64::new(PERFECT_SHORT, 0.0)
+            }
+        };
+        Self {
+            shunt_scale: Complex64::new(0.0, w) * s.eps(w) / s.h,
+            fringe: crate::series::fringe_width(s),
+            lat_z: [lat((su, mu)), lat((sl, ml))],
+            adapter_z: su + sl + Complex64::new(0.0, w * MU0 * s.h),
+            arm_face: su - mu + sl - ml,
+        }
+    }
+}
+
+/// Branch kind with its layer pair resolved to an index into `Circuit::stacks`.
+enum EvalKind {
+    Shunt {
+        stack: Option<u32>,
+        area: f64,
+        edge: f64,
+    },
+    Barrel {
+        post: usize,
+    },
+    Lateral {
+        stack: Option<u32>,
+        upper: bool,
+        k: f64,
+    },
+    Fixed {
+        y: f64,
+    },
+    Adapter {
+        stack: Option<u32>,
+        bracket: f64,
+    },
+    Net(crate::circuit::Val),
+}
+
+/// Leaf admittance with its layer pair resolved to an index into `Circuit::stacks`.
+enum EvalLeaf {
+    Kind(EvalKind),
+    Arm1 { stack: u32, k: f64, l: f64 },
+    Arm(Group),
+}
+
+/// Precomputed scatter entries `(c, d, slot, sign)` for one coupled via group.
+type ViaScatter = Vec<(u32, u32, usize, f64)>;
+
+/// Resolves `pair` into `stacks`, caching in `ids`.
+fn stack_id(
+    pair: [usize; 2],
+    stacks: &mut Vec<Stack>,
+    ids: &mut HashMap<[usize; 2], Option<u32>>,
+    lookup: &StackFn<'_>,
+) -> Option<u32> {
+    *ids.entry(pair).or_insert_with(|| {
+        lookup(pair[0], pair[1]).map(|st| {
+            let id = stacks.len() as u32;
+            stacks.push(st);
+            id
+        })
+    })
+}
+
+fn eval_kind(
+    kind: Kind,
+    stacks: &mut Vec<Stack>,
+    ids: &mut HashMap<[usize; 2], Option<u32>>,
+    lookup: &StackFn<'_>,
+) -> EvalKind {
+    match kind {
+        Kind::Shunt { pair, area, edge } => EvalKind::Shunt {
+            stack: stack_id(pair, stacks, ids, lookup),
+            area,
+            edge,
+        },
+        Kind::Barrel { post } => EvalKind::Barrel { post },
+        Kind::Lateral { pair, upper, k } => EvalKind::Lateral {
+            stack: stack_id(pair, stacks, ids, lookup),
+            upper,
+            k,
+        },
+        Kind::Fixed { y } => EvalKind::Fixed { y },
+        Kind::Adapter { pair, bracket } => EvalKind::Adapter {
+            stack: stack_id(pair, stacks, ids, lookup),
+            bracket,
+        },
+        Kind::Net(v) => EvalKind::Net(v),
+    }
+}
+
+fn eval_leaf(
+    leaf: crate::prep::Leaf,
+    stacks: &mut Vec<Stack>,
+    ids: &mut HashMap<[usize; 2], Option<u32>>,
+    lookup: &StackFn<'_>,
+) -> EvalLeaf {
+    match leaf {
+        crate::prep::Leaf::Kind(k) => EvalLeaf::Kind(eval_kind(k, stacks, ids, lookup)),
+        crate::prep::Leaf::Arm(g) if g.cavs.len() == 1 && g.links.is_empty() => {
+            let c = &g.cavs[0];
+            EvalLeaf::Arm1 {
+                stack: c.stack as u32,
+                k: c.k,
+                l: c.l,
+            }
+        }
+        crate::prep::Leaf::Arm(g) => EvalLeaf::Arm(g),
+    }
+}
+
+type TermSlice<'a> = &'a [(u32, f64)];
+
+fn scatter_via_pair(
+    (c, d): (usize, usize),
+    (tc, td): (TermSlice<'_>, TermSlice<'_>),
+    pattern: &sim_numerics::sparse::SymPattern,
+    index: &[u32],
+    entries: &mut ViaScatter,
+) -> Result<(), SparseError> {
+    for &(p, sp) in tc {
+        let ip = index[p as usize];
+        if ip == u32::MAX {
+            continue;
+        }
+        for &(q, sq) in td {
+            let iq = index[q as usize];
+            if iq != u32::MAX && ip <= iq {
+                let slot = pattern.slot(ip as usize, iq as usize).ok_or(
+                    SparseError::NotInPattern {
+                        row: ip as usize,
+                        column: iq as usize,
+                    },
+                )?;
+                entries.push((c as u32, d as u32, slot, sp * sq));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn via_scatter_of(
+    vias: &[(Vec<usize>, Vec<Vec<f64>>)],
+    on: &System,
+    index: &[u32],
+) -> Result<Vec<ViaScatter>, SparseError> {
+    let pattern = on.sym.pattern();
+    let mut out = Vec::with_capacity(vias.len());
+    for (posts, _) in vias {
+        let mut entries = Vec::new();
+        for (c, &pc) in posts.iter().enumerate() {
+            for (d, &pd) in posts.iter().enumerate() {
+                scatter_via_pair((c, d), (&on.inc[pc], &on.inc[pd]), pattern, index, &mut entries)?;
+            }
+        }
+        out.push(entries);
+    }
+    Ok(out)
+}
+
 /// The assembled circuit, ready for any frequency.
 pub struct Circuit<'a> {
-    branches: Vec<(Vec<(u32, f64)>, Kind)>,
+    branches: Vec<EvalKind>,
     stacks: Vec<Stack>,
     /// Matrix index of each node (`u32::MAX`: grounded).
     index: Vec<u32>,
     /// What the sweep solves.
     pub(crate) on: System,
-    stack: &'a crate::solve::StackFn<'a>,
+    _stack: std::marker::PhantomData<&'a StackFn<'a>>,
     posts: Vec<Post>,
     /// Each port: its posts (in series) and sign.
     chains: Vec<(Vec<usize>, f64)>,
     /// Coupled via groups of two or more sections: their posts and partial
     /// inductance matrix ([`crate::vias`]).
     vias: Vec<(Vec<usize>, Vec<Vec<f64>>)>,
+    /// Unsplit coupled via group count `[groups, sections]` for `Counts`.
+    orig_via_groups: [usize; 2],
+    via_scatter: Vec<ViaScatter>,
     /// The prepared circuit's leaf admittances ([`Kind::Net`]).
-    leaves: Vec<crate::prep::Leaf>,
+    leaves: Vec<EvalLeaf>,
     /// Each structure node's prepared node.
     alias: Vec<u32>,
 }
@@ -151,7 +333,7 @@ impl<'a> Circuit<'a> {
             short_at,
         };
         let p = crate::prep::passes(&parts)?;
-        let (branches, stacks, vias) = (p.branches, p.stacks, p.vias);
+        let (branches, mut stacks, vias) = (p.branches, p.stacks, p.vias);
         let (index, inc) = (p.index, p.inc);
         let windings: Vec<&[(u32, f64)]> = vias
             .iter()
@@ -174,16 +356,29 @@ impl<'a> Circuit<'a> {
             },
             basis,
         )?;
+        let via_scatter = via_scatter_of(&vias, &on, &index)?;
+        let mut ids: HashMap<[usize; 2], Option<u32>> = HashMap::new();
+        let leaves = p
+            .leaves
+            .into_iter()
+            .map(|l| eval_leaf(l, &mut stacks, &mut ids, stack))
+            .collect();
+        let branches = branches
+            .into_iter()
+            .map(|(_, k)| eval_kind(k, &mut stacks, &mut ids, stack))
+            .collect();
         Ok(Self {
             branches,
             stacks,
             index,
             on,
-            stack,
+            _stack: std::marker::PhantomData,
             posts,
             chains,
             vias,
-            leaves: p.leaves,
+            orig_via_groups: p.orig_via_groups,
+            via_scatter,
+            leaves,
             alias: p.alias,
         })
     }
@@ -199,13 +394,23 @@ impl<'a> Circuit<'a> {
     /// them.
     #[must_use]
     pub fn via_groups(&self) -> [usize; 2] {
-        [self.vias.len(), self.vias.iter().map(|g| g.0.len()).sum()]
+        self.orig_via_groups
     }
 
     /// Unknowns of the nodal system.
     #[must_use]
     pub fn unknowns(&self) -> usize {
         self.on.sym.pattern().n()
+    }
+
+    /// Estimated resident bytes held by this circuit and its symbolic analysis.
+    #[must_use]
+    pub(crate) fn resident_bytes(&self) -> u64 {
+        let scatter = self.on.scatter.0.len() * size_of::<usize>()
+            + self.on.scatter.1.len() * size_of::<(usize, f64)>();
+        let pat = self.on.sym.pattern().nnz_lower() * size_of::<usize>()
+            + self.on.sym.pattern().n() * size_of::<usize>();
+        self.on.sym.resident_bytes() + (scatter + pat) as u64
     }
 
     /// Bytes one frequency point of this circuit holds while it is solved
@@ -218,46 +423,22 @@ impl<'a> Circuit<'a> {
         matrix as u64 + self.on.sym.bytes(self.on.b.ncols())
     }
 
-    fn admittance(
-        &self,
-        kind: &Kind,
-        w: f64,
-        cache: &mut HashMap<[usize; 2], Option<Stack>>,
-    ) -> Complex64 {
+    fn admittance(&self, kind: &EvalKind, w: f64, sf: &[StackFreq]) -> Complex64 {
         let zero = Complex64::new(0.0, 0.0);
         match *kind {
-            Kind::Shunt { pair, area, edge } => {
-                crate::assembly::pair_stack(self.stack, cache, pair).map_or(zero, |s| {
-                    Complex64::new(0.0, w) * s.eps(w) / s.h
-                        * (area + edge * crate::series::fringe_width(s))
-                })
+            EvalKind::Shunt { stack, area, edge } => stack.map_or(zero, |id| {
+                let s = &sf[id as usize];
+                s.shunt_scale * (area + edge * s.fringe)
+            }),
+            EvalKind::Barrel { post } => 1.0 / (self.wall(post, w) + self.rod(post, w)),
+            EvalKind::Lateral { stack, upper, k } => stack.map_or(zero, |id| {
+                1.0 / (sf[id as usize].lat_z[usize::from(!upper)] * k)
+            }),
+            EvalKind::Fixed { y } => Complex64::new(y, 0.0),
+            EvalKind::Net(_) => zero,
+            EvalKind::Adapter { stack, bracket } => {
+                stack.map_or(zero, |id| 1.0 / (sf[id as usize].adapter_z * bracket))
             }
-            Kind::Barrel { post } => 1.0 / (self.wall(post, w) + self.rod(post, w)),
-            Kind::Lateral { pair, upper, k } => {
-                crate::assembly::pair_stack(self.stack, cache, pair).map_or(zero, |s| {
-                    let (zs, zm) = crate::series::metal(s, usize::from(!upper), w);
-                    // a plate whose mutual impedance is negligible is a short:
-                    // held at the threshold it counts as one at
-                    let z = if zm.norm() > 0.0 {
-                        zm
-                    } else if zs.norm() > 0.0 {
-                        zs * LATERAL_SHORT
-                    } else {
-                        Complex64::new(PERFECT_SHORT, 0.0)
-                    };
-                    1.0 / (z * k)
-                })
-            }
-            Kind::Fixed { y } => Complex64::new(y, 0.0),
-            // evaluated over the leaves ([`Self::leaf_values`])
-            Kind::Net(_) => zero,
-            Kind::Adapter { pair, bracket } => crate::assembly::pair_stack(self.stack, cache, pair)
-                .map_or(zero, |s| {
-                    let z_sq = crate::series::metal(s, 0, w).0
-                        + crate::series::metal(s, 1, w).0
-                        + Complex64::new(0.0, w * MU0 * s.h);
-                    1.0 / (z_sq * bracket)
-                }),
         }
     }
 
@@ -311,56 +492,78 @@ impl<'a> Circuit<'a> {
         crate::series::group_z(&legs, &g.links, w)
     }
 
-    /// Stamps a multiport element: admittance `y` on elements whose
-    /// voltages are `Σ s V` over `terms`.
-    fn stamp(
-        &self,
-        a: &mut SymMatrix,
-        terms: &[Vec<(u32, f64)>],
-        y: &[Vec<Complex64>],
-    ) -> Result<(), SparseError> {
-        for (c, tc) in terms.iter().enumerate() {
-            for (d, td) in terms.iter().enumerate() {
-                self.stamp_pair(a, tc, td, y[c][d])?;
+    /// The prepared circuit's leaf admittances at `w`.
+    fn leaf_values(&self, w: f64, sf: &[StackFreq]) -> Vec<Complex64> {
+        let zero = Complex64::new(0.0, 0.0);
+        crate::assembly::par_chunks(self.leaves.len(), &|range, dst| {
+            for (slot, l) in dst.iter_mut().zip(&self.leaves[range]) {
+                *slot = match l {
+                    EvalLeaf::Kind(k) => self.admittance(k, w, sf),
+                    EvalLeaf::Arm1 { stack, k, l } => {
+                        let z = sf[*stack as usize].arm_face * *k + Complex64::new(0.0, w * *l);
+                        if z.norm() == 0.0 { zero } else { 1.0 / z }
+                    }
+                    EvalLeaf::Arm(g) => crate::series::invert(self.group_z(g, w))
+                        .and_then(|y| y.first().and_then(|r| r.first()).copied())
+                        .unwrap_or_default(),
+                };
             }
-        }
-        Ok(())
+        })
     }
 
-    /// Stamps the admittance `y` between two elements' terms, upper
-    /// triangle only.
-    fn stamp_pair(
-        &self,
-        a: &mut SymMatrix,
-        tc: &[(u32, f64)],
-        td: &[(u32, f64)],
-        y: Complex64,
-    ) -> Result<(), SparseError> {
-        for &(p, sp) in tc {
-            for &(q, sq) in td {
-                let (ip, iq) = (self.index[p as usize], self.index[q as usize]);
-                if ip != u32::MAX && iq != u32::MAX && ip <= iq {
-                    a.add(ip as usize, iq as usize, y * sp * sq)?;
+    /// Builds a zeroed matrix on this circuit's pattern for reuse across
+    /// frequencies.
+    pub(crate) fn blank_matrix(&self) -> SymMatrix {
+        SymMatrix::zeros(Arc::clone(self.on.sym.pattern()))
+    }
+
+    /// Scatters branch, tie, open-part, and coupled-via admittances into `values`.
+    fn scatter_admittances(&self, ys: &[Complex64], w: f64, values: &mut [Complex64]) {
+        let (ptr, entries) = &self.on.scatter;
+        for (k, y) in ys.iter().enumerate() {
+            for &(slot, sign) in &entries[ptr[k]..ptr[k + 1]] {
+                values[slot] += y * sign;
+            }
+        }
+        for (tie, z) in &self.on.ties {
+            tie.put(values, Some(Complex64::new(*z, 0.0)));
+        }
+        for (_, part) in &self.on.parts {
+            part.put(values, None);
+        }
+        for (g, sc) in self.vias.iter().zip(&self.via_scatter) {
+            if let Some(y) = crate::series::invert(self.via_z(g, w)) {
+                for &(c, d, slot, sign) in sc {
+                    values[slot] += y[c as usize][d as usize] * sign;
                 }
             }
         }
-        Ok(())
     }
 
-    /// The prepared circuit's leaf admittances at `w`.
-    fn leaf_values(&self, w: f64) -> Vec<Complex64> {
-        crate::assembly::par_chunks(self.leaves.len(), &|range| {
-            let mut cache = HashMap::new();
-            self.leaves[range]
-                .iter()
-                .map(|l| match l {
-                    crate::prep::Leaf::Kind(k) => self.admittance(k, w, &mut cache),
-                    crate::prep::Leaf::Arm(g) => crate::series::invert(self.group_z(g, w))
-                        .and_then(|y| y.first().and_then(|r| r.first()).copied())
-                        .unwrap_or_default(),
-                })
-                .collect()
-        })
+    /// Assembles the nodal matrix at `f` (Hz) into `a`, clearing it first.
+    ///
+    /// # Errors
+    /// `f` not positive: a floating conductor's voltage has no value at DC.
+    pub(crate) fn assemble_into(&self, a: &mut SymMatrix, f: f64) -> Result<(), SparseError> {
+        if f <= 0.0 || f.is_nan() {
+            return Err(SparseError::Backend(format!(
+                "no solution at {f} Hz: floating copper has no voltage at DC"
+            )));
+        }
+        let w = std::f64::consts::TAU * f;
+        a.clear();
+        let sf: Vec<StackFreq> = self.stacks.iter().map(|s| StackFreq::of(s, w)).collect();
+        let leaf = self.leaf_values(w, &sf);
+        let ys = crate::assembly::par_chunks(self.branches.len(), &|range, dst| {
+            for (slot, kind) in dst.iter_mut().zip(&self.branches[range]) {
+                *slot = match kind {
+                    EvalKind::Net(val) => val.eval(&leaf),
+                    _ => self.admittance(kind, w, &sf),
+                };
+            }
+        });
+        self.scatter_admittances(&ys, w, a.values_mut());
+        Ok(())
     }
 
     /// The nodal matrix at `f` (Hz): the branches' admittances, evaluated in
@@ -369,53 +572,52 @@ impl<'a> Circuit<'a> {
     /// # Errors
     /// `f` not positive: a floating conductor's voltage has no value at DC.
     pub(crate) fn assemble(&self, f: f64) -> Result<SymMatrix, SparseError> {
-        if f <= 0.0 || f.is_nan() {
-            return Err(SparseError::Backend(format!(
-                "no solution at {f} Hz: floating copper has no voltage at DC"
-            )));
-        }
-        let (on, w) = (&self.on, std::f64::consts::TAU * f);
-        let mut a = SymMatrix::zeros(Arc::clone(on.sym.pattern()));
-        let leaf = self.leaf_values(w);
-        let ys = crate::assembly::par_chunks(self.branches.len(), &|range| {
-            let mut cache = HashMap::new();
-            self.branches[range]
-                .iter()
-                .map(|(_, kind)| match kind {
-                    Kind::Net(val) => val.eval(&leaf),
-                    _ => self.admittance(kind, w, &mut cache),
-                })
-                .collect()
-        });
-        let (ptr, entries) = &on.scatter;
-        let values = a.values_mut();
-        for (k, y) in ys.iter().enumerate() {
-            for &(slot, sign) in &entries[ptr[k]..ptr[k + 1]] {
-                values[slot] += y * sign;
-            }
-        }
-        for (tie, z) in &on.ties {
-            tie.put(values, Some(Complex64::new(*z, 0.0)));
-        }
-        for (_, part) in &on.parts {
-            part.put(values, None);
-        }
-        for g in &self.vias {
-            if let Some(y) = crate::series::invert(self.via_z(g, w)) {
-                let terms: Vec<Vec<(u32, f64)>> = g.0.iter().map(|&k| on.inc[k].clone()).collect();
-                self.stamp(&mut a, &terms, &y)?;
-            }
-        }
+        let mut a = self.blank_matrix();
+        self.assemble_into(&mut a, f)?;
         Ok(a)
+    }
+
+    /// Sparse right-hand-side columns for the ports `keep`, reusable across
+    /// frequencies.
+    pub(crate) fn columns_for(&self, keep: &[usize]) -> Result<SparseColumns, SparseError> {
+        let cols: Vec<Vec<(usize, Complex64)>> = keep
+            .iter()
+            .map(|&k| {
+                let (rows, vals) = self.on.b.column(k);
+                rows.iter().copied().zip(vals.iter().copied()).collect()
+            })
+            .collect();
+        SparseColumns::new(self.on.sym.pattern().n(), &cols)
     }
 
     /// The port matrix at `f` (Hz), row-major `p × p`.
     ///
     /// # Errors
     /// A zero pivot.
+    #[cfg(test)]
     pub fn z(&self, f: f64) -> Result<Vec<Complex64>, SparseError> {
         let all: Vec<usize> = (0..self.chains.len()).collect();
         self.z_loaded(f, &all, &[])
+    }
+
+    /// The port matrix at `f` (Hz) together with the assembled matrix and its
+    /// factor, for field runs that immediately solve for node voltages.
+    ///
+    /// # Errors
+    /// A zero pivot.
+    pub(crate) fn z_and_factor(
+        &self,
+        f: f64,
+    ) -> Result<(Vec<Complex64>, SymMatrix, Factorization), SparseError> {
+        let all: Vec<usize> = (0..self.chains.len()).collect();
+        let a = self.assemble(f)?;
+        let fz = Factorization::new(&self.on.sym, &a)?;
+        let b = self.columns_for(&all)?;
+        let mut z = crate::refine::port_matrix(&fz, &a, &b)?;
+        for (i, &k) in all.iter().enumerate() {
+            z[i * all.len() + i] += self.series(k, f);
+        }
+        Ok((z, a, fz))
     }
 
     /// Port `k`'s own series impedance at `f`: each post's rod, seen
@@ -429,6 +631,212 @@ impl<'a> Circuit<'a> {
             .map(|&post| self.rod(post, w) * (weight * weight))
             .sum()
     }
+}
+
+use crate::woodbury::{SolvePlan, delta_impedances, extract_open_block};
+
+impl<'a> Circuit<'a> {
+    /// Builds reusable port RHS columns and optional main-first Woodbury plan
+    /// for `sets` on this circuit.
+    pub(crate) fn solve_plan(
+        &self,
+        sets: &[crate::components::Loads],
+    ) -> Result<SolvePlan, SparseError> {
+        let cols: Vec<SparseColumns> = sets
+            .iter()
+            .map(|l| self.columns_for(l.open()))
+            .collect::<Result<_, _>>()?;
+        let stamped: Vec<usize> = self.on.parts.iter().map(|&(k, _)| k).collect();
+        let same_open = sets
+            .first()
+            .is_some_and(|first| sets.iter().all(|l| l.open() == first.open()));
+        let woodbury = if sets.len() >= 2
+            && same_open
+            && !stamped.is_empty()
+            && stamped.len() <= crate::woodbury::MAX_PARTS
+        {
+            let mut all_ports: Vec<usize> = sets[0].open().to_vec();
+            all_ports.extend_from_slice(&stamped);
+            Some((self.columns_for(&all_ports)?, stamped))
+        } else {
+            None
+        };
+        Ok(SolvePlan { cols, woodbury })
+    }
+
+    /// Factors or refactors `a` into `fac` and returns a reference to it.
+    fn factor_into<'f>(
+        &self,
+        a: &SymMatrix,
+        fac: &'f mut Option<Factorization>,
+    ) -> Result<&'f Factorization, SparseError> {
+        if let Some(existing) = fac.as_mut() {
+            if let Err(e) = existing.refactor(&self.on.sym, a) {
+                *fac = None;
+                return Err(e);
+            }
+        } else {
+            *fac = Some(Factorization::new(&self.on.sym, a)?);
+        }
+        fac.as_ref()
+            .ok_or_else(|| SparseError::Backend("missing factor".into()))
+    }
+
+    /// Stamps `parts` into `a`, clearing any prior stamped parts first.
+    fn stamp_parts(
+        &self,
+        f: f64,
+        parts: &[(usize, Complex64)],
+        a: &mut SymMatrix,
+    ) -> Result<(), SparseError> {
+        let values = a.values_mut();
+        for (_, part) in &self.on.parts {
+            part.put(values, None);
+        }
+        for &(k, z) in parts {
+            let part = self.on.parts.iter().find(|p| p.0 == k);
+            let (_, part) = part.ok_or(SparseError::NotInPattern { row: k, column: k })?;
+            part.put(
+                values,
+                Some(z + self.series(k, f)).filter(|z| z.is_finite()),
+            );
+        }
+        Ok(())
+    }
+
+    /// Stamps `parts` into `a`, factors or refactors into `fac`, and solves
+    /// `keep` using pre-built `b`.
+    fn solve_one_set(
+        &self,
+        f: f64,
+        (keep, b): (&[usize], &SparseColumns),
+        parts: &[(usize, Complex64)],
+        a: &mut SymMatrix,
+        fac: &mut Option<Factorization>,
+    ) -> Result<Vec<Complex64>, SparseError> {
+        self.stamp_parts(f, parts, a)?;
+        let fz = self.factor_into(a, fac)?;
+        let mut z = crate::refine::port_matrix(fz, a, b)?;
+        for (i, &k) in keep.iter().enumerate() {
+            z[i * keep.len() + i] += self.series(k, f);
+        }
+        Ok(z)
+    }
+
+    /// Per stamped port index, total finite impedance (`z_part + series`), or `None` if open.
+    fn stamped_impedances(
+        &self,
+        f: f64,
+        parts: &[(usize, Complex64)],
+        stamped: &[usize],
+    ) -> Option<Vec<Option<Complex64>>> {
+        let mut out = vec![None; stamped.len()];
+        for &(k, z) in parts {
+            let pos = stamped.iter().position(|&s| s == k)?;
+            let zt = z + self.series(k, f);
+            if zt.is_finite() {
+                out[pos] = Some(zt);
+            }
+        }
+        Some(out)
+    }
+
+    /// Evaluates variant `l` from the already-factored `main` `(p + m) × (p + m)`
+    /// port matrix `z_all` via Woodbury on `ΔY = Y_var - Y_main`.
+    fn woodbury_variant(
+        &self,
+        f: f64,
+        l: &crate::components::Loads,
+        main_z: &[Option<Complex64>],
+        (z_all, direct_err): (&[Complex64], f64),
+        (stamped, series_open): (&[usize], &[Complex64]),
+    ) -> Option<Vec<Complex64>> {
+        let (p, m) = (series_open.len(), stamped.len());
+        let var_z = self.stamped_impedances(f, &l.impedances(std::f64::consts::TAU * f), stamped)?;
+        let delta = delta_impedances(main_z, &var_z);
+        if delta.is_empty() {
+            return Some(extract_open_block(z_all, p + m, series_open));
+        }
+        let err_tol = if l.loaded().is_empty() {
+            crate::woodbury::BARE_ERR_TOL
+        } else {
+            crate::woodbury::LOADED_ERR_TOL
+        };
+        crate::woodbury::update(z_all, (direct_err, err_tol), (p, m), &delta, series_open)
+    }
+
+    /// Factors `sets[0]` (`main`) once and attempts Woodbury on `sets[1..]`,
+    /// always keeping `sets[0]` exact and reusing its factor even on `direct` miss.
+    fn try_woodbury(
+        &self,
+        f: f64,
+        sets: &[crate::components::Loads],
+        plan: &SolvePlan,
+        (all_b, stamped): (&SparseColumns, &[usize]),
+        (a, fac): (&mut SymMatrix, &mut Option<Factorization>),
+    ) -> Result<Vec<Option<Vec<Complex64>>>, SparseError> {
+        let w = std::f64::consts::TAU * f;
+        let main_parts = sets[0].impedances(w);
+        self.stamp_parts(f, &main_parts, a)?;
+        let fz = self.factor_into(a, fac)?;
+        let series_open: Vec<Complex64> = sets[0].open().iter().map(|&k| self.series(k, f)).collect();
+        let p = series_open.len();
+        let Some((z_all, direct_err)) = crate::refine::port_matrix_direct(fz, a, all_b)? else {
+            let mut z0 = crate::refine::port_matrix(fz, a, &plan.cols[0])?;
+            for (i, &s) in series_open.iter().enumerate() {
+                z0[i * p + i] += s;
+            }
+            let mut out = vec![None; sets.len()];
+            out[0] = Some(z0);
+            return Ok(out);
+        };
+        let n = p + stamped.len();
+        let mut out = Vec::with_capacity(sets.len());
+        out.push(Some(extract_open_block(&z_all, n, &series_open)));
+        let main_z = self.stamped_impedances(f, &main_parts, stamped);
+        for l in &sets[1..] {
+            let got = main_z.as_ref().and_then(|mz| {
+                self.woodbury_variant(f, l, mz, (&z_all, direct_err), (stamped, &series_open))
+            });
+            out.push(got);
+        }
+        Ok(out)
+    }
+
+    /// Solves every part set at `f` (Hz) sharing one base assembly and
+    /// reusing `a` and `fac` across sets and frequencies.
+    pub(crate) fn solve_sets_with(
+        &self,
+        f: f64,
+        sets: &[crate::components::Loads],
+        plan: &SolvePlan,
+        a: &mut SymMatrix,
+        fac: &mut Option<Factorization>,
+    ) -> Result<Vec<Vec<Complex64>>, SparseError> {
+        let w = std::f64::consts::TAU * f;
+        self.assemble_into(a, f)?;
+        if let Some((all_b, stamped)) = &plan.woodbury {
+            let prelim = self.try_woodbury(f, sets, plan, (all_b, stamped), (a, fac))?;
+            let mut out = Vec::with_capacity(sets.len());
+            for (slot, (l, b)) in prelim.into_iter().zip(sets.iter().zip(&plan.cols)) {
+                match slot {
+                    Some(z) => out.push(z),
+                    None => out.push(self.solve_one_set(
+                        f,
+                        (l.open(), b),
+                        &l.impedances(w),
+                        a,
+                        fac,
+                    )?),
+                }
+            }
+            return Ok(out);
+        }
+        sets.iter()
+            .zip(&plan.cols)
+            .map(|(l, b)| self.solve_one_set(f, (l.open(), b), &l.impedances(w), a, fac))
+            .collect()
+    }
 
     /// The port matrix over the ports `keep` at `f` (Hz), row-major, with
     /// `parts` across other ports, each its port and impedance (not finite:
@@ -436,88 +844,22 @@ impl<'a> Circuit<'a> {
     ///
     /// # Errors
     /// A singular matrix, or a part on a port without room for one.
+    #[cfg(test)]
     pub(crate) fn z_loaded(
         &self,
         f: f64,
         keep: &[usize],
         parts: &[(usize, Complex64)],
     ) -> Result<Vec<Complex64>, SparseError> {
-        let on = &self.on;
         let mut a = self.assemble(f)?;
-        for &(k, z) in parts {
-            let part = on.parts.iter().find(|p| p.0 == k);
-            let (_, part) = part.ok_or(SparseError::NotInPattern { row: k, column: k })?;
-            // the port's own impedance is in series
-            part.put(
-                a.values_mut(),
-                Some(z + self.series(k, f)).filter(|z| z.is_finite()),
-            );
-        }
-        let fz = Factorization::new(&on.sym, &a)?;
-        let cols: Vec<Vec<(usize, Complex64)>> = keep
-            .iter()
-            .map(|&k| {
-                let (rows, vals) = on.b.column(k);
-                rows.iter().copied().zip(vals.iter().copied()).collect()
-            })
-            .collect();
-        let b = SparseColumns::new(a.n(), &cols)?;
-        let mut z = crate::refine::port_matrix(&fz, &a, &b)?;
-        for (i, &k) in keep.iter().enumerate() {
-            z[i * keep.len() + i] += self.series(k, f);
-        }
-        Ok(z)
+        let b = self.columns_for(keep)?;
+        let mut fac = None;
+        self.solve_one_set(f, (keep, &b), parts, &mut a, &mut fac)
     }
 }
 
 /// Port chains: each its posts and weight.
 pub type Chains = Vec<(Vec<usize>, f64)>;
-
-/// The series and shunt branches of the cells.
-pub(crate) fn cell_branches(s: &Structure) -> Vec<(Vec<(u32, f64)>, Kind)> {
-    let mut out: Vec<(Vec<(u32, f64)>, Kind)> = Vec::new();
-    // per layer, a cavity holding it (its metal for the laterals)
-    let mut holder: HashMap<usize, ([usize; 2], bool)> = HashMap::new();
-    for sh in &s.shunts {
-        holder.entry(sh.layers[0]).or_insert((sh.layers, true));
-        holder.entry(sh.layers[1]).or_insert((sh.layers, false));
-    }
-    for (nodes, y) in &s.fixed {
-        out.push((nodes.clone(), Kind::Fixed { y: *y }));
-    }
-    for j in &s.sn.joins {
-        if let Some(&(pair, upper)) = holder.get(&j.layer) {
-            out.push((
-                vec![(j.nodes[0], 1.0), (j.nodes[1], -1.0)],
-                Kind::Lateral {
-                    pair,
-                    upper,
-                    k: j.k,
-                },
-            ));
-        }
-    }
-    for a in &s.sn.adapters {
-        out.push((
-            vec![(a.nodes[0], 1.0), (a.nodes[1], -1.0)],
-            Kind::Adapter {
-                pair: a.layers,
-                bracket: a.bracket,
-            },
-        ));
-    }
-    for sh in &s.shunts {
-        out.push((
-            vec![(sh.p5.unwrap_or(sh.nodes[0]), 1.0), (sh.nodes[1], -1.0)],
-            Kind::Shunt {
-                pair: sh.layers,
-                area: sh.area,
-                edge: sh.edge,
-            },
-        ));
-    }
-    out
-}
 
 /// Post `p`'s wall impedance (zero for a port's post): per square of the
 /// barrel's surface ([`rod_wall`]), times `l / 2πr`.

@@ -12,21 +12,15 @@ pub(crate) fn inner_threads() -> usize {
     }
 }
 
-/// Threads per frequency point at once, when the memory allows. A point's
-/// factorisation runs on one; on 8 cores of two threads each, 8, 12 and 16
-/// at once finish equally many a second.
-pub const THREADS_PER_POINT: usize = 2;
-
 /// How many frequency points of `n` to solve at once with `threads`
 /// threads and `budget` bytes: as many as the budget holds at `bytes` per
-/// point, at most `threads / THREADS_PER_POINT` and at least one. Each
-/// point's assembly gets the threads left over.
+/// point, at most `threads` and at least one. Each point gets the leftover
+/// threads for assembly and tree-parallel sparse solves.
 #[must_use]
 pub fn sweep_workers(n: usize, (threads, budget): (usize, u64), bytes: u64) -> usize {
     let threads = threads.max(1);
-    let most = (threads / THREADS_PER_POINT).max(1);
     let hold = usize::try_from(budget / bytes.max(1)).unwrap_or(usize::MAX);
-    let w = hold.min(most).min(n).max(1);
+    let w = hold.min(threads).min(n).max(1);
     INNER.store((threads / w).max(1), std::sync::atomic::Ordering::Relaxed);
     w
 }

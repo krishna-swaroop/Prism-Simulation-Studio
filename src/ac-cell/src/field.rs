@@ -97,19 +97,18 @@ pub(crate) fn currents(
 }
 
 impl Circuit<'_> {
-    /// The nodal system's solution at `f` for port currents `i` (one per
-    /// port, into its winding): the voltage of every unknown.
+    /// The nodal system's solution for port currents `i` (one per port, into
+    /// its winding) reusing an already-assembled matrix and factor.
     ///
     /// # Errors
     /// A singular system.
-    pub(crate) fn node_voltages(
+    pub(crate) fn node_voltages_with(
         &self,
-        f: f64,
+        a: &sim_numerics::sparse::SymMatrix,
+        fac: &Factorization,
         i: &[Complex64],
     ) -> Result<Vec<Complex64>, SparseError> {
         let on = &self.on;
-        let a = self.assemble(f)?;
-        let fac = Factorization::new(&on.sym, &a)?;
         let mut rhs = vec![zero(); on.b.n()];
         for (c, &ic) in i.iter().enumerate() {
             let (rows, vals) = on.b.column(c);
@@ -123,7 +122,7 @@ impl Circuit<'_> {
         let norm = |v: &[Complex64]| v.iter().map(|z| z.norm()).fold(0.0, f64::max);
         let mut last = f64::INFINITY;
         for _ in 0..REFINE {
-            let r = crate::refine::residual(&a, &x, &rhs);
+            let r = crate::refine::residual(a, &x, &rhs);
             let size = norm(&r);
             if size == 0.0 || size >= last {
                 break;

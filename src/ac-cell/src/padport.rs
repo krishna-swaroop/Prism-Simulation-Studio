@@ -9,10 +9,11 @@
 
 use crate::board::padports::PadPort;
 use crate::cells::Cells;
+use crate::pathgraph::{CsrGraph, NO_STEP, Step};
 use crate::solve::Post;
 use crate::structure::Structure;
 use board_model::poly::{self, Region};
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 /// The weight of a vertical edge on a via's own path: a port's path
 /// prefers the via barrels to the cavities beside them.
@@ -38,13 +39,10 @@ pub struct Built {
     pub shorted: Vec<String>,
 }
 
-use crate::pathgraph::{Edge, Step};
-
 /// A (leaf, layer)'s path-graph node.
-type Lookup<'a> = dyn Fn(usize, usize) -> Option<u32> + 'a;
+type Lookup<'a> = dyn Fn(usize, usize) -> Option<u32> + Sync + 'a;
 
-/// The search structures of the contact flood
-/// ([`crate::contact::flood`]).
+/// The search structures of the contact flood ([`crate::contact::flood`]).
 type Flood<'a> = Option<(&'a crate::contact::Finder, &'a crate::contact::Sides)>;
 
 /// A pad's contact cells (and their nodes) on `layer`: a flood from the
@@ -112,138 +110,82 @@ impl PartialOrd for Item {
     }
 }
 
-/// The shortest path from any of `from` to any of `to`: exact distances, every source at zero in ascending node
-/// order, a strictly shorter distance only replacing one, done when the
-/// first target is finished. Its edges in path order: `(from node, to
-/// node, step)`.
-pub(crate) fn route(
-    g: &[Vec<Edge>],
-    ok: &[bool],
-    from: &[u32],
-    to: &[u32],
-) -> Option<Vec<(u32, u32, Option<Step>)>> {
-    let goal: std::collections::HashSet<u32> = to.iter().copied().collect();
-    SEARCH.with(|b| {
-        let mut b = b.borrow_mut();
-        let end = b.run(g, ok, from, &mut |n| goal.contains(&n))?;
-        Some(b.trace(end))
-    })
-}
-
-/// [`route`]'s search from `from`, each node passed to `stop` as it is
-/// finished; done when `stop` says so. The node it stopped at, `None` if
-/// the search ran out first.
-pub(crate) fn search(
-    g: &[Vec<Edge>],
-    ok: &[bool],
-    from: &[u32],
-    stop: &mut dyn FnMut(u32) -> bool,
-) -> Option<u32> {
-    SEARCH.with(|b| b.borrow_mut().run(g, ok, from, stop))
-}
-
-/// One search from `from` until every node of `to` is finished: each
-/// one's path's vertical steps, in path order; `None` if one is not
-/// reached.
-pub(crate) fn routes(
-    g: &[Vec<Edge>],
-    ok: &[bool],
-    from: &[u32],
-    to: &[u32],
-) -> Option<HashMap<u32, Vec<Step>>> {
-    let mut left: std::collections::HashSet<u32> = to.iter().copied().collect();
-    if left.is_empty() {
-        return Some(HashMap::new());
-    }
-    SEARCH.with(|b| {
-        let mut b = b.borrow_mut();
-        b.run(g, ok, from, &mut |n| {
-            left.remove(&n);
-            left.is_empty()
-        })?;
-        Some(
-            to.iter()
-                .map(|&n| (n, b.trace(n).into_iter().filter_map(|e| e.2).collect()))
-                .collect(),
-        )
-    })
-}
-
-/// A search's per-node state, kept between searches; only the nodes the
-/// last search touched are reset.
+/// Scoped Dijkstra workspace (~17 bytes/node, dropped when port building ends).
 #[derive(Default)]
-struct Search {
+pub(crate) struct Search {
     dist: Vec<f64>,
     done: Vec<bool>,
-    prev: Vec<Option<(u32, Option<Step>)>>,
+    prev_node: Vec<u32>,
+    prev_step: Vec<u32>,
     touched: Vec<u32>,
-}
-
-thread_local! {
-    static SEARCH: std::cell::RefCell<Search> = std::cell::RefCell::new(Search::default());
+    heap: BinaryHeap<Item>,
 }
 
 impl Search {
     fn reset(&mut self, n: usize) {
         if self.dist.len() != n {
-            *self = Self {
-                dist: vec![f64::INFINITY; n],
-                done: vec![false; n],
-                prev: vec![None; n],
-                touched: Vec::new(),
-            };
+            self.dist = vec![f64::INFINITY; n];
+            self.done = vec![false; n];
+            self.prev_node = vec![u32::MAX; n];
+            self.prev_step = vec![NO_STEP; n];
+            self.touched.clear();
             return;
         }
         for &t in &self.touched {
             let t = t as usize;
             self.dist[t] = f64::INFINITY;
             self.done[t] = false;
-            self.prev[t] = None;
+            self.prev_node[t] = u32::MAX;
+            self.prev_step[t] = NO_STEP;
         }
         self.touched.clear();
     }
 
-    fn set(&mut self, n: u32, d: f64, prev: Option<(u32, Option<Step>)>) {
-        if self.dist[n as usize].is_infinite() {
+    #[inline]
+    fn set(&mut self, n: u32, d: f64, prev: u32, step: u32) {
+        let idx = n as usize;
+        if self.dist[idx].is_infinite() {
             self.touched.push(n);
         }
-        self.dist[n as usize] = d;
-        self.prev[n as usize] = prev;
+        self.dist[idx] = d;
+        self.prev_node[idx] = prev;
+        self.prev_step[idx] = step;
     }
 
-    /// The search from `from` ([`route`]'s rules), calling `stop` on each
-    /// node as it is finished.
-    fn run(
+    /// Runs Dijkstra from `from`, calling `stop` on each node as it finishes.
+    pub(crate) fn run(
         &mut self,
-        g: &[Vec<Edge>],
+        g: &CsrGraph,
         ok: &[bool],
         from: &[u32],
         stop: &mut dyn FnMut(u32) -> bool,
     ) -> Option<u32> {
         self.reset(g.len());
-        let mut heap = BinaryHeap::new();
+        self.heap.clear();
         let mut seq = 0u64;
         let mut seeds: Vec<u32> = from.to_vec();
         seeds.sort_unstable();
         seeds.dedup();
         for n in seeds {
-            self.set(n, 0.0, None);
-            heap.push(Item(0.0, seq, n));
+            self.set(n, 0.0, u32::MAX, NO_STEP);
+            self.heap.push(Item(0.0, seq, n));
             seq += 1;
         }
-        while let Some(Item(d, _, n)) = heap.pop() {
-            if self.done[n as usize] || d > self.dist[n as usize] {
+        while let Some(Item(d, _, n)) = self.heap.pop() {
+            let ni = n as usize;
+            if self.done[ni] || d > self.dist[ni] {
                 continue;
             }
-            self.done[n as usize] = true;
+            self.done[ni] = true;
             if stop(n) {
                 return Some(n);
             }
-            for &(m, w, step) in &g[n as usize] {
-                let nd = d + w;
-                if ok[m as usize] && nd < self.dist[m as usize] {
-                    self.set(m, nd, Some((n, step)));
-                    heap.push(Item(nd, seq, m));
+            for e in g.neighbors(n) {
+                let mi = e.to as usize;
+                let nd = d + e.w;
+                if ok[mi] && nd < self.dist[mi] {
+                    self.set(e.to, nd, n, e.step);
+                    self.heap.push(Item(nd, seq, e.to));
                     seq += 1;
                 }
             }
@@ -251,68 +193,156 @@ impl Search {
         None
     }
 
-    /// The last search's path to `n`, its edges in path order.
-    fn trace(&self, mut n: u32) -> Vec<(u32, u32, Option<Step>)> {
+    /// The last search's edges to `n` in path order: `(from, to, step)`.
+    fn trace(&self, g: &CsrGraph, mut n: u32) -> Vec<(u32, u32, Option<Step>)> {
         let mut edges = Vec::new();
-        while let Some((p, step)) = self.prev[n as usize] {
-            edges.push((p, n, step));
+        while self.prev_node[n as usize] != u32::MAX {
+            let p = self.prev_node[n as usize];
+            edges.push((p, n, g.step(self.prev_step[n as usize])));
             n = p;
         }
         edges.reverse();
         edges
     }
+
+    /// The last search's vertical steps to `n` in path order.
+    fn trace_steps(&self, g: &CsrGraph, mut n: u32) -> Vec<Step> {
+        let mut steps = Vec::new();
+        while self.prev_node[n as usize] != u32::MAX {
+            if let Some(st) = g.step(self.prev_step[n as usize]) {
+                steps.push(st);
+            }
+            n = self.prev_node[n as usize];
+        }
+        steps.reverse();
+        steps
+    }
 }
 
-/// The vertical steps of [`route`]'s path, in path order: `(leaf, [from
-/// layer, to layer])`.
-fn path(g: &[Vec<Edge>], ok: &[bool], from: &[u32], to: &[u32]) -> Option<Vec<Step>> {
+/// Shortest path from any of `from` to any of `to`.
+pub(crate) fn route(
+    ws: &mut Search,
+    g: &CsrGraph,
+    ok: &[bool],
+    from: &[u32],
+    to: &[u32],
+) -> Option<Vec<(u32, u32, Option<Step>)>> {
+    let goal: HashSet<u32> = to.iter().copied().collect();
+    let end = ws.run(g, ok, from, &mut |n| goal.contains(&n))?;
+    Some(ws.trace(g, end))
+}
+
+/// One search from `from` until every node of `to` is finished; `None` if
+/// any target is unreached.
+pub(crate) fn routes(
+    ws: &mut Search,
+    g: &CsrGraph,
+    ok: &[bool],
+    from: &[u32],
+    to: &[u32],
+) -> Option<HashMap<u32, Vec<Step>>> {
+    let mut left: HashSet<u32> = to.iter().copied().collect();
+    if left.is_empty() {
+        return Some(HashMap::new());
+    }
+    ws.run(g, ok, from, &mut |n| {
+        left.remove(&n);
+        left.is_empty()
+    })?;
     Some(
-        route(g, ok, from, to)?
-            .into_iter()
-            .filter_map(|e| e.2)
+        to.iter()
+            .map(|&n| (n, ws.trace_steps(g, n)))
             .collect(),
     )
 }
 
-/// Via scaling: for each via section, the shortest path between its two
-/// contacts on the unscaled graph; every vertical edge on those paths,
-/// once, weighs [`VIA_SCALE`] of itself after.
-fn scale_vias((cells, node): (&Cells, &Lookup), g: &mut [Vec<Edge>], vias: &[Post], nodes: usize) {
-    let mut pairs: std::collections::BTreeSet<[u32; 2]> = std::collections::BTreeSet::new();
-    let all = vec![true; nodes];
-    for v in vias {
-        let Some(leaf) = crate::solve::locate(cells, v.centre) else {
-            continue;
-        };
-        let (Some(a), Some(b)) = (node(leaf, v.layers[0]), node(leaf, v.layers[1])) else {
-            continue;
-        };
-        // no net filter: a path may cross any layer
-        for (p, q, step) in route(g, &all, &[a], &[b]).into_iter().flatten() {
-            if step.is_some() {
-                pairs.insert([p.min(q), p.max(q)]);
-            }
-        }
+/// Via scaling: for each distinct via `(a, b)` node pair, finds the shortest
+/// path on the unscaled graph and scales every vertical edge on those paths
+/// once by [`VIA_SCALE`].
+fn scale_vias(
+    (cells, finder, node): (&Cells, Option<&crate::contact::Finder>, &Lookup),
+    g: &mut CsrGraph,
+    vias: &[Post],
+    threads: usize,
+) {
+    let mut queries: Vec<(u32, u32)> = vias
+        .iter()
+        .filter_map(|v| {
+            let leaf = finder.map_or_else(
+                || crate::solve::locate(cells, v.centre),
+                |f| f.locate(cells, v.centre),
+            )?;
+            Some((node(leaf, v.layers[0])?, node(leaf, v.layers[1])?))
+        })
+        .collect();
+    queries.sort_unstable();
+    queries.dedup();
+    if queries.is_empty() {
+        return;
     }
+    let all = vec![true; g.len()];
+    let workers = threads.clamp(1, 8).min(queries.len());
+    let pairs: std::collections::BTreeSet<[u32; 2]> = if workers <= 1 {
+        let mut ws = Search::default();
+        collect_via_pairs(&mut ws, g, &all, &queries)
+    } else {
+        let g_ref: &CsrGraph = g;
+        let all_ref: &[bool] = &all;
+        let chunk = queries.len().div_ceil(workers);
+        let chunks: Vec<&[(u32, u32)]> = queries.chunks(chunk).collect();
+        std::thread::scope(|sc| {
+            let handles: Vec<_> = chunks
+                .into_iter()
+                .map(|part| {
+                    sc.spawn(move || {
+                        let mut ws = Search::default();
+                        collect_via_pairs(&mut ws, g_ref, all_ref, part)
+                    })
+                })
+                .collect();
+            let mut merged = std::collections::BTreeSet::new();
+            for h in handles {
+                merged.extend(h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)));
+            }
+            merged
+        })
+    };
     for [p, q] in pairs {
         for (x, y) in [(p, q), (q, p)] {
-            for e in g[x as usize]
+            for e in g
+                .neighbors_mut(x)
                 .iter_mut()
-                .filter(|e| e.0 == y && e.2.is_some())
+                .filter(|e| e.to == y && e.step != NO_STEP)
             {
-                e.1 *= VIA_SCALE;
+                e.w *= VIA_SCALE;
             }
         }
     }
 }
 
-/// The port's distinct paths: from the rail contacts to each reference
-/// contact, and from the reference contacts to each rail contact (turned
-/// to run rail to reference); each path's vertical steps, the same step
-/// for every contact a coarse cell joins, so paths through one coarse
-/// cell collapse. A pin group takes the single shortest path.
+fn collect_via_pairs(
+    ws: &mut Search,
+    g: &CsrGraph,
+    all: &[bool],
+    queries: &[(u32, u32)],
+) -> std::collections::BTreeSet<[u32; 2]> {
+    let mut pairs = std::collections::BTreeSet::new();
+    for &(a, b) in queries {
+        if let Some(edges) = route(ws, g, all, &[a], &[b]) {
+            for (p, q, step) in edges {
+                if step.is_some() {
+                    pairs.insert([p.min(q), p.max(q)]);
+                }
+            }
+        }
+    }
+    pairs
+}
+
+/// The port's distinct paths using at most two multi-target Dijkstra searches.
 fn paths(
-    g: &[Vec<Edge>],
+    ws: &mut Search,
+    g: &CsrGraph,
     ok: &[bool],
     (plus, minus): (&[u32], &[u32]),
     grouped: bool,
@@ -321,7 +351,10 @@ fn paths(
         return Vec::new();
     }
     if grouped {
-        return path(g, ok, plus, minus).into_iter().collect();
+        return route(ws, g, ok, plus, minus)
+            .map(|e| e.into_iter().filter_map(|x| x.2).collect())
+            .into_iter()
+            .collect();
     }
     let mut out: Vec<Vec<Step>> = Vec::new();
     let mut keep = |p: Vec<Step>| {
@@ -329,13 +362,24 @@ fn paths(
             out.push(p);
         }
     };
+    let mut left_m: HashSet<u32> = minus.iter().copied().collect();
+    let _ = ws.run(g, ok, plus, &mut |n| {
+        left_m.remove(&n);
+        left_m.is_empty()
+    });
     for &m in minus {
-        if let Some(p) = path(g, ok, plus, &[m]) {
-            keep(p);
+        if ws.done[m as usize] {
+            keep(ws.trace_steps(g, m));
         }
     }
+    let mut left_p: HashSet<u32> = plus.iter().copied().collect();
+    let _ = ws.run(g, ok, minus, &mut |n| {
+        left_p.remove(&n);
+        left_p.is_empty()
+    });
     for &q in plus {
-        if let Some(mut p) = path(g, ok, minus, &[q]) {
+        if ws.done[q as usize] {
+            let mut p = ws.trace_steps(g, q);
             p.reverse();
             for st in &mut p {
                 st.1.reverse();
@@ -388,6 +432,73 @@ fn radius(region: &Region) -> f64 {
     (a.abs() / std::f64::consts::PI).sqrt() * 1e-9
 }
 
+enum PortResult {
+    Shorted(String),
+    Missing(String),
+    Ok {
+        name: String,
+        r: f64,
+        chains: Vec<Vec<Step>>,
+        groups: Vec<(Vec<(u32, f64)>, f64)>,
+        tie_steps: Vec<crate::structure::TieSteps>,
+    },
+}
+
+struct BuildCtx<'a> {
+    cells: &'a Cells,
+    s: &'a Structure,
+    g: &'a CsrGraph,
+    ok: &'a [bool],
+    rank: &'a [u64],
+    node: &'a Lookup<'a>,
+    fl: Flood<'a>,
+    stack: &'a crate::solve::StackFn<'a>,
+}
+
+fn solve_one_port(ctx: &BuildCtx<'_>, port: &PadPort, ws: &mut Search) -> PortResult {
+    let side = |list: &[(usize, Region)]| -> (Vec<u32>, f64) {
+        let mut nodes: Vec<u32> = Vec::new();
+        let mut r: f64 = 0.0;
+        for (layer, region) in list {
+            r = r.max(radius(region));
+            let found = contacts((ctx.cells, ctx.fl), ctx.node, *layer, region);
+            nodes.extend(found.into_iter().map(|(_, n)| n));
+        }
+        nodes.sort_unstable();
+        nodes.dedup();
+        (nodes, r)
+    };
+    let (plus, r_plus) = side(&port.plus);
+    let (minus, r_minus) = side(&port.minus);
+    let grouped = pins(&port.plus) > 1 || pins(&port.minus) > 1;
+    let found = paths(ws, ctx.g, ctx.ok, (&plus, &minus), grouped);
+    if found.iter().any(Vec::is_empty) {
+        return PortResult::Shorted(port.name.clone());
+    }
+    let chains = distinct(ctx.s, found);
+    if chains.is_empty() {
+        return PortResult::Missing(port.name.clone());
+    }
+    let (mut groups, mut tie_steps) = (Vec::new(), Vec::new());
+    if grouped {
+        let net = (ctx.g, ctx.ok, ctx.s, ctx.stack);
+        for (g, t) in crate::grouptie::ties(ws, net, &plus, &minus, ctx.rank)
+            .into_iter()
+            .chain(crate::grouptie::ties(ws, net, &minus, &plus, ctx.rank))
+        {
+            groups.push(g);
+            tie_steps.push(t);
+        }
+    }
+    PortResult::Ok {
+        name: port.name.clone(),
+        r: r_plus.max(r_minus).max(1e-6),
+        chains,
+        groups,
+        tie_steps,
+    }
+}
+
 /// The ports of `pads` (layer indices already those of `cells`' layers,
 /// each layer's net and slice in `nets` and `slices`).
 #[must_use]
@@ -397,80 +508,100 @@ pub fn build(
     (nets, slices): (&[&str], &[&str]),
     stack: &crate::solve::StackFn<'_>,
     vias: &[Post],
+    threads: usize,
 ) -> Built {
-    // the leaves' own path graph: coarsening plays no part in the search
-    let pg = crate::pathgraph::PathGraph::new(cells, s, nets, stack);
-    let (centres, mut g) = (pg.centre, pg.g);
-    let node = |k: usize, l: usize| centres.get(&(k, l)).copied();
-    scale_vias((cells, &node), &mut g, vias, pg.layer.len());
-    let g = g;
-    let ok = vec![true; pg.layer.len()];
-    let rank = crate::grouptie::ranks((cells, s), (nets, slices), &centres, pg.layer.len());
-    let search = crate::contact::Finder::new(cells).map(|f| (f, crate::contact::Sides::new(cells)));
-    let fl: Flood = search.as_ref().map(|(f, sd)| (f, sd));
+    let nbs = crate::structure::neighbours(cells);
+    let mut pg = crate::pathgraph::PathGraph::new(cells, s, nets, stack, &nbs);
+    let search = crate::contact::Finder::new(cells)
+        .map(|f| (f, crate::contact::Sides::from_neighbours(cells.leaves.len(), &nbs)));
+    let node = |k: usize, l: usize| pg.centre.get(&(k, l)).copied();
+    scale_vias(
+        (cells, search.as_ref().map(|(f, _)| f), &node),
+        &mut pg.g,
+        vias,
+        threads,
+    );
+    let ok = vec![true; pg.g.len()];
+    let rank = crate::grouptie::ranks((cells, s), (nets, slices), &pg.centre, pg.g.len(), &nbs);
+    let ctx = BuildCtx {
+        cells,
+        s,
+        g: &pg.g,
+        ok: &ok,
+        rank: &rank,
+        node: &node,
+        fl: search.as_ref().map(|(f, sd)| (f, sd)),
+        stack,
+    };
+    let workers = threads.clamp(1, 8).min(pads.len().max(1));
+    let results: Vec<PortResult> = if workers <= 1 {
+        let mut ws = Search::default();
+        pads.iter().map(|p| solve_one_port(&ctx, p, &mut ws)).collect()
+    } else {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let mut indexed: Vec<(usize, PortResult)> = std::thread::scope(|sc| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    sc.spawn(|| {
+                        let mut ws = Search::default();
+                        let mut mine = Vec::new();
+                        loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(port) = pads.get(i) else {
+                                break;
+                            };
+                            mine.push((i, solve_one_port(&ctx, port, &mut ws)));
+                        }
+                        mine
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+                .collect()
+        });
+        indexed.sort_unstable_by_key(|(i, _)| *i);
+        indexed.into_iter().map(|(_, r)| r).collect()
+    };
+    assemble_built(cells, results)
+}
+
+fn assemble_built(cells: &Cells, results: Vec<PortResult>) -> Built {
     let mut out = Built::default();
     let centre = |k: usize| {
         let r = &cells.leaves[k].rect;
         [(r.min_x + r.max_x) * 0.5e-9, (r.min_y + r.max_y) * 0.5e-9]
     };
-    for port in pads {
-        let side = |list: &[(usize, Region)]| -> (Vec<u32>, f64) {
-            let mut nodes: Vec<u32> = Vec::new();
-            let mut r: f64 = 0.0;
-            for (layer, region) in list {
-                r = r.max(radius(region));
-                let found = contacts((cells, fl), &node, *layer, region);
-                nodes.extend(found.into_iter().map(|(_, n)| n));
-            }
-            nodes.sort_unstable();
-            nodes.dedup();
-            (nodes, r)
-        };
-        let (plus, r_plus) = side(&port.plus);
-        let (minus, r_minus) = side(&port.minus);
-        // a pin group on either side (a part's several pins on a net) takes
-        // the one shortest path, its contacts tied; a single pin, every
-        // distinct path
-        let grouped = pins(&port.plus) > 1 || pins(&port.minus) > 1;
-        let found = paths(&g, &ok, (&plus, &minus), grouped);
-        if found.iter().any(Vec::is_empty) {
-            out.shorted.push(port.name.clone());
-            continue;
-        }
-        let chains = distinct(s, found);
-        if chains.is_empty() {
-            out.missing.push(port.name.clone());
-            continue;
-        }
-        // a pin group's contacts are tied on their chains' voltages
-        if grouped {
-            let net = (&g[..], &ok[..], s, stack);
-            for (g, t) in crate::grouptie::ties(net, &plus, &minus, &rank)
-                .into_iter()
-                .chain(crate::grouptie::ties(net, &minus, &plus, &rank))
-            {
-                out.groups.push(g);
-                out.tie_steps.push(t);
-            }
-        }
-        let r = r_plus.max(r_minus).max(1e-6);
-        // a port's N distinct chains in series, each through ratio N: the
-        // port sees their mean, one chain of all their steps weighted 1/N
-        // (in parallel they are dependent)
-        let weight = 1.0 / chains.len() as f64;
-        let first = out.posts.len();
-        out.posts
-            .extend(chains.iter().flatten().map(|&(leaf, layers)| Post {
-                centre: centre(leaf),
+    for res in results {
+        match res {
+            PortResult::Shorted(n) => out.shorted.push(n),
+            PortResult::Missing(n) => out.missing.push(n),
+            PortResult::Ok {
+                name,
                 r,
-                layers,
-                wall: None,
-                span: [0.0, 0.0],
-                planes: None,
-            }));
-        out.chains
-            .push(((first..out.posts.len()).collect(), weight));
-        out.names.push(port.name.clone());
+                chains,
+                groups,
+                tie_steps,
+            } => {
+                out.groups.extend(groups);
+                out.tie_steps.extend(tie_steps);
+                let weight = 1.0 / chains.len() as f64;
+                let first = out.posts.len();
+                out.posts
+                    .extend(chains.iter().flatten().map(|&(leaf, layers)| Post {
+                        centre: centre(leaf),
+                        r,
+                        layers,
+                        wall: None,
+                        span: [0.0, 0.0],
+                        planes: None,
+                    }));
+                out.chains
+                    .push(((first..out.posts.len()).collect(), weight));
+                out.names.push(name);
+            }
+        }
     }
     out
 }

@@ -41,6 +41,7 @@ pub struct Finder {
     origin: [f64; 2],
     root: [f64; 2],
     n: [i64; 2],
+    max_depth: u32,
     leaf: HashMap<Key, usize>,
     inner: HashSet<Key>,
 }
@@ -73,10 +74,12 @@ impl Finder {
             ((lo[2] - lo[0]) / root[0]).round().max(1.0) as i64,
             ((lo[3] - lo[1]) / root[1]).round().max(1.0) as i64,
         ];
-        let mut leaf = HashMap::new();
-        let mut inner = HashSet::new();
+        let mut leaf = HashMap::with_capacity(all.len());
+        let mut inner = HashSet::with_capacity(all.len() / 2);
+        let mut max_depth = 0u32;
         for (k, b) in all.iter().enumerate() {
             let depth = u32::from(cells.leaves[k].level.saturating_sub(1));
+            max_depth = max_depth.max(depth);
             let w = [
                 root[0] / f64::from(1u32 << depth),
                 root[1] / f64::from(1u32 << depth),
@@ -97,9 +100,38 @@ impl Finder {
             origin: [lo[0], lo[1]],
             root,
             n,
+            max_depth,
             leaf,
             inner,
         })
+    }
+
+    /// `O(depth)` lookup of the leaf owning `p` (m, our frame), verified by
+    /// `Cell::owns` with exact fallback to linear scan on boundary ties.
+    #[must_use]
+    pub fn locate(&self, cells: &Cells, p: [f64; 2]) -> Option<usize> {
+        let q = [(p[0] * 1e9).round(), -(p[1] * 1e9).round()];
+        let i0 = ((q[0] - self.origin[0]) / self.root[0]).floor() as i64;
+        let j0 = ((q[1] - self.origin[1]) / self.root[1]).floor() as i64;
+        if (0..self.n[0]).contains(&i0) && (0..self.n[1]).contains(&j0) {
+            let mut key = (0u32, i0, j0);
+            for _ in 0..=self.max_depth {
+                if let Some(&k) = self.leaf.get(&key) {
+                    if cells.leaves[k].owns(p) {
+                        return Some(k);
+                    }
+                    break;
+                }
+                if !self.inner.contains(&key) {
+                    break;
+                }
+                let [x0, y0, x1, y1] = self.bounds(key);
+                let cx = i64::from(q[0] >= 0.5 * (x0 + x1));
+                let cy = i64::from(q[1] >= 0.5 * (y0 + y1));
+                key = (key.0 + 1, 2 * key.1 + cx, 2 * key.2 + cy);
+            }
+        }
+        locate(cells, p)
     }
 
     /// The leaf nearest `p` (nm, our frame) by centre among those `ok`
@@ -181,7 +213,9 @@ pub(crate) fn place(
     let mut at = Vec::with_capacity(posts.len());
     let finder = crate::contact::Finder::new(cells);
     for (k, p) in posts.iter().enumerate() {
-        let leaf = locate(cells, p.centre)
+        let leaf = finder
+            .as_ref()
+            .map_or_else(|| locate(cells, p.centre), |f| f.locate(cells, p.centre))
             .ok_or_else(|| SparseError::Backend("post outside the cells".into()))?;
         let n = |l: usize| s.node.get(&(leaf, l)).copied();
         // a barrel's ends: each the nearest-centred leaf holding its layer;
@@ -212,9 +246,9 @@ pub(crate) fn place(
 pub(crate) struct Sides(Vec<[Vec<usize>; 4]>);
 
 impl Sides {
-    pub(crate) fn new(cells: &Cells) -> Self {
-        let mut by = vec![<[Vec<usize>; 4]>::default(); cells.leaves.len()];
-        for (a, sd, b, _) in crate::structure::neighbours(cells) {
+    pub(crate) fn from_neighbours(n_leaves: usize, nbs: &[(usize, usize, usize, f64)]) -> Self {
+        let mut by = vec![<[Vec<usize>; 4]>::default(); n_leaves];
+        for &(a, sd, b, _) in nbs {
             by[a][sd].push(b);
             by[b][sd + 2].push(a);
         }

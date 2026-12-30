@@ -251,3 +251,49 @@ fn a_port_matrix_agrees_with_the_solution() {
     let again = Factorization::new(&sym, &a).unwrap();
     assert_eq!(again.port_matrix(&b).unwrap(), z);
 }
+
+#[test]
+fn lent_pool_matches_single_thread_for_new_refactor_solve_and_port_matrix() {
+    use sim_numerics::sparse::{current_pool, with_lent_threads, with_pool};
+    let a = cavity(50, c(0.3, -0.003));
+    let a2 = cavity(50, c(0.45, -0.005));
+    let (n, p) = (a.n(), 8);
+    let mut rng = Random(29);
+    let cols: Vec<Vec<(usize, Complex64)>> = (0..p)
+        .map(|k| {
+            vec![
+                ((k * 311) % n, c(1.0, 0.0)),
+                (((k + 1) * 521) % n, rng.complex()),
+            ]
+        })
+        .collect();
+    let b = SparseColumns::new(n, &cols).unwrap();
+    let rhs = Random(31).block(2 * n);
+    let sym = SymbolicAnalysis::new(Arc::clone(a.pattern()), &[]).unwrap();
+
+    let run = |threads: usize| {
+        with_pool(threads, || {
+            let pool = current_pool();
+            with_lent_threads(&pool, threads, || {
+                let mut f = Factorization::new(&sym, &a).unwrap();
+                let x1 = f.solve(&rhs, 2).unwrap();
+                let z1 = f.port_matrix(&b).unwrap();
+                f.refactor(&sym, &a2).unwrap();
+                let x2 = f.solve(&rhs, 2).unwrap();
+                let z2 = f.port_matrix(&b).unwrap();
+                (x1, z1, x2, z2)
+            })
+        })
+    };
+
+    let (x1_1, z1_1, x2_1, z2_1) = run(1);
+    for t in [2usize, 8] {
+        let (x1, z1, x2, z2) = run(t);
+        for (got, want) in [(&x1, &x1_1), (&z1, &z1_1), (&x2, &x2_1), (&z2, &z2_1)] {
+            let scale = want.iter().map(|v| v.norm()).fold(1.0, f64::max);
+            for (g, w) in got.iter().zip(want.iter()) {
+                assert!((g - w).norm() <= 1e-13 * scale, "t={t}: {g} vs {w}");
+            }
+        }
+    }
+}

@@ -116,52 +116,6 @@ impl Structure {
     }
 }
 
-/// The cavities of cell `c`: `rank` is each layer's slice position.
-///
-/// One per record of the cell's whole-cell overlap map ([`crate::cavity`],
-/// the walk on the cell's own metal in its own box; a coarse cell's
-/// likewise), kept only if the parent's map has its key. Its area, free
-/// edge `P` and box are the record's; each half-cell's area and free edge
-/// along the current are the same key's record in that half box's own map
-/// (zero where it has none).
-fn cavities_of(c: &Cell, rank: &[usize], floor: f64) -> Result<Vec<Cavity>, PolyError> {
-    let whole_map = crate::cavity::whole(c, rank, floor)?;
-    let keep = |k: &(usize, usize)| c.parent_keys.as_ref().is_none_or(|p| p.contains(k));
-    let mut keys: Vec<(usize, usize)> = whole_map.keys().copied().filter(keep).collect();
-    if keys.is_empty() {
-        return Ok(Vec::new());
-    }
-    // by upper slice and layer, then lower
-    keys.sort_by_key(|&(i, j)| (rank[i], i, rank[j], j));
-    let halves = (0..4)
-        .map(|s| crate::cavity::half(c, s, rank, floor))
-        .collect::<Result<Vec<_>, PolyError>>()?;
-    let mut out = Vec::with_capacity(keys.len());
-    for key in keys {
-        let rec = &whole_map[&key];
-        let (mut half, mut par) = ([0.0; 4], [0.0; 4]);
-        for (s, map) in halves.iter().enumerate() {
-            let Some(h) = map.get(&key) else {
-                continue;
-            };
-            half[s] = h.area * NM2;
-            par[s] = if s % 2 == 0 { h.ex } else { h.ey } * 1e-9;
-        }
-        out.push(Cavity {
-            upper: key.0,
-            lower: key.1,
-            area: rec.area * NM2,
-            half,
-            edge: rec.p * 1e-9,
-            par,
-            r2: rec
-                .bbox
-                .map_or(0.0, |r| 0.5e-9 * (r.max_x - r.min_x).min(r.max_y - r.min_y)),
-        });
-    }
-    Ok(out)
-}
-
 /// Cell `c`'s half-cell toward `side`: its length and transverse side (m).
 pub(crate) fn half_box(c: &Cell, side: usize) -> (f64, f64) {
     let (h, axis) = c.half(side);
@@ -326,27 +280,136 @@ fn emission(cells: &Cells, chain: &[usize], fine: u8, (i, j): (usize, usize)) ->
 }
 
 /// The coarse cells holding each leaf, and each coarse cell's own chain
-/// (itself and the coarse cells holding it).
+/// (itself and the coarse cells holding it), in O(C * depth) via laminar stack.
 fn chains(cells: &Cells) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
     let mut leaf = vec![Vec::new(); cells.leaves.len()];
     let mut own: Vec<Vec<usize>> = Vec::with_capacity(cells.coarse.len());
+    let mut stack: Vec<usize> = Vec::new();
     for (c, x) in cells.coarse.iter().enumerate() {
         for l in &mut leaf[x.leaves[0]..x.leaves[1]] {
             l.push(c);
         }
-        let mut ch: Vec<usize> = (0..c)
-            .filter(|&p| {
-                let y = &cells.coarse[p].leaves;
-                y[0] <= x.leaves[0] && x.leaves[1] <= y[1]
-            })
-            .collect();
-        ch.push(c);
-        own.push(ch);
+        while let Some(&top) = stack.last() {
+            if cells.coarse[top].leaves[1] <= x.leaves[0] {
+                stack.pop();
+            } else {
+                break;
+            }
+        }
+        stack.push(c);
+        own.push(stack.clone());
     }
     (leaf, own)
 }
 
-/// Every cell's cavities, each kept by the one cell that emits it.
+/// Builds a `Cavity` from a whole-cell record and optional half-cell maps.
+fn cavity_from(
+    key: (usize, usize),
+    rec: &crate::cavity::Record,
+    halves: Option<&[std::collections::BTreeMap<(usize, usize), crate::cavity::Record>; 4]>,
+) -> Cavity {
+    let (mut half, mut par) = ([0.0; 4], [0.0; 4]);
+    if let Some(hs) = halves {
+        for (s, map) in hs.iter().enumerate() {
+            if let Some(h) = map.get(&key) {
+                half[s] = h.area * NM2;
+                par[s] = if s % 2 == 0 { h.ex } else { h.ey } * 1e-9;
+            }
+        }
+    }
+    Cavity {
+        upper: key.0,
+        lower: key.1,
+        area: rec.area * NM2,
+        half,
+        edge: rec.p * 1e-9,
+        par,
+        r2: rec
+            .bbox
+            .map_or(0.0, |r| 0.5e-9 * (r.max_x - r.min_x).min(r.max_y - r.min_y)),
+    }
+}
+
+/// Computes per-upper-layer max emitted slice and whether any cavity is emitted.
+fn emitted_bounds(
+    cells: &Cells,
+    c: &Cell,
+    ch: &[usize],
+    fine: u8,
+    keys: &[(usize, usize)],
+    rank: &[usize],
+) -> (Vec<usize>, bool) {
+    let mut max_slice = vec![0usize; c.copper.len()];
+    let mut any_emitted = false;
+    for &(u, d) in keys {
+        if emission(cells, ch, fine, (rank[u], rank[d])) == c.level {
+            any_emitted = true;
+            max_slice[u] = max_slice[u].max(rank[d]);
+        }
+    }
+    (max_slice, any_emitted)
+}
+
+/// Computes `(emitted, own)` cavities for one cell `c`, running the four
+/// half-cell cavity walks only when at least one cavity is emitted here.
+fn cell_cavities(
+    cells: &Cells,
+    c: &Cell,
+    ch: &[usize],
+    (fine, keep_own): (u8, bool),
+    rank: &[usize],
+) -> Result<(Vec<Cavity>, Vec<Cavity>), PolyError> {
+    let mut whole = crate::cavity::whole(c, rank, cells.min_area)?;
+    if let Some(p) = &c.parent_keys {
+        whole.retain(|k, _| p.contains(k));
+    }
+    if whole.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let mut keys: Vec<(usize, usize)> = whole.keys().copied().collect();
+    keys.sort_by_key(|&(i, j)| (rank[i], i, rank[j], j));
+    let (max_slice, any_emitted) = emitted_bounds(cells, c, ch, fine, &keys, rank);
+    let halves = any_emitted
+        .then(|| {
+            Ok::<_, PolyError>([
+                crate::cavity::half_for(c, 0, rank, cells.min_area, &max_slice)?,
+                crate::cavity::half_for(c, 1, rank, cells.min_area, &max_slice)?,
+                crate::cavity::half_for(c, 2, rank, cells.min_area, &max_slice)?,
+                crate::cavity::half_for(c, 3, rank, cells.min_area, &max_slice)?,
+            ])
+        })
+        .transpose()?;
+    let mut emitted = Vec::new();
+    let mut every = if keep_own {
+        Vec::with_capacity(keys.len())
+    } else {
+        Vec::new()
+    };
+    for key in keys {
+        let is_emitted = emission(cells, ch, fine, (rank[key.0], rank[key.1])) == c.level;
+        if !is_emitted && !keep_own {
+            continue;
+        }
+        let cav = cavity_from(
+            key,
+            &whole[&key],
+            is_emitted.then_some(()).and(halves.as_ref()),
+        );
+        if is_emitted {
+            if keep_own {
+                every.push(cav.clone());
+            }
+            emitted.push(cav);
+        } else {
+            every.push(cav);
+        }
+    }
+    Ok((emitted, every))
+}
+
+/// Every cell's cavities, each kept by the one cell that emits it:
+/// filters `emission == c.level` on `whole` first so non-emitted cavities
+/// skip all 4 half-cell cavity walks.
 fn emitters<'a>(
     cells: &'a Cells,
     rank: &[usize],
@@ -366,14 +429,7 @@ fn emitters<'a>(
         } else {
             (&own[e - n], u8::MAX)
         };
-        let c = all[e];
-        let every = cavities_of(c, rank, cells.min_area)?;
-        let emitted = every
-            .iter()
-            .filter(|x| emission(cells, ch, fine, (rank[x.upper], rank[x.lower])) == c.level)
-            .cloned()
-            .collect();
-        Ok((emitted, if e < n { every } else { Vec::new() }))
+        cell_cavities(cells, all[e], ch, (fine, e < n), rank)
     })
     .into_iter()
     .collect::<Result<Vec<_>, PolyError>>()?;
