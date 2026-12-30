@@ -20,7 +20,7 @@ use sim_numerics::matrix::CMatrix;
 use sim_numerics::sparse::{
     Factorization, SymMatrix, SymPattern, SymbolicAnalysis,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 use std::f64::consts::PI;
 use std::sync::Arc;
 
@@ -969,13 +969,17 @@ impl<'a> System<'a> {
         let shapes = shapes(&q, &x, threads)?;
         tell("shapes");
         // by how their own flux crowds the current
+        let mut faces = self.faces(g, (&cells, &turns, &shapes, &name), threads);
         let mut loss = Mat::<f64>::zeros(shapes.ncols(), shapes.ncols());
-        self.faces(g, (&cells, &turns, &shapes, &name), threads, Err(&mut loss));
-        tell("faces own");
+        faces.iter().for_each(|f| loss += &f.1.own);
+        self.walls(g, &through(&turns, &shapes), &mut loss);
+        tell("faces");
         let flux = Mat::from_fn(g.cells.len(), shapes.ncols(), |m, k| {
             turns[m].iter().map(|&(e, s)| s * shapes[(e, k)]).sum()
         });
-        let (shapes, modes) = crowding(&shapes, (&flux, &potential), &loss, threads)?;
+        let (mix, modes) = crowding((&flux, &potential), &loss, threads)?;
+        let shapes = product(&shapes, &mix, threads);
+        faces.iter_mut().for_each(|f| f.1.turn(&mix, threads));
         tell("crowding");
         let r = shapes.ncols();
         if std::env::var_os("OPENINGS").is_some() {
@@ -1030,16 +1034,42 @@ impl<'a> System<'a> {
             let k = i as u32;
             out.own.push((Weight::Crowd(layer, bins[i]), k, k, 1.0));
         }
-        let to = Ok((&mut out, &bins[..]));
-        self.faces(g, (&cells, &turns, &shapes, &name), threads, to);
-        tell("faces rest");
+        for ((a, b), part) in faces {
+            let weight = Weight::Face(a, b);
+            for i in 0..r {
+                let meet = Weight::Meet(a, b, bins[i]);
+                for j in 0..r {
+                    let (p, q) = (i.min(j) as u32, i.max(j) as u32);
+                    if i <= j {
+                        out.own.push((weight, p, q, part.even[(i, j)]));
+                    }
+                    // once for each of the two mirrored entries
+                    let v = part.meet[(i, j)] * if i == j { 2.0 } else { 1.0 };
+                    if v != 0.0 {
+                        out.own.push((meet, p, q, v));
+                    }
+                }
+            }
+            for (f, v) in part.met {
+                let one = v.iter().enumerate();
+                let one = one.map(|(i, &v)| (Weight::Meet(a, b, bins[i]), i as u32, f, v));
+                out.drives.extend(one);
+            }
+            for (f, v) in part.mixed {
+                let one = v.iter().enumerate();
+                out.drives.extend(one.map(|(i, &v)| (weight, i as u32, f, v)));
+            }
+            let volts = part.voltages.into_iter();
+            out.voltages.extend(volts.map(|((f, e), v)| (weight, f, e, v)));
+        }
+        tell("rest");
         Ok(out)
     }
 
     /// What a group changes in the loss on every face of the copper: the
     /// current there is the cavity's even one and the group's own field, and
-    /// there is none where a layer is missing. The group's own current with
-    /// itself (`Err`) or the rest (`Ok`).
+    /// there is none where a layer is missing. By layer and cavity of
+    /// [`Weight::Face`].
     fn faces(
         &self,
         g: &Group,
@@ -1050,22 +1080,12 @@ impl<'a> System<'a> {
             &HashMap<On, usize>,
         ),
         threads: usize,
-        mut out: Result<(&mut Few, &[i32]), &mut Mat<f64>>,
-    ) {
-        let alone = out.is_err();
+    ) -> Vec<((usize, usize), Loss)> {
+        let mut out = Vec::new();
         let r = shapes.ncols();
         let nl = self.layers.len();
         // each shape's flux through each cell
-        let flux: Vec<Vec<f64>> = turns
-            .iter()
-            .map(|t| {
-                let sum = |k: usize| t.iter().map(|&(e, s)| s * shapes[(e, k)]).sum();
-                (0..r).map(sum).collect()
-            })
-            .collect();
-        if let Err(own) = &mut out {
-            self.walls(g, &flux, own);
-        }
+        let flux = through(turns, shapes);
         let box_of = |some: &[usize], by: f64| {
             let mut b = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
             for &m in some {
@@ -1147,13 +1167,13 @@ impl<'a> System<'a> {
                     [0, 1].map(|k| ((p[k] - b[0][k]) / PATCH) as i64)
                 });
                 let own = if below { l } else { l.max(1) - 1 };
-                let weight = Weight::Face(l, own.min(nl - 2));
+                let weight = (l, own.min(nl - 2));
                 // each shape's flux through the cells felt here
                 let felt = Mat::from_fn(mine.len(), r, |m, i| {
                     mine[m].2 / std::f64::consts::TAU * flux[mine[m].0][i]
                 });
                 let one = |some: &&[usize]| {
-                    let mut part = Loss::new(r, alone);
+                    let mut part = Loss::new(r);
                     let mut rows: Vec<Row> = Vec::new();
                     let (mut taken, mut slopes) = (Vec::new(), Vec::new());
                     // the cells any of them feels
@@ -1176,7 +1196,7 @@ impl<'a> System<'a> {
                         .collect();
                     for &t in *some {
                         let missing = self.missing[l][t];
-                        if missing && (cavity.is_none() || alone) {
+                        if missing && cavity.is_none() {
                             continue;
                         }
                         let here = Cell::new(self.plan.corners(t));
@@ -1225,48 +1245,15 @@ impl<'a> System<'a> {
                     part.missing(&taken);
                     part
                 };
-                if !alone && cavity.is_none() {
-                    // the air has no even current
-                    continue;
-                }
                 let chunks: Vec<&[usize]> = around.chunks(64).collect();
-                let mut sum = Loss::new(r, alone);
+                let mut sum = Loss::new(r);
                 for part in par_map_items(&chunks, threads, &one) {
-                    sum.shapes += part.shapes;
-                    sum.meet += part.meet;
-                    let Ok((out, bins)) = &mut out else { continue };
-                    let Weight::Face(a, b) = weight else { continue };
-                    for ((i, f), v) in part.met {
-                        out.drives
-                            .push((Weight::Meet(a, b, bins[i as usize]), i, f, v));
-                    }
-                    let mixed = part.mixed.into_iter();
-                    out.drives.extend(mixed.map(|((i, f), v)| (weight, i, f, v)));
-                    let volts = part.voltages.into_iter();
-                    out.voltages
-                        .extend(volts.map(|((f, e), v)| (weight, f, e, v)));
+                    sum.add(part);
                 }
-                match &mut out {
-                    Err(loss) => **loss += sum.shapes,
-                    Ok((out, bins)) => {
-                        let Weight::Face(a, b) = weight else { continue };
-                        for i in 0..r {
-                            for j in 0..r {
-                                let (p, q) = (i.min(j) as u32, i.max(j) as u32);
-                                if i <= j {
-                                    out.own.push((weight, p, q, sum.shapes[(i, j)]));
-                                }
-                                // once for each of the two mirrored entries
-                                let v = sum.meet[(i, j)] * if i == j { 2.0 } else { 1.0 };
-                                if v != 0.0 {
-                                    out.own.push((Weight::Meet(a, b, bins[i]), p, q, v));
-                                }
-                            }
-                        }
-                    }
-                }
+                out.push((weight, sum));
             }
         }
+        out
     }
 
     /// The loss right at the copper edges. There the current on both faces
@@ -1377,19 +1364,21 @@ fn at_point(e: &Even, t: &Cell, x: Pt) -> (Vec<(u32, Pt)>, Vec<Pt>) {
     )
 }
 
-/// `∫ |H|²` over some faces, less the even current's where that is counted
-/// already.
+/// A row of numbers, one per shape, for each voltage.
+type Rows = HashMap<u32, Vec<f64>>;
+
+/// Loss integrals on some of the copper.
 struct Loss {
-    /// The upper triangle counts.
-    shapes: Mat<f64>,
+    /// The shapes' own current with itself.
+    own: Mat<f64>,
+    /// The even current with itself where it is taken back.
+    even: Mat<f64>,
     /// A shape's own current (row) with the even one of another.
     meet: Mat<f64>,
     /// A shape's own current with the even one of a voltage.
-    met: HashMap<(u32, u32), f64>,
-    mixed: HashMap<(u32, u32), f64>,
+    met: Rows,
+    mixed: Rows,
     voltages: HashMap<(u32, u32), f64>,
-    /// Only the shapes' own current with itself.
-    alone: bool,
 }
 
 /// A point's weight and the even current there.
@@ -1412,10 +1401,10 @@ fn add(to: &mut Mat<f64>, a: &Mat<f64>, b: &Mat<f64>, k: f64) {
 }
 
 impl Loss {
-    fn new(r: usize, alone: bool) -> Self {
+    fn new(r: usize) -> Self {
         Self {
-            alone,
-            shapes: Mat::zeros(r, r),
+            own: Mat::zeros(r, r),
+            even: Mat::zeros(r, r),
             meet: Mat::zeros(r, r),
             met: HashMap::new(),
             mixed: HashMap::new(),
@@ -1423,12 +1412,46 @@ impl Loss {
         }
     }
 
-    fn mix(to: &mut HashMap<(u32, u32), f64>, rows: &[Row], of: &Mat<f64>) {
+    fn add(&mut self, more: Self) {
+        self.own += more.own;
+        self.even += more.even;
+        self.meet += more.meet;
+        for (to, from) in [(&mut self.met, more.met), (&mut self.mixed, more.mixed)] {
+            for (f, v) in from {
+                match to.entry(f) {
+                    Entry::Vacant(e) => drop(e.insert(v)),
+                    Entry::Occupied(mut e) => {
+                        e.get_mut().iter_mut().zip(v).for_each(|(a, b)| *a += b);
+                    }
+                }
+            }
+        }
+        for (k, v) in more.voltages {
+            *self.voltages.entry(k).or_default() += v;
+        }
+    }
+
+    /// The same for the shapes mixed by `by`.
+    fn turn(&mut self, by: &Mat<f64>, threads: usize) {
+        for m in [&mut self.own, &mut self.even, &mut self.meet] {
+            *m = times(by, &product(m, by, threads), threads);
+        }
+        for rows in [&mut self.met, &mut self.mixed] {
+            let (names, from): (Vec<u32>, Vec<Vec<f64>>) = rows.drain().unzip();
+            let from = Mat::from_fn(by.nrows(), from.len(), |i, k| from[k][i]);
+            let to = times(by, &from, threads);
+            let to = to.col_iter().map(|c| c.iter().copied().collect());
+            rows.extend(names.into_iter().zip(to));
+        }
+    }
+
+    fn mix(to: &mut Rows, rows: &[Row], of: &Mat<f64>, k: f64) {
         for (n, (w, even)) in rows.iter().enumerate() {
             for (f, v) in even.iter().flat_map(|e| &e.0) {
-                for i in 0..of.ncols() {
+                let to = to.entry(*f).or_insert_with(|| vec![0.0; of.ncols()]);
+                for (i, to) in to.iter_mut().enumerate() {
                     let x = of[(2 * n, i)] * v[0] + of[(2 * n + 1, i)] * v[1];
-                    *to.entry((i as u32, *f)).or_default() += w * x;
+                    *to += k * w * x;
                 }
             }
         }
@@ -1436,28 +1459,27 @@ impl Loss {
 
     /// On copper: the shapes' own current, and it with the even one.
     fn copper(&mut self, rows: &[Row], own: &Mat<f64>) {
-        let r = self.shapes.ncols();
+        let r = own.ncols();
         let mut scaled = own.clone();
-        for (n, (w, _)) in rows.iter().enumerate() {
-            for i in 0..r {
-                scaled[(2 * n, i)] *= w;
-                scaled[(2 * n + 1, i)] *= w;
-            }
+        for c in scaled.col_iter_mut() {
+            c.iter_mut().enumerate().for_each(|(i, v)| *v *= rows[i / 2].0);
         }
-        if self.alone {
-            add(&mut self.shapes, own, &scaled, 1.0);
-            return;
+        add(&mut self.own, own, &scaled, 1.0);
+        if rows.iter().any(|r| r.1.as_ref().is_some_and(|e| !e.1.is_empty())) {
+            add(&mut self.meet, &scaled, &by_shape(rows, r, |_| 1.0), 1.0);
         }
-        add(&mut self.meet, &scaled, &by_shape(rows, r, |_| 1.0), 1.0);
-        Self::mix(&mut self.met, rows, own);
+        Self::mix(&mut self.met, rows, own, 1.0);
     }
 
     /// No copper: the even current's loss is taken back.
     fn missing(&mut self, rows: &[Row]) {
-        let r = self.shapes.ncols();
+        if rows.is_empty() {
+            return;
+        }
+        let r = self.even.ncols();
         let even = by_shape(rows, r, |_| 1.0);
-        add(&mut self.shapes, &even, &by_shape(rows, r, |w| w), -1.0);
-        Self::mix(&mut self.mixed, rows, &(faer::Scale(-1.0) * &even));
+        add(&mut self.even, &even, &by_shape(rows, r, |w| w), -1.0);
+        Self::mix(&mut self.mixed, rows, &even, -1.0);
         for (w, even) in rows {
             let volts = even.iter().flat_map(|e| &e.0);
             for (f, v) in volts.clone() {
@@ -1467,6 +1489,15 @@ impl Loss {
             }
         }
     }
+}
+
+/// Each shape's flux through each cell.
+fn through(turns: &[Vec<(usize, f64)>], shapes: &Mat<f64>) -> Vec<Vec<f64>> {
+    let one = |t: &Vec<(usize, f64)>| {
+        let sum = |k: usize| t.iter().map(|&(e, s)| s * shapes[(e, k)]).sum();
+        (0..shapes.ncols()).map(sum).collect()
+    };
+    turns.iter().map(one).collect()
 }
 
 /// The nearest matrix without negative energies: far from the parts cells may
@@ -1485,16 +1516,15 @@ fn positive(m: &Mat<f64>) -> Result<Mat<f64>, String> {
 /// The share of a shape's energy in its flux below which it has none.
 const STILL: f64 = 1e-6;
 
-/// The same shapes mixed so that both their flux's energy and the loss
+/// How to mix the shapes so that both their flux's energy and the loss
 /// of their own currents are diagonal; per shape, loss over energy, less than
 /// nothing for one without flux.
 fn crowding(
-    r: &Mat<f64>,
     (flux, potential): (&Mat<f64>, &Mat<f64>),
     loss: &Mat<f64>,
     threads: usize,
 ) -> Result<(Mat<f64>, Vec<f64>), String> {
-    let n = r.ncols();
+    let n = loss.ncols();
     let eigen = |m: &Mat<f64>| {
         let e = m.self_adjoint_eigen(Triangle::Lower);
         e.map_err(|e| format!("{e:?}"))
@@ -1514,7 +1544,7 @@ fn crowding(
     });
     let mut ratio: Vec<f64> = (0..moving.len()).map(|i| own.S()[i].max(0.0)).collect();
     ratio.resize(n, -1.0);
-    Ok((r * mix, ratio))
+    Ok((mix, ratio))
 }
 
 /// What the factors of the frequencies solved at once may take (bytes).
