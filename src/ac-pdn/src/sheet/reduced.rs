@@ -11,7 +11,7 @@
 //! solution is held against what the space gave there before it joined: that
 //! is the error reported.
 
-use super::dense::{eigen, product, solve, times};
+use super::dense::{product, solve, times};
 use super::system::Operator;
 use crate::kernel::cut::par_map_items;
 use faer::Mat;
@@ -22,12 +22,10 @@ use sim_numerics::matrix::CMatrix;
 /// there, over the size of its row and column, that ends the search. The
 /// answer returned has these solutions in its space too and is far closer.
 const CLOSE: f64 = 1e-3;
-/// Energy of a pattern over the largest one's that is rounding.
-const ROUND: f64 = 1e-13;
 /// Full solutions in a row the space must have told before.
 const CHECKS: usize = 2;
 /// A direction this small beside its field is noise.
-const NOISE: f64 = 1e-10;
+const NOISE: f64 = 1e-7;
 
 /// The space: per kind of unknown its first row and a basis.
 struct Space {
@@ -272,49 +270,6 @@ impl Small {
         }
     }
 
-    /// The terms with their weights that grow without limit towards direct
-    /// current freed of rounding: a pattern of voltages and fields that drives
-    /// no current and holds no flux must have no energy at all there, or it
-    /// outweighs the planes' charge.
-    fn clean(&self, op: &Operator) -> Result<Self, String> {
-        let one = |(k, t): (usize, &Mat<f64>)| {
-            if !op.stiff(k) {
-                return Ok(t.clone());
-            }
-            let m = t.nrows();
-            // each direction by its own size first
-            let size: Vec<f64> = (0..m).map(|i| t[(i, i)].max(0.0).sqrt()).collect();
-            let top = size.iter().copied().fold(0.0, f64::max);
-            let scale: Vec<f64> = size.iter().map(|s| s.max(1e-7 * top)).collect();
-            if top == 0.0 {
-                return Ok(t.clone());
-            }
-            let unit = Mat::from_fn(m, m, |i, j| t[(i, j)] / scale[i] / scale[j]);
-            let (v, u) = eigen(&unit, op.threads())?;
-            let most = v.iter().copied().fold(0.0, f64::max);
-            let root = Mat::from_fn(m, m, |i, j| {
-                let v = if v[j] > ROUND * most {
-                    v[j].sqrt()
-                } else {
-                    0.0
-                };
-                scale[i] * u[(i, j)] * v
-            });
-            let root = root.transpose().to_owned();
-            Ok(times(&root, &root, op.threads()))
-        };
-        Ok(Self {
-            widths: self.widths.clone(),
-            terms: self
-                .terms
-                .iter()
-                .enumerate()
-                .map(one)
-                .collect::<Result<_, String>>()?,
-            ports: self.ports.clone(),
-        })
-    }
-
     /// The port matrix at each of `freqs`.
     fn at(&self, op: &Operator, freqs: &[f64]) -> Vec<CMatrix> {
         let m = self.ports.nrows();
@@ -452,13 +407,11 @@ pub fn sweep(
         };
         let now_small = Small::new(op, &space, small.take());
         let t2 = t1.elapsed().as_secs_f64();
-        let clean = now_small.clean(op)?;
-        let t3 = t1.elapsed().as_secs_f64();
-        let now = clean.at(op, freqs);
+        let now = now_small.at(op, freqs);
         small = Some(now_small);
         if show {
             eprintln!(
-                "         space of {}: onto it {t2:.2}, cleaned {t3:.2}, all {:.2} s",
+                "         space of {}: onto it {t2:.2}, all {:.2} s",
                 space.width(),
                 t1.elapsed().as_secs_f64()
             );

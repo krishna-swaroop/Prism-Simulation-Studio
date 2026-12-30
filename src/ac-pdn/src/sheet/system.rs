@@ -26,13 +26,7 @@ pub type Column = Vec<(usize, f64)>;
 
 /// Edge unknowns one group of openings may have to be solved on its own, all
 /// with all; larger ones go into the sparse system.
-fn alone_most() -> usize {
-    // trial
-    std::env::var("ALONE")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(6000)
-}
+const ALONE: usize = 6000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Weight {
@@ -450,7 +444,7 @@ impl<'a> System<'a> {
             }
         }
         for g in named.into_values() {
-            if g.edges.len() > alone_most() {
+            if g.edges.len() > ALONE {
                 for &x in &g.edges {
                     self.edge.insert(x, self.n as u32);
                     self.n += 1;
@@ -1772,11 +1766,6 @@ impl Operator<'_> {
 
     pub(super) fn threads(&self) -> usize {
         self.threads
-    }
-
-    /// Whether term `k`'s weight grows without limit towards direct current.
-    pub(super) fn stiff(&self, k: usize) -> bool {
-        matches!(self.terms[k].0, Weight::Series(..) | Weight::Flux)
     }
 
     /// Term `k`'s weight.

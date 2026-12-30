@@ -241,7 +241,9 @@ fn facing(
                 let has = |k: &usize| layers.of[*k] == l && m.conductors[*k].contains(at);
                 let of = (0..m.conductors.len()).find(has);
                 let first = of.map(|k| m.planes.iter().position(|p| p.1 == m.planes[k].1));
-                piece.iter().for_each(|&t| net[t] = first.flatten().unwrap_or(0));
+                piece
+                    .iter()
+                    .for_each(|&t| net[t] = first.flatten().unwrap_or(0));
             }
             net
         })

@@ -2,7 +2,7 @@
 //! whole boards, against closed forms and 3D field solves in solid copper.
 
 use ac_pdn::board::{Model, plain};
-use ac_pdn::rail::{Outcome, run_sheet};
+use ac_pdn::rail::{Outcome, run_from_dc, run_sheet};
 use ac_pdn::sheet::plan::Sizes;
 use sim_numerics::matrix::CMatrix;
 use std::f64::consts::TAU;
@@ -39,6 +39,28 @@ fn solve(m: &Model, freqs: &[f64]) -> Result<Outcome, String> {
         steps: 1,
     };
     run_sheet(m, (sizes, 4e-3, 2), freqs)
+}
+
+/// From direct current up.
+fn from_dc(name: &str, parts: &[&str], freqs: &[f64]) -> Result<Outcome, String> {
+    let sizes = Sizes {
+        focus: Vec::new(),
+        largest: 1.5e-3,
+        edge: 0.15e-3,
+        away: 0.3,
+        across: 3.0,
+        margin: 3e-3,
+        steps: 1,
+    };
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/compare")
+        .join(name)
+        .join("board.prism");
+    let names: Vec<String> = parts.iter().map(|x| (*x).to_string()).collect();
+    let bytes = std::fs::read(p).unwrap_or_default();
+    let flow = ac_pdn::steady::flow(&bytes, ("VDD", "GND"), &names, (None, 2))?;
+    let flow = flow.ok_or("no way")?;
+    run_from_dc(&board(name, parts)?, (sizes, 4e-3, 2), (&flow, freqs))
 }
 
 /// Inductance (pH) and resistance (mΩ) seen at `i` with `short` shorted.
@@ -90,5 +112,30 @@ fn a_loop_through_a_deep_stack_agrees_with_a_field_solve() -> Result<(), String>
         let (l, _) = seen(&r.z[0], (i, 2), 60e6);
         assert!((l / field - 1.0).abs() < 0.04, "part {i}: {l} pH");
     }
+    Ok(())
+}
+
+/// Down to 100 Hz the planes hold their charge, and a loop has the
+/// resistance of steady flow, less than at high frequency, and more
+/// inductance.
+#[test]
+fn a_loop_goes_over_to_steady_flow() -> Result<(), String> {
+    let freqs = [1e2, 1e4, 1e6, 60e6];
+    let r = from_dc("cmp-far-slot", &["U1", "C1"], &freqs)?;
+    let seen: Vec<_> =
+        r.z.iter()
+            .zip(freqs)
+            .map(|(z, f)| seen(z, (0, 1), f))
+            .collect();
+    assert!(
+        seen.windows(2)
+            .all(|w| w[0].0 >= w[1].0 * 0.999 && w[0].1 <= w[1].1 * 1.001),
+        "{seen:?}"
+    );
+    let c = |k: usize| -1.0 / (TAU * freqs[k] * r.z[k].get(0, 0).im);
+    assert!((c(0) / c(1) - 1.0).abs() < 0.02, "{} {}", c(0), c(1));
+    let field = solve(&board("cmp-far-slot", &["U1", "C1"])?, &[60e6])?;
+    let same = r.z[3].get(0, 1) - field.z[0].get(0, 1);
+    assert!(same.norm() < 1e-4, "{same}");
     Ok(())
 }

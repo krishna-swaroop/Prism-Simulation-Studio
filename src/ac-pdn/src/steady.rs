@@ -21,7 +21,9 @@ use board_model::poly::Rect;
 use dc_grid::circuit::Plating;
 use dc_grid::cutcell::{cell_rect, children};
 use dc_grid::grid::{Descriptor, align};
-use dc_grid::mesh::{Mesh, MeshOptions, PadAssociation, PadContact, ViaContact, build_refined, shared_grid};
+use dc_grid::mesh::{
+    Mesh, MeshOptions, PadAssociation, PadContact, ViaContact, build_refined, shared_grid,
+};
 use dc_grid::network::{Branch, Injection, Shunt, assemble, rhs};
 use dc_grid::refine::Refinement;
 use dc_grid::solve::{Backend, FaerCholesky};
@@ -110,14 +112,25 @@ pub fn flow(
     let mut found: Vec<[BTreeMap<String, ([f64; 3], [f64; 2])>; 2]> =
         parts.iter().map(|_| Default::default()).collect();
     for plane in &model.planes {
-        let z = -model.conductor(&plane.slice_key).map_or(0.0, |c| c.mid_depth_m);
+        let z = -model
+            .conductor(&plane.slice_key)
+            .map_or(0.0, |c| c.mid_depth_m);
         for c in &plane.contacts {
-            let ContactKind::Pad(key) = &c.kind else { continue };
+            let ContactKind::Pad(key) = &c.kind else {
+                continue;
+            };
             let Some(n) = mine(key) else { continue };
             let b = c.bounds;
             boxes.push(b);
-            let at = [0.5 * (b.min_x + b.max_x) / NM, 0.5 * (b.min_y + b.max_y) / NM, z];
-            let half = [0.5 * (b.max_x - b.min_x) / NM, 0.5 * (b.max_y - b.min_y) / NM];
+            let at = [
+                0.5 * (b.min_x + b.max_x) / NM,
+                0.5 * (b.min_y + b.max_y) / NM,
+                z,
+            ];
+            let half = [
+                0.5 * (b.max_x - b.min_x) / NM,
+                0.5 * (b.max_y - b.min_y) / NM,
+            ];
             let side = usize::from(plane.net_key != nets.0);
             // of a drilled pad the first slice
             found[n][side].entry(key.clone()).or_insert((at, half));
@@ -134,8 +147,14 @@ pub fn flow(
         override_thickness_m: None,
         resistivity_ohm_m: 1.0 / COPPER_SIGMA,
     };
-    let depths = model.conductors.iter().map(|c| (c.key.clone(), c.mid_depth_m)).collect();
-    let net = dcmesh::extract(&model, &mesh, &sheets, &plating, &depths).map_err(text)?.net;
+    let depths = model
+        .conductors
+        .iter()
+        .map(|c| (c.key.clone(), c.mid_depth_m))
+        .collect();
+    let net = dcmesh::extract(&model, &mesh, &sheets, &plating, &depths)
+        .map_err(text)?
+        .net;
     // where each unknown's copper is
     let mut place = vec![[0.0; 3]; mesh.unknowns as usize];
     for (f, &u) in mesh.fragments.iter().zip(&mesh.unknown_of) {
@@ -153,7 +172,11 @@ pub fn flow(
                     (u, w, [x / a, y / a])
                 });
                 let spread: Vec<_> = spread.collect();
-                (!spread.is_empty()).then_some(Pad { spread, middle, half })
+                (!spread.is_empty()).then_some(Pad {
+                    spread,
+                    middle,
+                    half,
+                })
             });
             all.collect()
         };
@@ -179,7 +202,10 @@ fn cut(model: &BoardModel, boxes: &[Rect]) -> Result<Mesh, String> {
     let (grid, _, _) = shared_grid(model, &options).map_err(text)?;
     let splits = |level: u8, cell: [i64; 2]| {
         let r = cell_rect(&grid, level, cell);
-        let away = boxes.iter().map(|b| peec_loop::region::gap(b, &r)).fold(f64::INFINITY, f64::min);
+        let away = boxes
+            .iter()
+            .map(|b| peec_loop::region::gap(b, &r))
+            .fold(f64::INFINITY, f64::min);
         level < LEVELS && (r.max_x - r.min_x) > GROWS * away.max(FINEST * NM)
     };
     let mut refined = Refinement::default();
@@ -198,9 +224,15 @@ fn cut(model: &BoardModel, boxes: &[Rect]) -> Result<Mesh, String> {
 }
 
 fn background(grid: &Descriptor, b: &Rect) -> Vec<(u8, [i64; 2])> {
-    let w = align(grid, [b.min_x / NM, b.min_y / NM], [b.max_x / NM, b.max_y / NM]);
+    let w = align(
+        grid,
+        [b.min_x / NM, b.min_y / NM],
+        [b.max_x / NM, b.max_y / NM],
+    );
     let columns = w.ix0..w.ix0 + w.nx;
-    columns.flat_map(|x| (w.iy0..w.iy0 + w.ny).map(move |y| (0, [x, y]))).collect()
+    columns
+        .flat_map(|x| (w.iy0..w.iy0 + w.ny).map(move |y| (0, [x, y])))
+        .collect()
 }
 
 fn find(up: &mut [usize], mut x: usize) -> usize {
@@ -263,7 +295,12 @@ fn solve(
         area[u as usize] += f.area_m2;
     }
     let root: Vec<usize> = (0..size).map(|x| find(&mut up, x)).collect();
-    let whole = [0, 1].map(|s| (0..size).filter(|&x| root[x] == roots[s]).map(|x| area[x]).sum::<f64>());
+    let whole = [0, 1].map(|s| {
+        (0..size)
+            .filter(|&x| root[x] == roots[s])
+            .map(|x| area[x])
+            .sum::<f64>()
+    });
     let shunts: Vec<Shunt> = (0..size)
         .filter(|&x| root[x] == x)
         .map(|x| Shunt {
@@ -273,7 +310,9 @@ fn solve(
             source: 0,
         })
         .collect();
-    let factor = FaerCholesky.factor(&assemble(size, &all, &shunts, &[])).map_err(text)?;
+    let factor = FaerCholesky
+        .factor(&assemble(size, &all, &shunts, &[]))
+        .map_err(text)?;
     let ports: Vec<usize> = (0..p).collect();
     let volts: Vec<Vec<f64>> = par_map_items(&ports, threads, &|&part| {
         let mut out = vec![0.0; size];
@@ -321,7 +360,9 @@ fn solve(
         // what each place of each pad takes from the part
         let taken = [0, 1].map(|side| -> Vec<Vec<f64>> {
             let of = |p: &Pad| {
-                let one = |&(u, w, _): &(u32, f64, [f64; 2])| HELD * w * (v[node(part, side)] - v[u as usize]).abs();
+                let one = |&(u, w, _): &(u32, f64, [f64; 2])| {
+                    HELD * w * (v[node(part, side)] - v[u as usize]).abs()
+                };
                 p.spread.iter().map(one).collect()
             };
             sides[side].iter().map(of).collect()
@@ -346,7 +387,11 @@ const STEPS: usize = 4;
 
 /// A flat piece of current along `c`, from `from` to `to`, at the middle
 /// `mid` and `half` wide to each side.
-fn flat(c: usize, (from, to): (f64, f64), (mid, half, z): (f64, f64, f64)) -> Result<Element, String> {
+fn flat(
+    c: usize,
+    (from, to): (f64, f64),
+    (mid, half, z): (f64, f64, f64),
+) -> Result<Element, String> {
     let (mut lo, mut hi) = ([0.0, 0.0, z], [0.0, 0.0, z]);
     (lo[c], hi[c]) = (from.min(to), from.max(to));
     (lo[1 - c], hi[1 - c]) = (mid - half, mid + half);
@@ -381,14 +426,23 @@ fn body(pads: &[Vec<Pad>; 2], taken: &[Vec<Vec<f64>>; 2]) -> Result<Vec<(Element
     let mut out = Vec::new();
     for (k, &s) in share.iter().enumerate().filter(|s| *s.1 > 1e-4) {
         let (p, q) = (&pads[1][k % b], &pads[0][k / b]);
-        let half = [p.half, q.half].iter().flatten().copied().fold(f64::INFINITY, f64::min);
+        let half = [p.half, q.half]
+            .iter()
+            .flatten()
+            .copied()
+            .fold(f64::INFINITY, f64::min);
         for n in 0..STEPS {
-            let at = |n: usize, c: usize| p.middle[c] + (q.middle[c] - p.middle[c]) * n as f64 / STEPS as f64;
+            let at = |n: usize, c: usize| {
+                p.middle[c] + (q.middle[c] - p.middle[c]) * n as f64 / STEPS as f64
+            };
             for c in 0..2 {
                 let (from, to) = (at(n, c), at(n + 1, c));
                 if (to - from).abs() > 1e-9 {
                     let mid = 0.5 * (at(n, 1 - c) + at(n + 1, 1 - c));
-                    out.push((flat(c, (from, to), (mid, half, q.middle[2]))?, s * (to - from).signum()));
+                    out.push((
+                        flat(c, (from, to), (mid, half, q.middle[2]))?,
+                        s * (to - from).signum(),
+                    ));
                 }
             }
         }
@@ -463,7 +517,10 @@ fn energy(all: &[(Element, Vec<f64>)], p: usize, threads: usize) -> Result<Vec<f
                 let s = &some[i];
                 let a = potential(s, &some, &nodes, p)?;
                 for (k, m) in s.current.iter().enumerate().filter(|m| *m.1 != 0.0) {
-                    sum[k * p..(k + 1) * p].iter_mut().zip(&a).for_each(|(o, a)| *o += m * a);
+                    sum[k * p..(k + 1) * p]
+                        .iter_mut()
+                        .zip(&a)
+                        .for_each(|(o, a)| *o += m * a);
                 }
             }
             Ok::<_, String>(sum)
@@ -473,14 +530,19 @@ fn energy(all: &[(Element, Vec<f64>)], p: usize, threads: usize) -> Result<Vec<f
         }
     }
     // what rounding and the points leave between the two halves
-    Ok((0..p * p).map(|k| 0.5 * (out[k] + out[k % p * p + k / p])).collect())
+    Ok((0..p * p)
+        .map(|k| 0.5 * (out[k] + out[k % p * p + k / p]))
+        .collect())
 }
 
 fn source<'a>(element: &'a Element, current: &'a [f64], axis: Axis) -> Option<Source<'a>> {
     let (at, long, wide) = match element {
         Element::Bar(b) if b.axis() == axis => {
             let k = axis.index();
-            let wide = (0..3).filter(|&i| i != k).map(|i| b.extent(i)).fold(0.0, f64::max);
+            let wide = (0..3)
+                .filter(|&i| i != k)
+                .map(|i| b.extent(i))
+                .fold(0.0, f64::max);
             (b.centre(), b.length(), wide)
         }
         Element::Barrel(b) if axis == Axis::Z => {
@@ -515,23 +577,40 @@ fn split(all: &mut [Source], (from, to): (usize, usize), p: usize, nodes: &mut V
     let along = |k: usize| -> Vec<f64> {
         let n = count[k];
         let one = |i: usize| ((2 * i + 1) as f64 * std::f64::consts::PI / (2 * n) as f64).cos();
-        if n == 1 { vec![0.0] } else { (0..n).map(one).collect() }
+        if n == 1 {
+            vec![0.0]
+        } else {
+            (0..n).map(one).collect()
+        }
     };
     let ways = [along(0), along(1), along(2)];
     let mut points = Vec::new();
     for x in &ways[0] {
         for y in &ways[1] {
             for z in &ways[2] {
-                points.push([centre[0] + half[0] * x, centre[1] + half[1] * y, centre[2] + half[2] * z]);
+                points.push([
+                    centre[0] + half[0] * x,
+                    centre[1] + half[1] * y,
+                    centre[2] + half[2] * z,
+                ]);
             }
         }
     }
     let mut moments = vec![0.0; points.len() * p];
     for s in mine.iter() {
         let share = [0, 1, 2].map(|k| -> Vec<f64> {
-            let x = if half[k] > 1e-9 { (s.at[k] - centre[k]) / half[k] } else { 0.0 };
+            let x = if half[k] > 1e-9 {
+                (s.at[k] - centre[k]) / half[k]
+            } else {
+                0.0
+            };
             let w = &ways[k];
-            let one = |i: usize| (0..w.len()).filter(|&j| j != i).map(|j| (x - w[j]) / (w[i] - w[j])).product();
+            let one = |i: usize| {
+                (0..w.len())
+                    .filter(|&j| j != i)
+                    .map(|j| (x - w[j]) / (w[i] - w[j]))
+                    .product()
+            };
             (0..w.len()).map(one).collect()
         });
         let mut n = 0;
@@ -539,13 +618,18 @@ fn split(all: &mut [Source], (from, to): (usize, usize), p: usize, nodes: &mut V
             for y in &share[1] {
                 for z in &share[2] {
                     let w = x * y * z;
-                    moments[n * p..(n + 1) * p].iter_mut().zip(&s.moment).for_each(|(a, m)| *a += w * m);
+                    moments[n * p..(n + 1) * p]
+                        .iter_mut()
+                        .zip(&s.moment)
+                        .for_each(|(a, m)| *a += w * m);
                     n += 1;
                 }
             }
         }
     }
-    let k = (0..3).max_by(|&a, &b| half[a].total_cmp(&half[b])).unwrap_or(0);
+    let k = (0..3)
+        .max_by(|&a, &b| half[a].total_cmp(&half[b]))
+        .unwrap_or(0);
     let me = nodes.len();
     nodes.push(Node {
         range: (from, to),
@@ -625,7 +709,9 @@ impl Mix {
         let l: Vec<f64> = (0..p * p).map(|k| at(k).im / from).collect();
         let dr = positive(p, |k| r[k] - flow.resistance[k])?;
         let dl = positive(p, |k| flow.inductance[k] - l[k])?;
-        let short = (0..p * p).map(|k| flow.resistance[k] + dr[k] - r[k]).collect();
+        let short = (0..p * p)
+            .map(|k| flow.resistance[k] + dr[k] - r[k])
+            .collect();
         Ok(Self {
             from,
             high: [r, l],
@@ -638,7 +724,9 @@ impl Mix {
     #[must_use]
     pub fn high(&self, w: f64) -> CMatrix {
         let n = self.high[0].len().isqrt();
-        CMatrix::from_fn(n, |i, j| Complex64::new(self.high[0][i * n + j], w * self.high[1][i * n + j]))
+        CMatrix::from_fn(n, |i, j| {
+            Complex64::new(self.high[0][i * n + j], w * self.high[1][i * n + j])
+        })
     }
 
     /// What `Z(ω)` has besides the flow at high frequency; it dies out
@@ -663,14 +751,79 @@ impl Mix {
 /// The matrix without the parts whose energy is negative.
 fn positive(n: usize, of: impl Fn(usize) -> f64) -> Result<Vec<f64>, String> {
     let m = faer::Mat::from_fn(n, n, |i, j| 0.5 * (of(i * n + j) + of(j * n + i)));
-    let e = m.self_adjoint_eigen(faer::Side::Lower).map_err(|e| format!("{e:?}"))?;
+    let e = m
+        .self_adjoint_eigen(faer::Side::Lower)
+        .map_err(|e| format!("{e:?}"))?;
     let (s, u) = (e.S(), e.U());
     let top = (0..n).map(|i| s[i].abs()).fold(0.0, f64::max);
     let kept: Vec<f64> = (0..n).map(|i| s[i].max(1e-9 * top)).collect();
-    let one = |k: usize| (0..n).map(|i| u[(k / n, i)] * kept[i] * u[(k % n, i)]).sum();
+    let one = |k: usize| {
+        (0..n)
+            .map(|i| u[(k / n, i)] * kept[i] * u[(k % n, i)])
+            .sum()
+    };
     Ok((0..n * n).map(one).collect())
 }
 
 fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boxes_of_far_currents_have_the_energy_of_every_pair() -> Result<(), String> {
+        // two sheets of 24 × 24 pieces that carry opposite currents
+        let mut all = Vec::new();
+        for (z, sign) in [(0.0, 1.0), (-0.2e-3, -1.0)] {
+            for k in 0..576 {
+                let (i, j) = (f64::from(k % 24), f64::from(k / 24));
+                let d = 0.5e-3;
+                let e = flat(0, (i * d, (i + 1.0) * d), (j * d, 0.5 * d, z))?;
+                all.push((e, vec![sign, sign * (j - 11.5)]));
+            }
+        }
+        let mut pairs = vec![0.0; 4];
+        for (a, i) in &all {
+            for (b, k) in &all {
+                let m = evaluate(a, b).map_err(text)?.value;
+                (0..4).for_each(|n| pairs[n] += m * i[n / 2] * k[n % 2]);
+            }
+        }
+        let fast = energy(&all, 2, 2)?;
+        for n in [0, 3] {
+            assert!(
+                (fast[n] / pairs[n] - 1.0).abs() < 1e-3,
+                "{fast:?} {pairs:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_mix_is_right_at_both_ends() -> Result<(), String> {
+        let (r, l) = (1e-3, 5e-9);
+        let flow = Flow {
+            parts: 1,
+            resistance: vec![r],
+            inductance: vec![l],
+            branches: 0,
+        };
+        let w0 = 1e7;
+        let (rh, lh) = (3e-3, 2e-9);
+        let high = CMatrix::from_fn(1, |_, _| Complex64::new(rh, w0 * lh));
+        let mix = Mix::new(&flow, &high, w0)?;
+        let z = |w: f64| Ok::<_, String>(mix.high(w).get(0, 0) + mix.besides(w)?.get(0, 0));
+        let low = z(1e2)?;
+        assert!((low.re / r - 1.0).abs() < 1e-4 && (low.im / 1e2 / l - 1.0).abs() < 1e-4);
+        assert!(mix.besides(1e10)?.get(0, 0).norm() < 2e-4);
+        // a resistance below that of steady flow is not kept
+        let least = CMatrix::from_fn(1, |_, _| Complex64::new(0.5e-3, w0 * lh));
+        let mix = Mix::new(&flow, &least, w0)?;
+        let z = mix.high(1e2).get(0, 0) + mix.besides(1e2)?.get(0, 0);
+        assert!((z.re / r - 1.0).abs() < 1e-3, "{z}");
+        Ok(())
+    }
 }
