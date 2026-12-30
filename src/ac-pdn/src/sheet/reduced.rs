@@ -19,9 +19,9 @@ use sim_numerics::Complex64;
 use sim_numerics::matrix::CMatrix;
 
 /// Largest difference between a full solution and the space's own answer
-/// there, over the size of its row and column, that ends the search. At the
-/// lowest frequencies the full solutions are themselves no better than 1e-4.
-const CLOSE: f64 = 3e-4;
+/// there, over the size of its row and column, that ends the search. The
+/// answer returned has these solutions in its space too and is far closer.
+const CLOSE: f64 = 1e-3;
 /// Energy of a pattern over the largest one's that is rounding.
 const ROUND: f64 = 1e-13;
 /// Full solutions in a row the space must have told before.
@@ -388,11 +388,7 @@ pub fn sweep(op: &Operator, freqs: &[f64], kinds: &[usize], show: bool) -> Resul
                 (t1 - t0).as_secs_f64()
             );
         }
-        checks = if worst < CLOSE { checks + next.len() } else { 0 };
-        if let Some(g) = had.as_ref().filter(|_| checks >= CHECKS || left.is_empty()) {
-            let of = |(d, g): (Option<CMatrix>, &CMatrix)| d.unwrap_or_else(|| g.clone());
-            return Ok(done.into_iter().zip(g).map(of).collect());
-        }
+        checks = if had.is_some() && worst < CLOSE { checks + next.len() } else { 0 };
         let now_small = Small::new(op, &space, small.take());
         let t2 = t1.elapsed().as_secs_f64();
         let clean = now_small.clean(op)?;
@@ -402,7 +398,7 @@ pub fn sweep(op: &Operator, freqs: &[f64], kinds: &[usize], show: bool) -> Resul
         if show {
             eprintln!("         space of {}: onto it {t2:.2}, cleaned {t3:.2}, all {:.2} s", space.width(), t1.elapsed().as_secs_f64());
         }
-        if left.is_empty() {
+        if left.is_empty() || checks >= CHECKS {
             return Ok(done.into_iter().zip(now).map(|(d, g)| d.unwrap_or(g)).collect());
         }
         // where the last step changed the answer most, and far from any
