@@ -25,10 +25,9 @@ pub(crate) const OUTER_PAD_SCALE: f64 = 1.01;
 /// Sampling tolerance of the copper rings (nm).
 const RING_TOLERANCE_NM: f64 = 1e3;
 
-/// Every copper piece of a slice: net, role, class, bounding box, rings,
+/// Every copper piece of a slice and net: role, class, bounding box, rings,
 /// and whether it is a pad or a via land.
 struct Piece {
-    net: String,
     role: Role,
     class: GeometryClass,
     bbox: [Pt; 2],
@@ -36,16 +35,24 @@ struct Piece {
     pad: bool,
 }
 
-/// The copper of `input` (its added and cut pieces), by slice.
-pub(crate) struct CopperIndex(HashMap<String, Vec<Piece>>);
+/// The copper of `input` (its added and cut pieces), keyed by `(slice, net)`
+/// and restricted to the analysed `nets`, with a spatial `RectIndex` per bucket.
+pub(crate) struct CopperIndex {
+    buckets: HashMap<(String, String), (Vec<Piece>, board_model::index::RectIndex)>,
+}
 
 impl CopperIndex {
-    pub(crate) fn of(input: &Pieces) -> Self {
-        let mut by: HashMap<String, Vec<Piece>> = HashMap::new();
+    pub(crate) fn of(input: &Pieces, nets: &[&str]) -> Self {
         let mut slices: HashMap<&str, Vec<&pieces::Piece>> = HashMap::new();
         for p in &input.pieces {
-            slices.entry(p.slice.as_str()).or_default().push(p);
+            if p.net
+                .as_deref()
+                .is_some_and(|n| nets.is_empty() || nets.contains(&n))
+            {
+                slices.entry(p.slice.as_str()).or_default().push(p);
+            }
         }
+        let mut raw: HashMap<(String, String), Vec<Piece>> = HashMap::new();
         for (slice, pieces) in slices {
             // a fill's stored hole is a hole of its own island only (as
             // the conductors take it): it joins that island's rings
@@ -65,23 +72,37 @@ impl CopperIndex {
                 }
                 let ring = p.shape.outer.sample(RING_TOLERANCE_NM);
                 let Some(bbox) = bounds(&ring) else { continue };
-                // a piece's holes are not its copper (the tests below are
-                // even-odd over the outline and its holes)
                 let rings = std::iter::once(ring)
                     .chain(p.shape.holes.iter().map(|h| h.sample(RING_TOLERANCE_NM)))
                     .chain(own.remove(&k).into_iter().flatten())
                     .collect();
-                by.entry(slice.to_string()).or_default().push(Piece {
-                    net,
-                    role: p.role,
-                    class: p.class,
-                    bbox,
-                    ring: rings,
-                    pad: matches!(p.class, GeometryClass::ViaLand | GeometryClass::Pad),
-                });
+                raw.entry((slice.to_string(), net))
+                    .or_default()
+                    .push(Piece {
+                        role: p.role,
+                        class: p.class,
+                        bbox,
+                        ring: rings,
+                        pad: matches!(p.class, GeometryClass::ViaLand | GeometryClass::Pad),
+                    });
             }
         }
-        Self(by)
+        let buckets = raw
+            .into_iter()
+            .map(|(k, v)| {
+                let rects = v
+                    .iter()
+                    .map(|p| board_model::poly::Rect {
+                        min_x: p.bbox[0][0],
+                        min_y: p.bbox[0][1],
+                        max_x: p.bbox[1][0],
+                        max_y: p.bbox[1][1],
+                    })
+                    .collect();
+                (k, (v, board_model::index::RectIndex::new(rects)))
+            })
+            .collect();
+        Self { buckets }
     }
 
     /// The pieces of `net` on `slice` in `role` holding `c` (`pads`: pads
@@ -92,13 +113,29 @@ impl CopperIndex {
         c: Pt,
         (role, pads): (Role, bool),
     ) -> impl Iterator<Item = &'a Piece> + 'a {
-        self.0.get(slice).into_iter().flatten().filter(move |p| {
-            p.net == net
-                && p.role == role
-                && (!pads || p.pad)
-                && (p.bbox[0][0]..=p.bbox[1][0]).contains(&c[0])
-                && (p.bbox[0][1]..=p.bbox[1][1]).contains(&c[1])
-                && poly::contains(&p.ring, c)
+        let q = board_model::poly::Rect {
+            min_x: c[0],
+            min_y: c[1],
+            max_x: c[0],
+            max_y: c[1],
+        };
+        let found = self
+            .buckets
+            .get(&(slice.to_string(), net.to_string()))
+            .map(|(pieces, idx)| {
+                let ids = idx.query(&q);
+                (pieces, ids)
+            });
+        found.into_iter().flat_map(move |(pieces, ids)| {
+            ids.into_iter().filter_map(move |id| {
+                let p = &pieces[id];
+                (p.role == role
+                    && (!pads || p.pad)
+                    && (p.bbox[0][0]..=p.bbox[1][0]).contains(&c[0])
+                    && (p.bbox[0][1]..=p.bbox[1][1]).contains(&c[1])
+                    && poly::contains(&p.ring, c))
+                .then_some(p)
+            })
         })
     }
 
@@ -250,7 +287,7 @@ pub(crate) fn complete(
     nets: &[&str],
     slots: &std::collections::HashSet<u32>,
 ) -> PadSlices {
-    let copper = CopperIndex::of(input);
+    let copper = CopperIndex::of(input, nets);
     let (mut add, mut slices) = (Vec::new(), PadSlices::new());
     for v in input
         .vias
@@ -320,23 +357,32 @@ mod tests {
             [225.0, 225.0],
             [-225.0, 225.0],
         ];
-        CopperIndex(
-            on.iter()
+        let rect = board_model::poly::Rect {
+            min_x: -225.0,
+            min_y: -225.0,
+            max_x: 225.0,
+            max_y: 225.0,
+        };
+        CopperIndex {
+            buckets: on
+                .iter()
                 .map(|s| {
                     (
-                        (*s).to_string(),
-                        vec![Piece {
-                            net: "N".into(),
-                            role: Role::Add,
-                            class: GeometryClass::ViaLand,
-                            bbox: [[-225.0, -225.0], [225.0, 225.0]],
-                            ring: vec![square.clone()],
-                            pad: true,
-                        }],
+                        ((*s).to_string(), "N".to_string()),
+                        (
+                            vec![Piece {
+                                role: Role::Add,
+                                class: GeometryClass::ViaLand,
+                                bbox: [[-225.0, -225.0], [225.0, 225.0]],
+                                ring: vec![square.clone()],
+                                pad: true,
+                            }],
+                            board_model::index::RectIndex::new(vec![rect]),
+                        ),
                     )
                 })
                 .collect(),
-        )
+        }
     }
 
     const SIX: [&str; 6] = ["f", "i1", "i2", "i3", "i4", "b"];
@@ -409,7 +455,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let copper = CopperIndex::of(&input);
+        let copper = CopperIndex::of(&input, &["N"]);
         for s in ["i2", "i3"] {
             assert!(!copper.copper((s, "N"), [0.0, 0.0]));
             assert!(copper.copper((s, "N"), [3000.0, 0.0]));

@@ -10,7 +10,8 @@ use crate::board::distant::DistantStacks;
 use crate::copper::Layer;
 use crate::material::Stack;
 use crate::solve::Post;
-use board_model::poly::{Rect, Region};
+use board_model::poly::{Polygon, Rect, Region};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// The net (and slice) names of the planes.
@@ -52,16 +53,16 @@ fn del_thin(mut r: Region) -> Region {
 /// piece's outer contour alone grown by the expansion distance, and
 /// unioned. The same area above and below; `None` when every piece of
 /// copper has a partner on another slice.
-fn plane(layers: &[Layer], budget: u64) -> Result<Option<Region>, String> {
+fn plane(layers: &[Layer], (threads, budget): (usize, u64)) -> Result<Option<Region>, String> {
     let e = |x: board_model::poly::PolyError| x.to_string();
-    let mut slices: Vec<(&str, Region)> = Vec::new();
+    let mut slices: Vec<(&str, Vec<&Region>)> = Vec::new();
     for l in layers {
         match slices.iter_mut().find(|(s, _)| *s == l.slice) {
-            Some((_, r)) => r.extend(l.copper.iter().cloned()),
-            None => slices.push((&l.slice, l.copper.clone())),
+            Some((_, r)) => r.push(&l.copper),
+            None => slices.push((&l.slice, vec![&l.copper])),
         }
     }
-    let lone = lone_pieces(&slices, budget).map_err(e)?;
+    let lone = lone_pieces(&slices, (threads, budget)).map_err(e)?;
     if lone.is_empty() {
         return Ok(None);
     }
@@ -85,7 +86,6 @@ fn plane(layers: &[Layer], budget: u64) -> Result<Option<Region>, String> {
         }
     }
     // each piece grown on its own, in parallel, then all unioned
-    let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let grown: Region = crate::pool::par_map_items(&lone, threads, &|p| {
         board_model::poly::grow(&vec![p.clone()], EXPANSION_NM, EDGE_TOLERANCE_NM)
     })
@@ -95,13 +95,13 @@ fn plane(layers: &[Layer], budget: u64) -> Result<Option<Region>, String> {
     .into_iter()
     .flatten()
     .collect();
-    let grown = tree_union(grown.into_iter().map(|p| vec![p]).collect()).map_err(e)?;
+    let grown = tree_union(grown.into_iter().map(|p| vec![p]).collect(), threads).map_err(e)?;
     Ok((!grown.is_empty()).then_some(grown))
 }
 
 /// Adds the planes to `layers` (first and last), every stack they need to
 /// `stacks` (layer indices shifted past the plane above), and shifts the
-/// barrels' layers. `budget` (bytes) bounds the lone-copper booleans
+/// barrels' layers. `(threads, budget)` bounds the lone-copper booleans
 /// run at once (`lone_threads`).
 ///
 /// # Errors
@@ -111,9 +111,9 @@ pub fn add(
     stacks: &mut HashMap<(usize, usize), Stack>,
     barrels: &mut [Post],
     ds: &DistantStacks,
-    budget: u64,
+    (threads, budget): (usize, u64),
 ) -> Result<(), String> {
-    let Some(copper) = plane(layers, budget)? else {
+    let Some(copper) = plane(layers, (threads, budget))? else {
         return Ok(());
     };
     let n = layers.len();
@@ -129,61 +129,126 @@ pub fn add(
     }
     out.insert((0, n + 1), fit(&ds.through)?);
     *stacks = out;
-    let layer = |name: &str| Layer {
-        slice: name.to_string(),
-        net: name.to_string(),
-        copper: copper.clone(),
+    layers.insert(
+        0,
+        Layer {
+            slice: ABOVE.to_string(),
+            net: ABOVE.to_string(),
+            copper: copper.clone(),
+            pads: Vec::new(),
+        },
+    );
+    layers.push(Layer {
+        slice: BELOW.to_string(),
+        net: BELOW.to_string(),
+        copper,
         pads: Vec::new(),
-    };
-    layers.insert(0, layer(ABOVE));
-    layers.push(layer(BELOW));
+    });
     for p in barrels {
         p.layers = [p.layers[0] + 1, p.layers[1] + 1];
     }
     Ok(())
 }
 
-/// Bytes one slice's difference holds per input vertex (its own copper
-/// and every other slice's, all in the boolean at once), measured on the
-/// largest boards tried.
-const LONE_BYTES_PER_VERTEX: f64 = 120.0;
+/// Bytes one pairwise slice difference holds per input vertex.
+const LONE_BYTES_PER_VERTEX: f64 = 240.0;
 
-/// Slices differenced at once: as many as `budget` (bytes) holds at
-/// [`LONE_BYTES_PER_VERTEX`] per input vertex, at least one, at most the
-/// cores.
-fn lone_threads(slices: &[(&str, Region)], budget: u64) -> usize {
-    let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    let vertices: usize = slices
-        .iter()
-        .flat_map(|(_, r)| r.iter().flatten())
-        .map(Vec::len)
-        .sum();
-    let each = vertices as f64 * LONE_BYTES_PER_VERTEX;
-    let fit = (budget as f64 / each.max(1.0)).floor();
-    (fit.min(cores as f64) as usize).clamp(1, cores)
+/// One unioned slice with its total area and per-polygon outer bounding boxes.
+struct SliceUnion<'a> {
+    region: Cow<'a, Region>,
+    boxes: Vec<Option<Rect>>,
+    area: f64,
+    verts: usize,
+}
+
+fn poly_outer_box(p: &Polygon) -> Option<Rect> {
+    let outer = p.first()?;
+    let mut it = outer.iter();
+    let &[x0, y0] = it.next()?;
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (x0, y0, x0, y0);
+    for &[x, y] in it {
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    Some(Rect {
+        min_x,
+        min_y,
+        max_x,
+        max_y,
+    })
 }
 
 /// Per slice, its copper no other slice's covers (thin contours left out),
-/// all slices' together; the slices in parallel, as many at once as
-/// [`lone_threads`] allows within `budget` (bytes).
+/// all slices' together: each slice is unioned once (borrowed directly when
+/// single-layer), then subtracted largest-area partner first with bbox pruning.
 fn lone_pieces(
-    slices: &[(&str, Region)],
-    budget: u64,
+    slices: &[(&str, Vec<&Region>)],
+    (threads, budget): (usize, u64),
 ) -> Result<Region, board_model::poly::PolyError> {
-    let threads = lone_threads(slices, budget);
+    if slices.len() <= 1 {
+        let mut lone = Region::new();
+        if let Some((_, regs)) = slices.first() {
+            let r = if regs.len() == 1 {
+                (*regs[0]).clone()
+            } else {
+                board_model::poly::union_refs(regs)?
+            };
+            lone.extend(del_thin(
+                r.into_iter().filter_map(crate::tidy::clean).collect(),
+            ));
+        }
+        return Ok(lone);
+    }
     let idx: Vec<usize> = (0..slices.len()).collect();
-    let parts = crate::pool::par_map_items(&idx, threads, &|&k| {
-        // every other slice's copper, in slice order, as the clip
-        let others: Vec<&Region> = slices
-            .iter()
-            .enumerate()
-            .filter(|(j, _)| *j != k)
-            .map(|(_, (_, r))| r)
-            .collect();
-        let mine = board_model::poly::union(&slices[k].1)?;
-        let r = board_model::poly::difference_all(&mine, &others)?;
+    let unions: Vec<SliceUnion<'_>> = crate::pool::par_map_items(&idx, threads, &|&k| {
+        let regs = &slices[k].1;
+        let region: Cow<'_, Region> = if regs.len() == 1 {
+            Cow::Borrowed(regs[0])
+        } else {
+            Cow::Owned(board_model::poly::union_refs(regs)?)
+        };
+        let boxes: Vec<Option<Rect>> = region.iter().map(poly_outer_box).collect();
+        let area: f64 = region.iter().map(board_model::poly::polygon_area).sum();
+        let verts: usize = region.iter().flatten().map(Vec::len).sum();
+        Ok(SliceUnion {
+            region,
+            boxes,
+            area,
+            verts,
+        })
+    })
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()?;
+    let mut by_area: Vec<usize> = (0..unions.len()).collect();
+    by_area.sort_by(|&a, &b| unions[b].area.total_cmp(&unions[a].area));
+    let max_verts = unions.iter().map(|u| u.verts).max().unwrap_or(0);
+    let each = (2 * max_verts).max(1) as f64 * LONE_BYTES_PER_VERTEX;
+    let workers = ((budget as f64 / each).floor() as usize).clamp(1, threads.max(1));
+    let parts = crate::pool::par_map_items(&idx, workers, &|&k| {
+        let mut rem: Region = unions[k].region.as_ref().clone();
+        for &j in &by_area {
+            if j == k || rem.is_empty() {
+                continue;
+            }
+            let Some(rbox) = board_model::poly::region_bounds(&rem) else {
+                break;
+            };
+            let clip: Vec<&Polygon> = unions[j]
+                .region
+                .iter()
+                .zip(&unions[j].boxes)
+                .filter(|(_, b)| b.is_some_and(|b| b.intersects(&rbox)))
+                .map(|(p, _)| p)
+                .collect();
+            if clip.is_empty() {
+                continue;
+            }
+            rem = board_model::poly::difference_polys(&rem, &clip)?;
+        }
         Ok(del_thin(
-            r.into_iter().filter_map(crate::tidy::clean).collect(),
+            rem.into_iter().filter_map(crate::tidy::clean).collect(),
         ))
     });
     let mut lone = Region::new();
@@ -194,19 +259,23 @@ fn lone_pieces(
 }
 
 /// The union of `parts` by pairs, in parallel rounds, the odd one carried.
-fn tree_union(mut parts: Vec<Region>) -> Result<Region, board_model::poly::PolyError> {
-    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+fn tree_union(
+    mut parts: Vec<Region>,
+    threads: usize,
+) -> Result<Region, board_model::poly::PolyError> {
     while parts.len() > 1 {
-        let pairs: Vec<usize> = (0..parts.len() / 2).collect();
-        let merged = crate::pool::par_map_items(&pairs, threads, &|&k| {
-            let both: Region = parts[2 * k]
-                .iter()
-                .chain(&parts[2 * k + 1])
-                .cloned()
-                .collect();
-            board_model::poly::union(&both)
-        });
         let odd = (parts.len() % 2 == 1).then(|| parts.pop()).flatten();
+        let pairs: Vec<(Region, Region)> = {
+            let mut it = parts.into_iter();
+            let mut out = Vec::new();
+            while let (Some(a), Some(b)) = (it.next(), it.next()) {
+                out.push((a, b));
+            }
+            out
+        };
+        let merged = crate::pool::par_map_items(&pairs, threads, &|(a, b)| {
+            board_model::poly::union_refs(&[a, b])
+        });
         parts = merged.into_iter().collect::<Result<_, _>>()?;
         parts.extend(odd);
     }

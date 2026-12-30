@@ -6,9 +6,9 @@
 //! - [`SymPattern`] and [`SymMatrix`]: a fixed symmetric sparsity pattern and
 //!   values added into it. Only one triangle is stored, so the matrix is
 //!   symmetric by construction.
-//! - [`SymbolicAnalysis`]: the fill-reducing ordering (approximate minimum
-//!   fill) and the factor structure, computed once per pattern and shared by
-//!   every frequency.
+//! - [`SymbolicAnalysis`]: the fill-reducing ordering (AMD for small graphs,
+//!   nested dissection for larger ones) and the factor structure, computed once
+//!   per pattern and shared by every frequency.
 //! - [`Factorization`]: one matrix's factor, with a block (multi-column)
 //!   solve and the port matrix of sparse right-hand sides
 //!   ([`SparseColumns`], port excitations).
@@ -41,10 +41,11 @@
 //!
 //! # Determinism and parallelism
 //!
-//! Everything runs on the calling thread, so results are bit-identical from
-//! run to run; the sweep solves several frequencies at once instead. rslab's
-//! own threads split the updates inside large supernodes, which changes the
-//! last digits with the thread count.
+//! Each factorisation runs on the calling thread or on a lent thread pool
+//! ([`with_pool`], [`with_lent_threads`]). Intra-supernode kernel splitting
+//! (`par_gemm`, `par_cdiv`, `fork_min_flops`) is disabled so tree-parallel
+//! factorisations avoid split-update nondeterminism; the sweep also solves
+//! independent frequencies in parallel.
 
 mod check;
 mod columns;
@@ -54,5 +55,7 @@ mod pattern;
 
 pub use columns::SparseColumns;
 pub use error::SparseError;
-pub use factor::{Factorization, SymbolicAnalysis};
+pub use factor::{
+    Factorization, LentPool, SymbolicAnalysis, current_pool, with_lent_threads, with_pool,
+};
 pub use pattern::{SymMatrix, SymPattern};

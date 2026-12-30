@@ -103,8 +103,12 @@ impl Interval {
         let ends = [c.z[self.k].norm(), c.z[self.k + 1].norm()];
         let db = |a: f64, b: f64| 20.0 * (a / b).log10();
         let unsure = near.iter().zip(&other).map(|(p, q)| {
+            let diff = (p - q).norm();
+            if diff == 0.0 {
+                return 0.0;
+            }
             let size = p.norm().max(q.norm()).max(ends[0].min(ends[1]));
-            let e = (p - q).norm() / size;
+            let e = diff / size;
             if e.is_finite() { e / AGREE } else { f64::MAX }
         });
         let unsure = self.highest(unsure);
@@ -146,13 +150,17 @@ fn part(i: usize) -> f64 {
 fn interpolant(f: &[f64], z: &[Complex64], at: &[f64]) -> Vec<Complex64> {
     let (n, between) = (f.len(), f.len() / 2);
     let split = |i: usize, j: usize| (z[2 * i + 1] - z[2 * j]) / (f[2 * i + 1] - f[2 * j]);
-    let slopes = Mat::<Complex64>::from_fn(between, n - between, split);
+    let mut slopes = Mat::<Complex64>::from_fn(between, n - between, split);
     let size = slopes.norm_max();
     if size == 0.0 {
         return vec![z[0]; at.len()];
     }
-    let scaled = Mat::<Complex64>::from_fn(between, n - between, |i, j| slopes[(i, j)] / size);
-    let Ok(svd) = scaled.svd() else {
+    for j in 0..(n - between) {
+        for i in 0..between {
+            slopes[(i, j)] /= size;
+        }
+    }
+    let Ok(svd) = slopes.svd() else {
         return vec![Complex64::new(f64::NAN, 0.0); at.len()];
     };
     if n > 3 && svd.S()[between - 1].norm() < SIMPLER * svd.S()[0].norm() {
@@ -234,6 +242,8 @@ mod tests {
         assert_eq!(resolved(&plain, true).0.len(), 210);
         let flat = resolved(&|_| Complex64::new(2.0, 0.0), true);
         assert_eq!(flat.0.len(), 210);
+        let zero = resolved(&|_| Complex64::new(0.0, 0.0), false);
+        assert_eq!(zero.0.len(), 210);
     }
 
     #[test]

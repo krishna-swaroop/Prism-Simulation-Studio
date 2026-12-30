@@ -50,31 +50,31 @@ pub struct SectionNet {
     pub adapters: Vec<Adapt>,
 }
 
-/// Node keys before the coarse merges.
+/// Node keys before the coarse merges (compact to reduce HashMap footprint).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Key {
-    Centre(usize, usize),
-    Side(usize, usize, usize),
-    Edge(usize, usize, usize),
-    Behind(usize, usize),
+    Centre(u32, u16),
+    Side(u32, u16, u8),
+    Edge(u32, u16, u8),
+    Behind(u32, u32),
     /// A tree node that is no emitter: its side and edge nodes.
-    NodeSide(usize, usize, usize),
-    NodeEdge(usize, usize, usize),
+    NodeSide(u32, u16, u8),
+    NodeEdge(u32, u16, u8),
 }
 
 #[derive(Default)]
 struct Ids {
     map: HashMap<Key, u32>,
-    layer: Vec<usize>,
+    next: u32,
 }
 
 impl Ids {
-    fn get(&mut self, k: Key, layer: usize) -> u32 {
+    fn get(&mut self, k: Key) -> u32 {
         if let Some(&x) = self.map.get(&k) {
             return x;
         }
-        let x = self.layer.len() as u32;
-        self.layer.push(layer);
+        let x = self.next;
+        self.next += 1;
         self.map.insert(k, x);
         x
     }
@@ -132,12 +132,21 @@ type Sections = (Vec<Shunt>, Vec<Arm>, Vec<Adapt>);
 
 fn sections(x: &Input, ids: &mut Ids) -> Result<Sections, PolyError> {
     let (mut shunts, mut arms, mut adapters) = (Vec::new(), Vec::new(), Vec::new());
+    let port_index = crate::adapter::PortIndex::new(x.layers, x.barrels);
+    let mut layer_r = vec![0.0f64; x.layers.len()];
     for (e, cavs) in x.em.cavities.iter().enumerate() {
+        if cavs.is_empty() {
+            continue;
+        }
         let cell = x.em.cells[e];
+        port_index.fill_cell(cell, &mut layer_r);
         for cav in cavs {
             let (t, b) = (cav.upper, cav.lower);
-            let (top, bottom) = (ids.get(Key::Centre(e, t), t), ids.get(Key::Centre(e, b), b));
-            let r1 = crate::adapter::port_radius(x.layers, x.barrels, cell, [t, b]);
+            let (top, bottom) = (
+                ids.get(Key::Centre(e as u32, t as u16)),
+                ids.get(Key::Centre(e as u32, b as u16)),
+            );
+            let r1 = layer_r.get(t).copied().unwrap_or(0.0).max(layer_r.get(b).copied().unwrap_or(0.0));
             let bracket = if r1 > 0.0 {
                 // `r2`: from the overlap less the layers between
                 (cav.r2 / r1).ln() / std::f64::consts::TAU - crate::solve::ADAPTER_SECTION
@@ -145,7 +154,7 @@ fn sections(x: &Input, ids: &mut Ids) -> Result<Sections, PolyError> {
                 0.0
             };
             let p5 = (bracket > crate::solve::ADAPTER_MIN).then(|| {
-                let p5 = ids.get(Key::Behind(e, shunts.len()), t);
+                let p5 = ids.get(Key::Behind(e as u32, shunts.len() as u32));
                 adapters.push(Adapt {
                     nodes: [p5, top],
                     layers: [t, b],
@@ -157,8 +166,8 @@ fn sections(x: &Input, ids: &mut Ids) -> Result<Sections, PolyError> {
                 let half = half_of(cell, side, cav);
                 arms.push(Arm {
                     nodes: [
-                        ids.get(Key::Side(e, t, side), t),
-                        ids.get(Key::Side(e, b, side), b),
+                        ids.get(Key::Side(e as u32, t as u16, side as u8)),
+                        ids.get(Key::Side(e as u32, b as u16, side as u8)),
                         p5.unwrap_or(top),
                         bottom,
                     ],
@@ -213,7 +222,7 @@ fn join_owners(
     } else {
         (ox, sd)
     };
-    let edge = ids.get(Key::Edge(d, l, ds), l);
+    let edge = ids.get(Key::Edge(d as u32, l as u16, ds as u8));
     // every join, a distant plane's or a real layer's, needs the
     // owners' metal to reach the shared side in both (the touch
     // flags)
@@ -226,10 +235,10 @@ fn join_owners(
         [crate::distant::ABOVE, crate::distant::BELOW].contains(&x.layers[l].net.as_str());
     for (z, zs) in [(ox, sd), (oy, sd + 2)] {
         if perfect {
-            out.ties.push([ids.get(Key::Side(z, l, zs), l), edge]);
+            out.ties.push([ids.get(Key::Side(z as u32, l as u16, zs as u8)), edge]);
         } else if let Some(k) = plane_factor(x.em.cells[z], zs, l) {
             out.laterals.push(Lateral {
-                nodes: [ids.get(Key::Side(z, l, zs), l), edge],
+                nodes: [ids.get(Key::Side(z as u32, l as u16, zs as u8)), edge],
                 layer: l,
                 k,
             });
@@ -241,7 +250,7 @@ fn join_owners(
 /// merges tie.
 fn joins(x: &Input, ids: &mut Ids, nb: &[(usize, usize, usize, f64)]) -> Joins {
     let mut out = Joins::default();
-    let mut seen: HashSet<(usize, usize, usize)> = HashSet::new();
+    let mut seen: HashSet<(u32, u32, u16)> = HashSet::new();
     for &(a, sd, b, _) in nb {
         let (ca, cb) = (&x.cells.leaves[a], &x.cells.leaves[b]);
         for (l, (ra, rb)) in ca.copper.iter().zip(&cb.copper).enumerate() {
@@ -250,7 +259,7 @@ fn joins(x: &Input, ids: &mut Ids, nb: &[(usize, usize, usize, f64)]) -> Joins {
             }
             let (ox, oy) = (owner(x, a, l), owner(x, b, l));
             // one owner's interior sides are the coarsened cells' shorts
-            if ox != oy && seen.insert((ox, oy, l)) {
+            if ox != oy && seen.insert((ox as u32, oy as u32, l as u16)) {
                 join_owners(x, ids, (l, sd), (ox, oy), &mut out);
             }
         }
@@ -279,7 +288,7 @@ fn leaf_nodes(x: &Input, ids: &mut Ids) -> HashMap<(usize, usize), u32> {
     for (k, c) in x.cells.leaves.iter().enumerate() {
         for l in (0..c.copper.len()).filter(|&l| !c.copper[l].is_empty()) {
             let e = contact_owner(x, k, l);
-            out.insert((k, l), ids.get(Key::Centre(e, l), l));
+            out.insert((k, l), ids.get(Key::Centre(e as u32, l as u16)));
         }
     }
     out
@@ -297,7 +306,7 @@ struct Merged {
 
 impl Merged {
     fn new(ids: &Ids, ties: &[[u32; 2]]) -> Self {
-        let mut uf: Vec<u32> = (0..ids.layer.len() as u32).collect();
+        let mut uf: Vec<u32> = (0..ids.next).collect();
         for &[p, q] in ties {
             let (a, b) = (find(&mut uf, p), find(&mut uf, q));
             uf[a.max(b) as usize] = a.min(b);
@@ -332,10 +341,12 @@ pub(crate) fn build(x: &Input) -> Result<Built, PolyError> {
         laterals: mut joins,
         mut ties,
     } = joins(x, &mut ids, &nb);
+    drop(nb);
     ties.extend(coarsened::shorts(x, &mut ids));
-    let leaf_node = leaf_nodes(x, &mut ids);
+    let mut node = leaf_nodes(x, &mut ids);
     // the coarse merges: exact node unions
     let mut merged = Merged::new(&ids, &ties);
+    drop(ties);
     let mut m = |v: u32| merged.of(v);
     for s in &mut shunts {
         s.nodes = s.nodes.map(&mut m);
@@ -346,17 +357,20 @@ pub(crate) fn build(x: &Input) -> Result<Built, PolyError> {
         .iter_mut()
         .for_each(|a| a.nodes = a.nodes.map(&mut m));
     joins.iter_mut().for_each(|j| j.nodes = j.nodes.map(&mut m));
-    let node = leaf_node.into_iter().map(|(k, v)| (k, m(v))).collect();
+    for v in node.values_mut() {
+        *v = m(*v);
+    }
     let node4 = ids
         .map
-        .iter()
-        .filter_map(|(k, &v)| match *k {
-            Key::Centre(e, l) => Some(((e, l), m(v))),
+        .into_iter()
+        .filter_map(|(k, v)| match k {
+            Key::Centre(e, l) => Some(((e as usize, l as usize), m(v))),
             _ => None,
         })
         .collect();
-    let n = x.cells.leaves.len();
     let nodes = merged.nodes;
+    drop(merged);
+    let n = x.cells.leaves.len();
     let net = SectionNet {
         node4,
         emitted: x

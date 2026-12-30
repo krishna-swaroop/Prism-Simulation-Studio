@@ -76,6 +76,27 @@ fn a_run_reports_its_stages_and_every_frequency() {
     assert!(o.validity_hz.is_finite() && o.validity_hz > 1e9);
 }
 
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "the engine is too slow unoptimised: use --release"
+)]
+fn descending_frequencies_across_short_states_keep_every_point() {
+    let mut asc = setup("").unwrap();
+    asc.freqs = vec![1e3, 1e9];
+    asc.resolve = false;
+    let mut desc = asc.clone();
+    desc.freqs = vec![1e9, 1e3];
+    let oa = api::run(&bundle(), &asc, &Options::default(), &()).unwrap();
+    let od = api::run(&bundle(), &desc, &Options::default(), &()).unwrap();
+    assert_eq!(od.freqs, [1e9, 1e3]);
+    assert_eq!(od.z.len(), 2);
+    assert_eq!(od.z[0][0].re.to_bits(), oa.z[1][0].re.to_bits());
+    assert_eq!(od.z[0][0].im.to_bits(), oa.z[1][0].im.to_bits());
+    assert_eq!(od.z[1][0].re.to_bits(), oa.z[0][0].re.to_bits());
+    assert_eq!(od.z[1][0].im.to_bits(), oa.z[0][0].im.to_bits());
+}
+
 /// The rail's own impedance on `points` from 100 MHz to 10 GHz: the
 /// frequencies and `|Z|`.
 fn bare(points: u32, resolve: bool) -> Result<(Vec<f64>, Vec<f64>), String> {

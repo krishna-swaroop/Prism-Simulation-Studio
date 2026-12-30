@@ -29,7 +29,7 @@ const DIRECT_TOL: f64 = 1e-6;
 
 /// And below this in ohms, at the largest `|Zii|`: fitting parts takes
 /// milliohms out of a bare board's kilohms.
-const DIRECT_OHM: f64 = 1e-5;
+pub(crate) const DIRECT_OHM: f64 = 1e-5;
 
 /// The adjoint estimate is kept when every entry of its correction `xᵀr` is
 /// below this fraction of `sqrt(|Zii| · |Zjj|)`. The term it drops,
@@ -145,6 +145,94 @@ fn direct(
     Ok((z, (found - exact).norm()))
 }
 
+/// Accumulates `-A x` into 4-column double-double `sums` in one matrix scan.
+fn accum_block4(a: &SymMatrix, x: &[Complex64], c0: usize, sums: &mut [[Sum; 4]]) {
+    let n = a.n();
+    let pat = a.pattern();
+    let (ptr, rows, values) = (pat.col_ptr(), pat.row_idx(), a.values());
+    let x0 = &x[c0 * n..(c0 + 1) * n];
+    let x1 = &x[(c0 + 1) * n..(c0 + 2) * n];
+    let x2 = &x[(c0 + 2) * n..(c0 + 3) * n];
+    let x3 = &x[(c0 + 3) * n..(c0 + 4) * n];
+    for j in 0..n {
+        let (xj0, xj1, xj2, xj3) = (x0[j], x1[j], x2[j], x3[j]);
+        let mut sj = sums[j];
+        for slot in ptr[j]..ptr[j + 1] {
+            let (i, v) = (rows[slot], values[slot]);
+            if i == j {
+                sj[0].subtract_prod(v, xj0);
+                sj[1].subtract_prod(v, xj1);
+                sj[2].subtract_prod(v, xj2);
+                sj[3].subtract_prod(v, xj3);
+            } else {
+                let si = &mut sums[i];
+                si[0].subtract_prod(v, xj0);
+                si[1].subtract_prod(v, xj1);
+                si[2].subtract_prod(v, xj2);
+                si[3].subtract_prod(v, xj3);
+                sj[0].subtract_prod(v, x0[i]);
+                sj[1].subtract_prod(v, x1[i]);
+                sj[2].subtract_prod(v, x2[i]);
+                sj[3].subtract_prod(v, x3[i]);
+            }
+        }
+        sums[j] = sj;
+    }
+}
+
+/// Accumulates `-A x` into `m < 4` trailing columns in one matrix scan.
+fn accum_tail(a: &SymMatrix, x: &[Complex64], (c0, m): (usize, usize), sums: &mut [[Sum; 4]]) {
+    let n = a.n();
+    let pat = a.pattern();
+    let (ptr, rows, values) = (pat.col_ptr(), pat.row_idx(), a.values());
+    for j in 0..n {
+        for slot in ptr[j]..ptr[j + 1] {
+            let (i, v) = (rows[slot], values[slot]);
+            for k in 0..m {
+                let xk = &x[(c0 + k) * n..(c0 + k + 1) * n];
+                sums[i][k].subtract_prod(v, xk[j]);
+                if i != j {
+                    sums[j][k].subtract_prod(v, xk[i]);
+                }
+            }
+        }
+    }
+}
+
+/// `b − A x` for all columns in blocks of 4, scanning `a` once per block
+/// and seeding directly from sparse `b` (bit-identical to per-column `residual`).
+fn residual_many(a: &SymMatrix, x: &[Complex64], b: &SparseColumns, r: &mut [Complex64]) {
+    const BLK: usize = 4;
+    let (n, p) = (a.n(), b.ncols());
+    let mut sums = vec![[Sum::default(); BLK]; n];
+    let mut c0 = 0;
+    while c0 < p {
+        let m = (p - c0).min(BLK);
+        for s in &mut sums {
+            s[..m].fill(Sum::default());
+        }
+        for (k, col) in (c0..c0 + m).enumerate() {
+            let (b_rows, b_vals) = b.column(col);
+            for (&row, &val) in b_rows.iter().zip(b_vals) {
+                sums[row][k].0.add(val.re);
+                sums[row][k].1.add(val.im);
+            }
+        }
+        if m == BLK {
+            accum_block4(a, x, c0, &mut sums);
+        } else {
+            accum_tail(a, x, (c0, m), &mut sums);
+        }
+        for k in 0..m {
+            let dst = &mut r[(c0 + k) * n..(c0 + k + 1) * n];
+            for (d, s) in dst.iter_mut().zip(&sums) {
+                *d = Complex64::new(s[k].0.value(), s[k].1.value());
+            }
+        }
+        c0 += m;
+    }
+}
+
 /// `Z` by the adjoint estimate `Bᵀx + xᵀr`, symmetrised, the solutions
 /// corrected by `A⁻¹r` until its correction term is within [`ADJOINT_TOL`]
 /// or grows (the estimate before is then the result).
@@ -154,25 +242,38 @@ fn refined(
     b: &SparseColumns,
 ) -> Result<Vec<Complex64>, SparseError> {
     let (n, p) = (a.n(), b.ncols());
-    let rhs = b.to_dense();
-    let mut x = f.solve(&rhs, p)?;
+    let mut buf = b.to_dense();
+    let mut x = f.solve(&buf, p)?;
+    let mut c_mat = faer::Mat::<Complex64>::zeros(p, p);
     let mut best: Option<(f64, Vec<Complex64>)> = None;
     for _ in 0..=MAX_CORRECTIONS {
-        let columns = x.chunks(n).zip(rhs.chunks(n));
-        let r: Vec<Complex64> = columns.flat_map(|(x, b)| residual(a, x, b)).collect();
-        let c = |i: usize, j: usize| dot(&x[i * n..][..n], &r[j * n..][..n]);
-        let c: Vec<Complex64> = (0..p * p).map(|k| c(k / p, k % p)).collect();
+        residual_many(a, &x, b, &mut buf);
+        let x_mat = faer::MatRef::from_column_major_slice(&x, n, p);
+        let r_mat = faer::MatRef::from_column_major_slice(&buf, n, p);
+        faer::linalg::matmul::matmul(
+            c_mat.as_mut(),
+            faer::Accum::Replace,
+            x_mat.transpose(),
+            r_mat,
+            Complex64::new(1.0, 0.0),
+            faer::Par::Seq,
+        );
         let plain = b.transpose_times(&x, p);
-        let half = |i: usize, j: usize| (plain[i * p + j] + c[i * p + j]) * 0.5;
+        let half = |i: usize, j: usize| (plain[i * p + j] + c_mat[(i, j)]) * 0.5;
         let z: Vec<Complex64> = (0..p * p)
             .map(|k| half(k / p, k % p) + half(k % p, k / p))
             .collect();
         let size = |i: usize| z[i * p + i].norm();
-        let part = |(k, c): (usize, &Complex64)| match c.norm() {
-            0.0 => 0.0,
-            c => c / (size(k / p) * size(k % p)).sqrt(),
-        };
-        let worst = c.iter().enumerate().map(part).fold(0.0, f64::max);
+        let mut worst = 0.0f64;
+        for i in 0..p {
+            let si = size(i);
+            for j in 0..p {
+                let cn = c_mat[(i, j)].norm();
+                if cn != 0.0 {
+                    worst = worst.max(cn / (si * size(j)).sqrt());
+                }
+            }
+        }
         if best.as_ref().is_some_and(|b| worst >= b.0) {
             break;
         }
@@ -180,10 +281,26 @@ fn refined(
         if worst <= ADJOINT_TOL {
             break;
         }
-        let dx = f.solve(&r, p)?;
+        let dx = f.solve(&buf, p)?;
         x.iter_mut().zip(dx).for_each(|(x, d)| *x += d);
     }
     Ok(best.map(|b| b.1).unwrap_or_default())
+}
+
+/// Returns `Some((Z, error))` when the fast direct `port_matrix` passes the
+/// accuracy check, or `None` when iterative refinement would be needed.
+pub(crate) fn port_matrix_direct(
+    f: &Factorization,
+    a: &SymMatrix,
+    b: &SparseColumns,
+) -> Result<Option<(Vec<Complex64>, f64)>, SparseError> {
+    let (z, error) = direct(f, a, b)?;
+    let own = (0..b.ncols()).map(|i| z[i * (b.ncols() + 1)].norm());
+    if error <= DIRECT_TOL && error * own.fold(0.0, f64::max) <= DIRECT_OHM {
+        Ok(Some((z, error)))
+    } else {
+        Ok(None)
+    }
 }
 
 /// The port matrix `Bᵀ A⁻¹ B` (row-major `p × p`), `f` the factor of `a`.
@@ -195,9 +312,7 @@ pub(crate) fn port_matrix(
     a: &SymMatrix,
     b: &SparseColumns,
 ) -> Result<Vec<Complex64>, SparseError> {
-    let (z, error) = direct(f, a, b)?;
-    let own = (0..b.ncols()).map(|i| z[i * (b.ncols() + 1)].norm());
-    if error <= DIRECT_TOL && error * own.fold(0.0, f64::max) <= DIRECT_OHM {
+    if let Some((z, _)) = port_matrix_direct(f, a, b)? {
         return Ok(z);
     }
     refined(f, a, b)
@@ -232,6 +347,51 @@ mod tests {
             let z = z.unwrap();
             assert!((z[0] - want[0]).norm() < 1e-12 * want[0].norm());
             assert!((z[1] - want[1]).norm() < 1e-12 * want[1].norm());
+        }
+    }
+
+    #[test]
+    fn residual_many_is_bit_identical_to_per_column_residual() {
+        let c = |re: f64, im: f64| Complex64::new(re, im);
+        let n = 12;
+        let mut entries = Vec::new();
+        for i in 0..n {
+            if i + 1 < n {
+                entries.push((i, i + 1));
+            }
+            if i + 3 < n {
+                entries.push((i, i + 3));
+            }
+        }
+        let pattern = Arc::new(SymPattern::from_entries(n, entries).unwrap());
+        let mut a = SymMatrix::zeros(Arc::clone(&pattern));
+        for i in 0..n {
+            a.add(i, i, c(2.5 + i as f64 * 0.1, -0.3 * i as f64)).unwrap();
+            if i + 1 < n {
+                a.add(i, i + 1, c(-0.7, 0.15)).unwrap();
+            }
+            if i + 3 < n {
+                a.add(i, i + 3, c(-0.2, -0.05)).unwrap();
+            }
+        }
+        for p in [1usize, 3, 4, 7] {
+            let cols: Vec<Vec<(usize, Complex64)>> = (0..p)
+                .map(|k| vec![(k % n, c(1.0, 0.25 * k as f64)), ((k * 3 + 1) % n, c(-0.5, 0.1))])
+                .collect();
+            let b = SparseColumns::new(n, &cols).unwrap();
+            let b_dense = b.to_dense();
+            let x: Vec<Complex64> = (0..n * p)
+                .map(|k| c((k as f64 * 0.37).sin(), (k as f64 * 0.71).cos()))
+                .collect();
+            let mut many = vec![ZERO; n * p];
+            residual_many(&a, &x, &b, &mut many);
+            for col in 0..p {
+                let single = residual(&a, &x[col * n..(col + 1) * n], &b_dense[col * n..(col + 1) * n]);
+                for (got, want) in many[col * n..(col + 1) * n].iter().zip(&single) {
+                    assert_eq!(got.re.to_bits(), want.re.to_bits());
+                    assert_eq!(got.im.to_bits(), want.im.to_bits());
+                }
+            }
         }
     }
 }

@@ -285,6 +285,7 @@ impl Metal {
             .filter(|n| n.role == Role::Add)
             .map(|n| n.class)
             .collect();
+        classes.sort_unstable();
         classes.dedup();
         classes.into_iter().any(|class| {
             let add = gather(Role::Add, class);

@@ -15,20 +15,22 @@
 use super::{Net, Val, find, join};
 use std::collections::HashMap;
 
-/// The branches of each kind the grounding sees: every one, and those that
-/// conduct at DC.
-fn pairs(n: &Net, twos: &[([u32; 4], Val)]) -> (Vec<[u32; 2]>, Vec<[u32; 2]>) {
-    let mut all = Vec::new();
-    let mut dc = Vec::new();
-    for o in n.ones.iter().filter(|o| o.live && o.t[0] != o.t[1]) {
-        all.push(o.t);
-        if o.v.conducts(&n.dc) {
-            dc.push(o.t);
+/// Streams every kept branch directly into `uf`, `d`, and (if DC-conducting) `gal`.
+fn accumulate(n: &Net, twos: &[([u32; 4], Val)], uf: &mut [u32], gal: &mut [u32], d: &mut [u32]) {
+    let mut add = |a: u32, b: u32, dc: bool| {
+        join(uf, a, b);
+        d[a as usize] += 1;
+        d[b as usize] += 1;
+        if dc {
+            join(gal, a, b);
         }
+    };
+    for o in n.ones.iter().filter(|o| o.live && o.t[0] != o.t[1]) {
+        add(o.t[0], o.t[1], o.v.conducts(&n.dc));
     }
     for (t, _) in twos {
-        all.push([t[0], t[1]]);
-        all.push([t[2], t[3]]);
+        add(t[0], t[1], false);
+        add(t[2], t[3], false);
     }
     // a via's string conducts between its steps' nodes; a port's does not
     let mut via = vec![false; n.posts.len()];
@@ -40,12 +42,8 @@ fn pairs(n: &Net, twos: &[([u32; 4], Val)]) -> (Vec<[u32; 2]>, Vec<[u32; 2]>) {
         }
     }
     for s in n.steps.iter().filter(|s| s.live) {
-        all.push(s.t);
-        if via.get(s.post).copied().unwrap_or(false) {
-            dc.push(s.t);
-        }
+        add(s.t[0], s.t[1], via.get(s.post).copied().unwrap_or(false));
     }
-    (all, dc)
 }
 
 /// Per component root, its reference: the node of most branches (ties:
@@ -91,18 +89,10 @@ fn largest_pieces(uf: &mut [u32], gal: &mut [u32], d: &[u32]) -> HashMap<u32, u3
 /// unknowns.
 pub(super) fn references(n: &Net, twos: &[([u32; 4], Val)]) -> (Vec<u32>, usize) {
     let nodes = n.nodes();
-    let (all, dc) = pairs(n, twos);
     let mut uf: Vec<u32> = (0..nodes as u32).collect();
-    let mut d = vec![0u32; nodes];
-    for &[a, b] in &all {
-        join(&mut uf, a, b);
-        d[a as usize] += 1;
-        d[b as usize] += 1;
-    }
     let mut gal: Vec<u32> = (0..nodes as u32).collect();
-    for &[a, b] in &dc {
-        join(&mut gal, a, b);
-    }
+    let mut d = vec![0u32; nodes];
+    accumulate(n, twos, &mut uf, &mut gal, &mut d);
     let piece = largest_pieces(&mut uf, &mut gal, &d);
     let best = most_branches(&mut uf, &d, &mut |r, v| {
         piece.get(&r) == Some(&find(&mut gal, v))

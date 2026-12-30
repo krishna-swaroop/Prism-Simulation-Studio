@@ -34,13 +34,13 @@ pub(crate) struct Offsets {
     common: Option<Commons>,
 }
 
-/// The common voltages: per node its piece of copper (`u32::MAX`: joined
-/// to the reference), and per piece its voltage as nodes whose unknowns
-/// are common voltages, with their coefficients.
+/// The common voltages: per node its dense piece id (`u32::MAX`: joined
+/// to the reference), and per dense piece id its voltage as nodes whose
+/// unknowns are common voltages, with their coefficients.
 #[derive(Clone)]
 struct Commons {
     piece: Vec<u32>,
-    voltage: BTreeMap<u32, Vec<(u32, f64)>>,
+    voltage: Vec<Vec<(u32, f64)>>,
 }
 
 impl Offsets {
@@ -96,21 +96,24 @@ impl Offsets {
                 first.entry(p).or_insert(n as u32);
             }
         }
+        let mut dense_of: std::collections::HashMap<u32, u32> =
+            std::collections::HashMap::with_capacity(first.len());
+        let mut voltage: Vec<Vec<(u32, f64)>> = Vec::with_capacity(first.len());
         let node = |&(p, s): &(u32, f64)| Some((*first.get(&p)?, s));
-        let voltage = first
-            .keys()
-            .map(|&p| {
-                let own = vec![(p, 1.0)];
-                let on = f.given.get(&p).unwrap_or(&own);
-                (p, on.iter().filter_map(node).collect())
-            })
+        for &p in first.keys() {
+            let own = vec![(p, 1.0)];
+            let on = f.given.get(&p).unwrap_or(&own);
+            dense_of.insert(p, voltage.len() as u32);
+            voltage.push(on.iter().filter_map(node).collect());
+        }
+        let piece: Vec<u32> = f
+            .piece
+            .into_iter()
+            .map(|p| dense_of.get(&p).copied().unwrap_or(u32::MAX))
             .collect();
         Self {
             root: self.root,
-            common: Some(Commons {
-                piece: f.piece,
-                voltage,
-            }),
+            common: Some(Commons { piece, voltage }),
         }
     }
 
@@ -125,25 +128,41 @@ impl Offsets {
     /// by node. The coefficients are small integers, so the merge is
     /// exact.
     pub(crate) fn expand(&self, terms: &[(u32, f64)]) -> Vec<(u32, f64)> {
-        let mut acc: BTreeMap<u32, f64> = BTreeMap::new();
+        let mut acc: Vec<(u32, f64)> = Vec::with_capacity(terms.len() * 2);
+        let add = |buf: &mut Vec<(u32, f64)>, k: u32, v: f64| {
+            if let Some(e) = buf.iter_mut().find(|e| e.0 == k) {
+                e.1 += v;
+            } else {
+                buf.push((k, v));
+            }
+        };
         for &(n, s) in terms {
-            *acc.entry(n).or_default() += s;
+            add(&mut acc, n, s);
             if let Some(&r) = self.root.get(n as usize).filter(|&&r| r != u32::MAX) {
-                *acc.entry(r).or_default() += s;
+                add(&mut acc, r, s);
             }
         }
         if let Some(c) = &self.common {
             // a common voltage's node carries it alone, not a node's own
-            let mut sums: BTreeMap<u32, f64> = BTreeMap::new();
+            let mut sums: Vec<(u32, f64)> = Vec::new();
             for &(n, s) in terms {
-                let on = c.piece.get(n as usize).and_then(|p| c.voltage.get(p));
-                for &(u, k) in on.into_iter().flatten() {
-                    *sums.entry(u).or_default() += s * k;
+                if let Some(&p) = c.piece.get(n as usize).filter(|&&p| p != u32::MAX) {
+                    for &(u, k) in &c.voltage[p as usize] {
+                        add(&mut sums, u, s * k);
+                    }
                 }
             }
-            acc.extend(sums);
+            for (u, v) in sums {
+                if let Some(e) = acc.iter_mut().find(|e| e.0 == u) {
+                    e.1 = v;
+                } else {
+                    acc.push((u, v));
+                }
+            }
         }
-        acc.into_iter().filter(|e| e.1 != 0.0).collect()
+        acc.retain(|e| e.1 != 0.0);
+        acc.sort_unstable_by_key(|e| e.0);
+        acc
     }
 }
 

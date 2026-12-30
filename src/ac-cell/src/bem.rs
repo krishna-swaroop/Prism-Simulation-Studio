@@ -18,7 +18,29 @@ use crate::policy::{BEM_CLEANUP, BEM_OUTLINE, BEM_PANEL};
 use board_model::poly::{Pt, Rect, Region};
 use std::collections::HashMap;
 use std::f64::consts::{LN_2, TAU};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{LazyLock, Mutex};
+
+/// Identity hasher for already-avalanched 128-bit `Digest` keys.
+#[derive(Default)]
+struct DigestHasher(u64);
+
+impl Hasher for DigestHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(*b);
+        }
+    }
+    fn write_u128(&mut self, i: u128) {
+        self.0 = i as u64 ^ (i >> 64) as u64;
+    }
+}
+
+type DigestMap = HashMap<u128, f64, BuildHasherDefault<DigestHasher>>;
+const CACHE_SHARDS: usize = 64;
 
 /// Which way a half-cell carries current: along x or along y.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,15 +90,11 @@ fn signed_area(ring: &[Pt]) -> f64 {
         / 2.0
 }
 
-/// `ring` running counter-clockwise when `ccw`, else clockwise; a
-/// reversed ring keeps its first point.
-fn turned(ring: &[Pt], ccw: bool) -> Vec<Pt> {
-    if (signed_area(ring) > 0.0) == ccw || ring.is_empty() {
-        ring.to_vec()
-    } else {
-        std::iter::once(ring[0])
-            .chain(ring[1..].iter().rev().copied())
-            .collect()
+/// Reverses `ring` in place when its orientation differs from `ccw`,
+/// keeping its first point.
+fn turn_in_place(ring: &mut [Pt], ccw: bool) {
+    if !ring.is_empty() && (signed_area(ring) > 0.0) != ccw {
+        ring[1..].reverse();
     }
 }
 
@@ -93,18 +111,56 @@ fn contact_group(p: Pt, q: Pt, b: &Rect, side: usize) -> Option<u8> {
 
 /// Whether `edges` hold both contact groups.
 fn touches_both(edges: &[(usize, usize, Option<u8>)]) -> bool {
-    [0, 1].iter().all(|&g| edges.iter().any(|e| e.2 == Some(g)))
+    let (mut has0, mut has1) = (false, false);
+    for e in edges {
+        match e.2 {
+            Some(0) => has0 = true,
+            Some(1) => has1 = true,
+            _ => {}
+        }
+        if has0 && has1 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether an outer ring reaches both contact lines of `b` along `side`.
+fn outer_spans_contacts(ring: &[Pt], b: &Rect, side: usize) -> bool {
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    if side.is_multiple_of(2) {
+        for p in ring {
+            lo = lo.min(p[0]);
+            hi = hi.max(p[0]);
+        }
+        lo <= b.min_x && hi >= b.max_x
+    } else {
+        for p in ring {
+            lo = lo.min(p[1]);
+            hi = hi.max(p[1]);
+        }
+        lo <= b.min_y && hi >= b.max_y
+    }
 }
 
 /// Adds the contour `ring` (nm): its points with the closing one (in
 /// metres) and its edges in their contact groups.
 fn add_contour(m: &mut Mesh, ring: &[Pt], b: &Rect, side: usize) {
+    let n = ring.len();
+    if n == 0 {
+        return;
+    }
     let base = m.v.len();
-    let closed: Vec<Pt> = ring.iter().chain(ring.first()).copied().collect();
-    m.v.extend(closed.iter().map(|q| [q[0] * 1e-9, q[1] * 1e-9]));
-    for (i, w) in closed.windows(2).enumerate() {
-        let group = contact_group(w[0], w[1], b, side);
-        m.e.push((base + i, base + i + 1, group));
+    m.v.reserve(n + 1);
+    for p in ring {
+        m.v.push([p[0] * 1e-9, p[1] * 1e-9]);
+    }
+    m.v.push([ring[0][0] * 1e-9, ring[0][1] * 1e-9]);
+    m.e.reserve(n);
+    for i in 0..n {
+        let p = ring[i];
+        let q = ring[(i + 1) % n];
+        m.e.push((base + i, base + i + 1, contact_group(p, q, b, side)));
     }
 }
 
@@ -116,17 +172,23 @@ fn add_contour(m: &mut Mesh, ring: &[Pt], b: &Rect, side: usize) {
 fn mesh(region: &Region, b: &Rect, side: usize, (floor, tol): (f64, f64)) -> Option<Mesh> {
     let mut m = Mesh::default();
     for poly in region {
+        let Some(outer) = poly.first() else {
+            continue;
+        };
+        if outer.is_empty()
+            || signed_area(outer).abs() <= floor
+            || !outer_spans_contacts(outer, b, side)
+        {
+            continue;
+        }
         let (nv, ne) = (m.v.len(), m.e.len());
         for (k, ring) in poly.iter().enumerate() {
-            if ring.is_empty() || signed_area(ring).abs() <= floor {
+            if ring.is_empty() || (k > 0 && signed_area(ring).abs() <= floor) {
                 continue;
             }
-            add_contour(
-                &mut m,
-                &turned(&crate::tidy::simplify(ring, b, tol), k == 0),
-                b,
-                side,
-            );
+            let mut simp = crate::tidy::simplify(ring, b, tol);
+            turn_in_place(&mut simp, k == 0);
+            add_contour(&mut m, &simp, b, side);
         }
         if !touches_both(&m.e[ne..]) {
             m.v.truncate(nv);
@@ -164,6 +226,15 @@ fn refine(m: Mesh, sp: f64) -> Mesh {
 /// Edges shorter than `eps` (strict) dropped, their ends joined: every
 /// vertex of a joined set becomes the set's lowest-numbered one.
 fn drop_short(m: Mesh, eps: f64) -> Mesh {
+    let eps2 = eps * eps;
+    let has_short = m.e.iter().any(|&(i, j, _)| {
+        let dx = m.v[j][0] - m.v[i][0];
+        let dy = m.v[j][1] - m.v[i][1];
+        dx * dx + dy * dy < eps2
+    });
+    if !has_short {
+        return m;
+    }
     let mut parent: Vec<usize> = (0..m.v.len()).collect();
     fn find(parent: &mut [usize], mut x: usize) -> usize {
         while parent[x] != x {
@@ -193,35 +264,81 @@ fn drop_short(m: Mesh, eps: f64) -> Mesh {
     Mesh { v: m.v, e }
 }
 
-/// The double-layer and single-layer integrals of the panel `a → b` at
-/// `x`, `−∫ ∂G/∂n` and `∫ G` with `G = −ln r / 2π`, exactly over the
-/// straight panel.
-fn layers(x: Pt, a: Pt, b: Pt) -> (f64, f64) {
-    let d = [b[0] - a[0], b[1] - a[1]];
-    let l = d[0].hypot(d[1]);
-    let t = [d[0] / l, d[1] / l];
-    let r = [a[0] - x[0], a[1] - x[1]];
-    let h = r[0] * t[1] - r[1] * t[0];
-    let s = r[0] * t[0] + r[1] * t[1];
+/// Precomputed per-panel geometry hoisted outside the `O(n²)` collocation loop.
+struct Panel {
+    a: Pt,
+    t: Pt,
+    l: f64,
+    inv_l: f64,
+    inv_l2: f64,
+    ln_l2_l: f64,
+    group: Option<u8>,
+}
+
+/// Double-layer integral `−∫ ∂G/∂n` of `panel` at `x` (free panels need no `ln`).
+#[inline]
+fn double_layer(x: Pt, p: &Panel) -> f64 {
+    let rx = p.a[0] - x[0];
+    let ry = p.a[1] - x[1];
+    let h = rx * p.t[1] - ry * p.t[0];
+    if h == 0.0 {
+        return 0.0;
+    }
+    let s = rx * p.t[0] + ry * p.t[1];
+    let ah = h.abs();
+    let at = (p.l * ah).atan2(ah * ah + s * (s + p.l));
+    -at * h.signum() / TAU
+}
+
+/// Double-layer and single-layer integrals `(−∫ ∂G/∂n, ∫ G)` of `panel` at `x`.
+#[inline]
+fn both_layers(x: Pt, p: &Panel) -> (f64, f64) {
+    let rx = p.a[0] - x[0];
+    let ry = p.a[1] - x[1];
+    let h = rx * p.t[1] - ry * p.t[0];
+    let s = rx * p.t[0] + ry * p.t[1];
     let ah = h.abs();
     let at = if h == 0.0 {
         0.0
     } else {
-        ((s + l) / ah).atan() - (s / ah).atan()
+        (p.l * ah).atan2(ah * ah + s * (s + p.l))
     };
     let double = if h == 0.0 {
         0.0
     } else {
         -at * h.signum() / TAU
     };
-    let rho = (r[0] * r[0] + r[1] * r[1]) / (l * l);
+    let rho = (rx * rx + ry * ry) * p.inv_l2;
     let at_term = if h == 0.0 { 0.0 } else { at * 2.0 * ah };
     let start = if s == 0.0 { 0.0 } else { rho.ln() * s };
     let single = -(at_term
-        + (((2.0 * s / l + 1.0 + rho).ln() * (s + l) - start) - 2.0 * l)
-        + (l * l).ln() * l)
+        + (((2.0 * s * p.inv_l + 1.0 + rho).ln() * (s + p.l) - start) - 2.0 * p.l)
+        + p.ln_l2_l)
         / (2.0 * TAU);
     (double, single)
+}
+
+/// Fills row `i` of the BEM collocation matrix and returns `rhs[i]`.
+fn fill_collocation_row(i: usize, x: Pt, panels: &[Panel], row: &mut [f64]) -> f64 {
+    let mut r = if panels[i].group == Some(0) { 0.5 } else { 0.0 };
+    for (j, p) in panels.iter().enumerate() {
+        if i == j {
+            row[j] = if p.group.is_some() {
+                p.l * (LN_2 + 1.0 - p.l.ln()) / TAU
+            } else {
+                -0.5
+            };
+        } else if let Some(g) = p.group {
+            let (double, single) = both_layers(x, p);
+            row[j] = single;
+            if g == 0 {
+                r += double;
+            }
+        } else {
+            row[j] = -double_layer(x, p);
+        }
+    }
+    r
 }
 
 /// The current into contact group 0 at potential 1, group 1 at 0, of the
@@ -229,39 +346,35 @@ fn layers(x: Pt, a: Pt, b: Pt) -> (f64, f64) {
 /// contact panels; `None` when the system is singular.
 fn admittance(m: &Mesh) -> Option<f64> {
     let n = m.e.len();
-    let ends: Vec<(Pt, Pt)> = m.e.iter().map(|&(i, j, _)| (m.v[i], m.v[j])).collect();
-    let mid: Vec<Pt> = ends
-        .iter()
-        .map(|(a, b)| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0])
-        .collect();
-    let lens: Vec<f64> = ends.iter().map(|&(a, b)| len(a, b)).collect();
+    let mut mid = Vec::with_capacity(n);
+    let mut panels = Vec::with_capacity(n);
+    for &(i, j, group) in &m.e {
+        let (a, b) = (m.v[i], m.v[j]);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let l = dx.hypot(dy);
+        let inv_l = 1.0 / l;
+        mid.push([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]);
+        panels.push(Panel {
+            a,
+            t: [dx * inv_l, dy * inv_l],
+            l,
+            inv_l,
+            inv_l2: inv_l * inv_l,
+            ln_l2_l: (l * l).ln() * l,
+            group,
+        });
+    }
     let mut a = vec![0.0; n * n];
     let mut rhs = vec![0.0; n];
     for (i, &x) in mid.iter().enumerate() {
-        for (j, &(p, q)) in ends.iter().enumerate() {
-            let group = m.e[j].2;
-            if i == j {
-                a[i * n + i] = if group.is_some() {
-                    lens[i] * (LN_2 + 1.0 - lens[i].ln()) / TAU
-                } else {
-                    -0.5
-                };
-                continue;
-            }
-            let (double, single) = layers(x, p, q);
-            a[i * n + j] = if group.is_some() { single } else { -double };
-            if group == Some(0) {
-                rhs[i] += double;
-            }
-        }
-        if m.e[i].2 == Some(0) {
-            rhs[i] += 0.5;
-        }
+        rhs[i] = fill_collocation_row(i, x, &panels, &mut a[i * n..(i + 1) * n]);
     }
     let x = solve(a, rhs, n)?;
-    let y: f64 = (0..n)
-        .filter(|&e| m.e[e].2 == Some(0))
-        .map(|e| lens[e] * x[e])
+    let y: f64 = panels
+        .iter()
+        .zip(&x)
+        .filter(|(p, _)| p.group == Some(0))
+        .map(|(p, &v)| p.l * v)
         .sum();
     y.is_finite().then_some(y)
 }
@@ -314,16 +427,28 @@ fn solve(mut a: Vec<f64>, mut b: Vec<f64>, n: usize) -> Option<Vec<f64>> {
     Some(b)
 }
 
+/// The signed area of an open ring shifted by `(x0, y0)`.
+fn signed_area_shifted(ring: &[Pt], x0: f64, y0: f64) -> f64 {
+    let n = ring.len();
+    (0..n)
+        .map(|i| {
+            let (p, q) = (ring[i], ring[(i + 1) % n]);
+            (p[0] - x0) * (q[1] - y0) - (q[0] - x0) * (p[1] - y0)
+        })
+        .sum::<f64>()
+        / 2.0
+}
+
 /// The conductance of a half-cell its copper covers whole: width over
 /// length, exactly; `None` when it does not.
-fn full(region: &Region, b: &Rect, side: usize) -> Option<f64> {
+fn full(region: &Region, (x0, y0): (f64, f64), b: &Rect, side: usize) -> Option<f64> {
     let [poly] = region.as_slice() else {
         return None;
     };
     let [ring] = poly.as_slice() else {
         return None;
     };
-    if signed_area(ring).abs() < b.area() {
+    if signed_area_shifted(ring, x0, y0).abs() < b.area() {
         return None;
     }
     let (w, h) = (b.max_x - b.min_x, b.max_y - b.min_y);
@@ -340,6 +465,20 @@ pub fn half_cell(region: &Region, half: &Rect, side: usize, floor: f64) -> Optio
     // solved in the half box's own frame (whole nanometres: exact), so the
     // same outline anywhere on the board, or on another layer, solves once
     let (x0, y0) = (half.min_x, half.min_y);
+    let box_ = Rect {
+        min_x: 0.0,
+        min_y: 0.0,
+        max_x: half.max_x - x0,
+        max_y: half.max_y - y0,
+    };
+    if let Some(g) = full(region, (x0, y0), &box_, side) {
+        return Some(g);
+    }
+    let key = cache_key(region, (x0, y0), &box_, (side, floor));
+    let shard = &CACHE[(key as usize) & (CACHE_SHARDS - 1)];
+    if let Some(v) = shard.lock().ok().and_then(|c| c.get(&key).copied()) {
+        return (!v.is_nan()).then_some(v);
+    }
     let local: Region = region
         .iter()
         .map(|poly| {
@@ -348,54 +487,47 @@ pub fn half_cell(region: &Region, half: &Rect, side: usize, floor: f64) -> Optio
                 .collect()
         })
         .collect();
-    let box_ = Rect {
-        min_x: 0.0,
-        min_y: 0.0,
-        max_x: half.max_x - x0,
-        max_y: half.max_y - y0,
-    };
     let d = box_.max_x.min(box_.max_y);
-    if let Some(g) = full(&local, &box_, side) {
-        return Some(g);
-    }
-    let key = cache_key(&local, &box_, (side, floor));
-    if let Some(g) = CACHE.lock().ok().and_then(|c| c.get(&key).copied()) {
-        return g;
-    }
     let g = mesh(&local, &box_, side, (floor, BEM_OUTLINE * d)).and_then(|m| {
         let d = d * 1e-9;
         let m = refine(m, BEM_PANEL * d);
         let m = drop_short(m, (0.1 * BEM_PANEL).min(BEM_CLEANUP) * d);
         admittance(&m)
     });
-    if let Ok(mut c) = CACHE.lock() {
-        c.insert(key, g);
+    if let Ok(mut c) = shard.lock() {
+        c.insert(key, g.unwrap_or(f64::NAN));
     }
     g
 }
 
-/// Solved half-cells ([`half_cell`]) by their outline in the half box's
-/// frame, with the box and the solve's options.
-static CACHE: LazyLock<Mutex<HashMap<u128, Option<f64>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Solved half-cells ([`half_cell`]) sharded across 64 locks (`NaN` = `None`).
+static CACHE: LazyLock<[Mutex<DigestMap>; CACHE_SHARDS]> =
+    LazyLock::new(|| std::array::from_fn(|_| Mutex::new(DigestMap::default())));
 
 /// Empties the half-cell cache: each run starts with its own.
 pub(crate) fn clear_cache() {
-    CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clear();
+    for shard in CACHE.iter() {
+        let mut c = shard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *c = DigestMap::default();
+    }
 }
 
 /// [`CACHE`]'s key: a 128-bit digest ([`Digest`]) of the options, the box,
-/// then each polygon's rings as their lengths and exact coordinates.
-fn cache_key(region: &Region, half: &Rect, (side, floor): (usize, f64)) -> u128 {
+/// then each polygon's rings shifted by `(x0, y0)` without allocating.
+fn cache_key(
+    region: &Region,
+    (x0, y0): (f64, f64),
+    box_: &Rect,
+    (side, floor): (usize, f64),
+) -> u128 {
     let mut w = Digest::default();
     for x in [
         side as u64,
         floor.to_bits(),
-        half.max_x.to_bits(),
-        half.max_y.to_bits(),
+        box_.max_x.to_bits(),
+        box_.max_y.to_bits(),
     ] {
         w.add(x);
     }
@@ -404,8 +536,8 @@ fn cache_key(region: &Region, half: &Rect, (side, floor): (usize, f64)) -> u128 
         for ring in poly {
             w.add(ring.len() as u64);
             for p in ring {
-                w.add(p[0].to_bits());
-                w.add(p[1].to_bits());
+                w.add((p[0] - x0).to_bits());
+                w.add((p[1] - y0).to_bits());
             }
         }
     }

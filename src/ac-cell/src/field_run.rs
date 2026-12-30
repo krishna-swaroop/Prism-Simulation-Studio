@@ -33,14 +33,6 @@ pub(crate) fn finish(
     let plates = crate::prep::plates(&s);
     let shorted = crate::prep::short_key(&plates, &lookup, f)
         != crate::prep::short_key(&plates, &lookup, 1.0);
-    let c = crate::stages::circuit(
-        (&cells, &s),
-        (&ports.posts, &barrels),
-        ports.chains,
-        &lookup,
-        (shorted.then_some(f), &[]),
-    )?;
-    ctl.begin(Stage::Sweep)?;
     let drive = crate::field::port(&ports.names, &spec.drive)?;
     let ends = spec
         .terminations
@@ -56,11 +48,26 @@ pub(crate) fn finish(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let z = c.z(f).map_err(|e| e.to_string())?;
+    let (c, z, x) = sim_numerics::sparse::with_pool(ctl.threads, || -> Result<_, String> {
+        let c = crate::stages::circuit(
+            (&cells, &s),
+            (&ports.posts, &barrels),
+            ports.chains,
+            &lookup,
+            (shorted.then_some(f), &[]),
+        )?;
+        ctl.begin(Stage::Sweep)?;
+        let (z, a, fac) = c.z_and_factor(f).map_err(|e| e.to_string())?;
+        let p = ports.names.len();
+        let i = crate::field::currents(&z, p, (drive, &ends))?;
+        let x = c
+            .node_voltages_with(&a, &fac, &i)
+            .map_err(|e| e.to_string())?;
+        Ok((c, (z, i), x))
+    })?;
+    let (z, i) = z;
     let p = ports.names.len();
-    let i = crate::field::currents(&z, p, (drive, &ends))?;
     let v = crate::field::times(&z, &i);
-    let x = c.node_voltages(f, &i).map_err(|e| e.to_string())?;
     // the port voltages less the ports' series terms: what the node
     // solution's winding voltages must equal
     let nodal = (0..p).map(|k| v[k] - c.series(k, f) * i[k]).collect();
