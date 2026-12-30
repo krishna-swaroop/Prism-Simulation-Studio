@@ -263,7 +263,11 @@ fn rims(layers: &[Vec<Curve>], local: &Local, sizes: &Sizes) -> Vec<(Rim, Vec<f6
             let size = size.max(SHORTEST);
             let q = |x: f64| (x / SAME).round() as i64;
             let (a, b, m) = (c.start(), c.end(), c.at(0.5));
-            let (a, b) = if (a[0], a[1]) <= (b[0], b[1]) { (a, b) } else { (b, a) };
+            let (a, b) = if (a[0], a[1]) <= (b[0], b[1]) {
+                (a, b)
+            } else {
+                (b, a)
+            };
             let key = [a[0], a[1], b[0], b[1], m[0], m[1]].map(q);
             match known.get(&key) {
                 Some(&k) => out[k].size = out[k].size.min(size),
@@ -391,13 +395,12 @@ fn quadtree((lo, hi): (Pt, Pt), sources: &[(Pt, f64)], sizes: &Sizes) -> Vec<(Pt
         .collect();
     while let Some((l, i, j)) = stack.pop() {
         if split[l].contains(&(i, j)) {
-            stack.extend([(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| (l + 1, 2 * i + a, 2 * j + b)));
+            stack.extend(
+                [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| (l + 1, 2 * i + a, 2 * j + b)),
+            );
         } else {
             let a = side(l);
-            let c = [
-                lo[0] + (i as f64 + 0.5) * a,
-                lo[1] + (j as f64 + 0.5) * a,
-            ];
+            let c = [lo[0] + (i as f64 + 0.5) * a, lo[1] + (j as f64 + 0.5) * a];
             if c[0] < hi[0] && c[1] < hi[1] {
                 out.push((c, a));
             }

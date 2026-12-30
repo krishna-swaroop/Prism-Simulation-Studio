@@ -74,7 +74,11 @@ impl Space {
             }
             let old = basis.ncols();
             *basis = Mat::from_fn(rows, old + kept.len(), |i, j| {
-                if j < old { basis[(i, j)] } else { kept[j - old][i] }
+                if j < old {
+                    basis[(i, j)]
+                } else {
+                    kept[j - old][i]
+                }
             });
         }
     }
@@ -108,7 +112,11 @@ impl Rows {
     fn of(&self, i: usize) -> (usize, usize, &[f64]) {
         let k = self.at.iter().rposition(|a| a.0 <= i).unwrap_or(0);
         let (first, from, w) = self.at[k];
-        (k, from, &self.bases[k][(i - first) * w..(i - first + 1) * w])
+        (
+            k,
+            from,
+            &self.bases[k][(i - first) * w..(i - first + 1) * w],
+        )
     }
 }
 
@@ -158,12 +166,18 @@ impl Small {
                     let (_, at, w) = rows.at[k];
                     for (c, &v) in rj[old[kj]..].iter().enumerate() {
                         let to = (start[kj] + c) * m + at;
-                        out[to..to + w].iter_mut().zip(&whole[at..at + w]).for_each(|(o, s)| *o += s * v);
+                        out[to..to + w]
+                            .iter_mut()
+                            .zip(&whole[at..at + w])
+                            .for_each(|(o, s)| *o += s * v);
                     }
                     for c in start[k]..start[k] + w - old[k] {
                         let v = new[c];
                         let to = c * m + aj;
-                        out[to..to + rj.len()].iter_mut().zip(rj).for_each(|(o, r)| *o += r * v);
+                        out[to..to + rj.len()]
+                            .iter_mut()
+                            .zip(rj)
+                            .for_each(|(o, r)| *o += r * v);
                     }
                     whole[at..at + w].fill(0.0);
                     new[start[k]..start[k] + w - old[k]].fill(0.0);
@@ -181,9 +195,15 @@ impl Small {
                 let v = if i == j { 0.5 * v } else { v };
                 let (k, at, r) = rows.of(i);
                 kinds[k] = true;
-                whole[at..at + r.len()].iter_mut().zip(r).for_each(|(s, r)| *s += v * r);
+                whole[at..at + r.len()]
+                    .iter_mut()
+                    .zip(r)
+                    .for_each(|(s, r)| *s += v * r);
                 let part = &r[old[k]..];
-                new[start[k]..start[k] + part.len()].iter_mut().zip(part).for_each(|(s, r)| *s += v * r);
+                new[start[k]..start[k] + part.len()]
+                    .iter_mut()
+                    .zip(part)
+                    .for_each(|(s, r)| *s += v * r);
             }
             if let Some(o) = open {
                 close(o, &mut whole, &mut new, &mut kinds);
@@ -197,7 +217,12 @@ impl Small {
             .enumerate()
             .flat_map(|(k, a)| (a.1 + old[k])..(a.1 + a.2).max(a.1 + old[k]))
             .collect::<Vec<_>>();
-        let was: Vec<usize> = rows.at.iter().enumerate().flat_map(|(k, a)| a.1..a.1 + old[k]).collect();
+        let was: Vec<usize> = rows
+            .at
+            .iter()
+            .enumerate()
+            .flat_map(|(k, a)| a.1..a.1 + old[k])
+            .collect();
         let mut terms = match before {
             Some(b) => b
                 .terms
@@ -235,7 +260,9 @@ impl Small {
         for (p, column) in op.ports().iter().enumerate() {
             for &(i, v) in column {
                 let (_, at, r) = rows.of(i);
-                r.iter().enumerate().for_each(|(k, r)| ports[(at + k, p)] += v * r);
+                r.iter()
+                    .enumerate()
+                    .for_each(|(k, r)| ports[(at + k, p)] += v * r);
             }
         }
         Self {
@@ -266,7 +293,11 @@ impl Small {
             let (v, u) = eigen(&unit, op.threads())?;
             let most = v.iter().copied().fold(0.0, f64::max);
             let root = Mat::from_fn(m, m, |i, j| {
-                let v = if v[j] > ROUND * most { v[j].sqrt() } else { 0.0 };
+                let v = if v[j] > ROUND * most {
+                    v[j].sqrt()
+                } else {
+                    0.0
+                };
                 scale[i] * u[(i, j)] * v
             });
             let root = root.transpose().to_owned();
@@ -274,7 +305,12 @@ impl Small {
         };
         Ok(Self {
             widths: self.widths.clone(),
-            terms: self.terms.iter().enumerate().map(one).collect::<Result<_, String>>()?,
+            terms: self
+                .terms
+                .iter()
+                .enumerate()
+                .map(one)
+                .collect::<Result<_, String>>()?,
             ports: self.ports.clone(),
         })
     }
@@ -318,7 +354,9 @@ impl Small {
         for (c, s) in a.col_iter_mut().zip(&scale) {
             c.iter_mut().zip(&scale).for_each(|(v, r)| *v *= s * r);
         }
-        let b = Mat::from_fn(m, n, |i, j| Complex64::new(self.ports[(i, j)] * scale[i], 0.0));
+        let b = Mat::from_fn(m, n, |i, j| {
+            Complex64::new(self.ports[(i, j)] * scale[i], 0.0)
+        });
         let x = solve(a, &b);
         let z = |i: usize, j: usize| -> Complex64 { (0..m).map(|k| b[(k, i)] * x[(k, j)]).sum() };
         CMatrix::from_fn(n, |i, j| 0.5 * (z(i, j) + z(j, i)))
@@ -341,20 +379,32 @@ fn apart(a: &CMatrix, b: &CMatrix, n: usize) -> f64 {
 ///
 /// # Errors
 /// A frequency whose system does not factor.
-pub fn sweep(op: &Operator, freqs: &[f64], kinds: &[usize], show: bool) -> Result<Vec<CMatrix>, String> {
+pub fn sweep(
+    op: &Operator,
+    freqs: &[f64],
+    kinds: &[usize],
+    show: bool,
+) -> Result<Vec<CMatrix>, String> {
     let n = op.pattern.n();
     let ports = op.ports().len();
     let solver = op.solver()?;
     let batch = solver.at_once().max(1);
     let mut space = Space {
         kinds: (0..kinds.len())
-            .map(|k| (kinds[k], Mat::zeros(kinds.get(k + 1).copied().unwrap_or(n) - kinds[k], 0)))
+            .map(|k| {
+                (
+                    kinds[k],
+                    Mat::zeros(kinds.get(k + 1).copied().unwrap_or(n) - kinds[k], 0),
+                )
+            })
             .filter(|k: &(usize, Mat<f64>)| k.1.nrows() > 0)
             .collect(),
     };
     let last = freqs.len() - 1;
     let mut done: Vec<Option<CMatrix>> = vec![None; freqs.len()];
-    let mut next: Vec<usize> = (0..batch.max(3)).map(|k| k * last / (batch.max(3) - 1)).collect();
+    let mut next: Vec<usize> = (0..batch.max(3))
+        .map(|k| k * last / (batch.max(3) - 1))
+        .collect();
     next.dedup();
     let mut guess: Option<Vec<CMatrix>> = None;
     let mut small: Option<Small> = None;
@@ -364,12 +414,19 @@ pub fn sweep(op: &Operator, freqs: &[f64], kinds: &[usize], show: bool) -> Resul
         let t0 = std::time::Instant::now();
         let mut worst: f64 = 0.0;
         let mut joined = 0.0;
-        for (&k, r) in next.iter().zip(solver.fields(&next.iter().map(|&k| freqs[k]).collect::<Vec<_>>())) {
+        for (&k, r) in next
+            .iter()
+            .zip(solver.fields(&next.iter().map(|&k| freqs[k]).collect::<Vec<_>>()))
+        {
             let (z, x) = r?;
             if let Some(g) = &guess {
                 let off = apart(&z, &g[k], ports);
                 if show {
-                    eprintln!("         at {:.2e} Hz off by {off:.1e}, Z {:.2e}", freqs[k], z.get(0, 0).norm());
+                    eprintln!(
+                        "         at {:.2e} Hz off by {off:.1e}, Z {:.2e}",
+                        freqs[k],
+                        z.get(0, 0).norm()
+                    );
                 }
                 worst = worst.max(off);
             }
@@ -388,7 +445,11 @@ pub fn sweep(op: &Operator, freqs: &[f64], kinds: &[usize], show: bool) -> Resul
                 (t1 - t0).as_secs_f64()
             );
         }
-        checks = if had.is_some() && worst < CLOSE { checks + next.len() } else { 0 };
+        checks = if had.is_some() && worst < CLOSE {
+            checks + next.len()
+        } else {
+            0
+        };
         let now_small = Small::new(op, &space, small.take());
         let t2 = t1.elapsed().as_secs_f64();
         let clean = now_small.clean(op)?;
@@ -396,7 +457,11 @@ pub fn sweep(op: &Operator, freqs: &[f64], kinds: &[usize], show: bool) -> Resul
         let now = clean.at(op, freqs);
         small = Some(now_small);
         if show {
-            eprintln!("         space of {}: onto it {t2:.2}, cleaned {t3:.2}, all {:.2} s", space.width(), t1.elapsed().as_secs_f64());
+            eprintln!(
+                "         space of {}: onto it {t2:.2}, cleaned {t3:.2}, all {:.2} s",
+                space.width(),
+                t1.elapsed().as_secs_f64()
+            );
         }
         // the full solutions tell of their own frequencies only: nowhere else
         // may the last ones have moved the answer either
@@ -405,16 +470,24 @@ pub fn sweep(op: &Operator, freqs: &[f64], kinds: &[usize], show: bool) -> Resul
             .collect();
         let still = moved.iter().all(|&m| m < CLOSE);
         if show {
-            eprintln!("         moved by {:.1e}", moved.iter().copied().fold(0.0, f64::max));
+            eprintln!(
+                "         moved by {:.1e}",
+                moved.iter().copied().fold(0.0, f64::max)
+            );
         }
         if left.is_empty() || (still && checks >= CHECKS) {
-            return Ok(done.into_iter().zip(now).map(|(d, g)| d.unwrap_or(g)).collect());
+            return Ok(done
+                .into_iter()
+                .zip(now)
+                .map(|(d, g)| d.unwrap_or(g))
+                .collect());
         }
         // where the last step changed the answer most, and far from any
         // full solution, no two next to each other
         let gap = |k: usize| {
             let near = (0..freqs.len()).filter(|&j| done[j].is_some());
-            near.map(|j| (freqs[j] / freqs[k]).ln().abs()).fold(f64::INFINITY, f64::min)
+            near.map(|j| (freqs[j] / freqs[k]).ln().abs())
+                .fold(f64::INFINITY, f64::min)
         };
         let mut rank: Vec<(f64, usize)> = left
             .iter()
@@ -423,7 +496,11 @@ pub fn sweep(op: &Operator, freqs: &[f64], kinds: &[usize], show: bool) -> Resul
         rank.sort_by(|a, b| b.0.total_cmp(&a.0));
         next.clear();
         for (_, k) in rank {
-            if next.len() < batch && next.iter().all(|&j| j.abs_diff(k) > freqs.len() / (4 * batch)) {
+            if next.len() < batch
+                && next
+                    .iter()
+                    .all(|&j| j.abs_diff(k) > freqs.len() / (4 * batch))
+            {
                 next.push(k);
             }
         }

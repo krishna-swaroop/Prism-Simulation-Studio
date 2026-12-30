@@ -10,13 +10,24 @@ use faer::{Accum, Conj, Mat, Par, Spec};
 use sim_numerics::Complex64;
 
 pub(super) fn par(threads: usize) -> Par {
-    if threads > 1 { Par::rayon(threads) } else { Par::Seq }
+    if threads > 1 {
+        Par::rayon(threads)
+    } else {
+        Par::Seq
+    }
 }
 
 /// `aᵀ b`.
 pub(super) fn times(a: &Mat<f64>, b: &Mat<f64>, threads: usize) -> Mat<f64> {
     let mut to = Mat::zeros(a.ncols(), b.ncols());
-    matmul(to.as_mut(), Accum::Replace, a.transpose(), b, 1.0, par(threads));
+    matmul(
+        to.as_mut(),
+        Accum::Replace,
+        a.transpose(),
+        b,
+        1.0,
+        par(threads),
+    );
     to
 }
 
@@ -75,12 +86,19 @@ pub(super) fn solve(a: &mut Mat<Complex64>, b: &Mat<Complex64>) -> Mat<Complex64
     let n = a.nrows();
     let (mut to, mut back) = (vec![0usize; n], vec![0usize; n]);
     let mut x = b.clone();
-    let factor = lu::factor::lu_in_place_scratch::<usize, Complex64>(n, n, Par::Seq, Spec::default());
+    let factor =
+        lu::factor::lu_in_place_scratch::<usize, Complex64>(n, n, Par::Seq, Spec::default());
     let solve = lu::solve::solve_in_place_scratch::<usize, Complex64>(n, b.ncols(), Par::Seq);
     let mut memory = MemBuffer::new(factor.or(solve));
     let stack = MemStack::new(&mut memory);
-    let (_, rows) =
-        lu::factor::lu_in_place(a.as_mut(), &mut to, &mut back, Par::Seq, stack, Spec::default());
+    let (_, rows) = lu::factor::lu_in_place(
+        a.as_mut(),
+        &mut to,
+        &mut back,
+        Par::Seq,
+        stack,
+        Spec::default(),
+    );
     let (l, u) = (a.as_ref(), a.as_ref());
     lu::solve::solve_in_place_with_conj(l, u, rows, Conj::No, x.as_mut(), Par::Seq, stack);
     x

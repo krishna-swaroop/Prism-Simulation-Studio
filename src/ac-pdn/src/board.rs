@@ -274,7 +274,10 @@ fn with_pads(
         })
     };
     let all = || c.solids.iter().zip(piece);
-    let mine: BTreeSet<usize> = all().filter(|(s, _)| held(s)).filter_map(|(_, p)| *p).collect();
+    let mine: BTreeSet<usize> = all()
+        .filter(|(s, _)| held(s))
+        .filter_map(|(_, p)| *p)
+        .collect();
     let mut solids = planes.solids.clone();
     let there = |s: &Solid| planes.solids.iter().any(|o| o.shape.bbox == s.shape.bbox);
     let more = all().filter(|(s, p)| p.is_some_and(|p| mine.contains(&p)) && !there(s));
@@ -440,7 +443,9 @@ fn build(
         // the layer of a part in a pour, with all its copper
         for (n, port) in m.pad_ports.iter().enumerate() {
             let pads = || port.plus.iter().chain(&port.minus);
-            if flat.contains(&n) || pads().any(|(k, pad)| reached((&bars, &conductors, &parts), *k, pad).1) {
+            if flat.contains(&n)
+                || pads().any(|(k, pad)| reached((&bars, &conductors, &parts), *k, pad).1)
+            {
                 let on = |k: usize| pads().any(|p| m.layers[p.0].0 == m.layers[k].0);
                 for k in (0..m.layers.len()).filter(|&k| on(k)) {
                     let mine: Vec<_> = pads().filter(|p| p.0 == k).map(|p| &p.1).collect();
@@ -486,8 +491,15 @@ fn build(
     let mut more = BTreeSet::new();
     for (n, port) in m.pad_ports.iter().enumerate() {
         let own = build.fresh(port);
-        let (chains, ends) = build.port(port, (rail, reference), flat.is_some_and(|f| f.contains(&n)))?;
-        if chains.iter().any(|&c| build.ends[c].barrel == usize::MAX && !build.strips.contains_key(&c)) {
+        let (chains, ends) = build.port(
+            port,
+            (rail, reference),
+            flat.is_some_and(|f| f.contains(&n)),
+        )?;
+        if chains
+            .iter()
+            .any(|&c| build.ends[c].barrel == usize::MAX && !build.strips.contains_key(&c))
+        {
             more.insert(n);
         }
         let on_barrels = chains.iter().all(|&c| build.ends[c].barrel < bars.len());
@@ -785,7 +797,15 @@ impl Builder<'_> {
                 hole: 0.0,
             });
             out.push(self.chains.len());
-            self.strips.insert(self.chains.len(), Strip { on, from, to, width });
+            self.strips.insert(
+                self.chains.len(),
+                Strip {
+                    on,
+                    from,
+                    to,
+                    width,
+                },
+            );
             self.chains.push(Vec::new());
         }
         out

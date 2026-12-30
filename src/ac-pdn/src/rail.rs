@@ -216,7 +216,10 @@ pub fn run_sheet(
                 }
             }
         }
-        tell(&format!("{n} triangles of two nets {:?}", &at[..at.len().min(4)]));
+        tell(&format!(
+            "{n} triangles of two nets {:?}",
+            &at[..at.len().min(4)]
+        ));
     }
     let mut held = vec![(Vec::new(), Vec::new()); layers.len()];
     let posts = m.stitches.iter().map(|s| &s.post).chain(&m.posts);
@@ -253,7 +256,10 @@ pub fn run_sheet(
             })
         };
         let n = m.stitches.iter().filter(|s| bad(&s.post)).count();
-        tell(&format!("{n} of {} barrels off their copper", m.stitches.len()));
+        tell(&format!(
+            "{n} of {} barrels off their copper",
+            m.stitches.len()
+        ));
         let n = m.posts.iter().filter(|p| bad(p)).count();
         tell(&format!("{n} of {} posts off their copper", m.posts.len()));
     }

@@ -16,9 +16,7 @@ use faer::linalg::triangular_solve::{
 use faer::{Mat, Par};
 use sim_numerics::Complex64;
 use sim_numerics::matrix::CMatrix;
-use sim_numerics::sparse::{
-    Factorization, Pool, SymMatrix, SymPattern, SymbolicAnalysis,
-};
+use sim_numerics::sparse::{Factorization, Pool, SymMatrix, SymPattern, SymbolicAnalysis};
 use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -29,7 +27,11 @@ pub type Column = Vec<(usize, f64)>;
 /// Edge unknowns one group of openings may have to be solved on its own, all
 /// with all; larger ones go into the sparse system.
 fn alone_most() -> usize {
-    std::env::var("ALONE").ok().and_then(|v| v.parse().ok()).unwrap_or(6000)
+    // trial
+    std::env::var("ALONE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(6000)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -385,7 +387,9 @@ impl<'a> System<'a> {
             let there = self.state[l][t] != State::Gone;
             there.then(|| self.beside(l, t, true)).flatten()
         };
-        (0..self.layers.len()).filter_map(next).filter(|c| !c.straight)
+        (0..self.layers.len())
+            .filter_map(next)
+            .filter(|c| !c.straight)
     }
 
     fn group(&mut self) {
@@ -498,7 +502,12 @@ impl<'a> System<'a> {
     /// What a barrel of radius `r` at `ring` has besides, if one vertex stands
     /// for it ([`Barrel::more`]).
     #[must_use]
-    pub fn besides(&self, (ring, r): (usize, f64), (upper, lower): (usize, usize), radii: &[f64]) -> f64 {
+    pub fn besides(
+        &self,
+        (ring, r): (usize, f64),
+        (upper, lower): (usize, usize),
+        radii: &[f64],
+    ) -> f64 {
         let v = &self.plan.rings[ring];
         if v.len() > 1 {
             return 0.0;
@@ -509,7 +518,14 @@ impl<'a> System<'a> {
 
     /// The voltage from `a` to `b` in layer `l`, the mean over a strip
     /// `width` wide.
-    fn along(&self, &Strip { layer: l, ends: (a, b), width }: &Strip) -> Vec<(On, f64)> {
+    fn along(
+        &self,
+        &Strip {
+            layer: l,
+            ends: (a, b),
+            width,
+        }: &Strip,
+    ) -> Vec<(On, f64)> {
         let d = sub(b, a);
         let long = d[0].hypot(d[1]);
         let e = [d[0] / long, d[1] / long];
@@ -561,7 +577,8 @@ impl<'a> System<'a> {
 
     /// The fields of a cavity's two layers as they add to the rise.
     fn turns(&self, c: Cavity, t: usize) -> impl Iterator<Item = (usize, On, f64)> + '_ {
-        let of = move |l: usize, s: f64| self.fields(l, t).map(move |(k, e, sign)| (k, e, s * sign));
+        let of =
+            move |l: usize, s: f64| self.fields(l, t).map(move |(k, e, sign)| (k, e, s * sign));
         of(c.upper, -1.0).chain(of(c.lower, 1.0))
     }
 
@@ -689,7 +706,11 @@ impl<'a> System<'a> {
             for &(f, v) in &b.voltage {
                 add(Weight::One, f as u32, v);
             }
-            add(Weight::Barrel((b.plating * 1e9).round() as u32), i, b.squares);
+            add(
+                Weight::Barrel((b.plating * 1e9).round() as u32),
+                i,
+                b.squares,
+            );
             add(Weight::Thin, i, b.more);
         }
         tell("together");
@@ -760,7 +781,9 @@ impl<'a> System<'a> {
         // by place, one grid for what is felt far and one for the rest
         let is_open = |m: usize| {
             let (l, t) = g.cells[m];
-            [false, true].iter().any(|&b| self.beside(l, t as usize, b).is_none())
+            [false, true]
+                .iter()
+                .any(|&b| self.beside(l, t as usize, b).is_none())
         };
         let short = 2.5 * self.layers.cavities.iter().map(|c| c.h).fold(0.0, f64::max);
         let short = short.max(cells.iter().map(|c| c.size).fold(0.0, f64::max));
@@ -771,13 +794,18 @@ impl<'a> System<'a> {
         for (m, c) in cells.iter().enumerate() {
             near.entry(key(c.centre, short)).or_default().push(m as u32);
             if is_open(m) {
-                open.entry(key(c.centre, longest)).or_default().push(m as u32);
+                open.entry(key(c.centre, longest))
+                    .or_default()
+                    .push(m as u32);
             }
         }
         let around = |grid: &HashMap<(i64, i64), Vec<u32>>, p: Pt, by: f64| -> Vec<u32> {
             let (i, j) = key(p, by);
             let near = (-1..=1).flat_map(|a| (-1..=1).map(move |b| (i + a, j + b)));
-            near.filter_map(|k| grid.get(&k)).flatten().copied().collect()
+            near.filter_map(|k| grid.get(&k))
+                .flatten()
+                .copied()
+                .collect()
         };
         let all: Vec<usize> = (0..cells.len()).collect();
         let one = |some: &&[usize]| {
@@ -815,10 +843,17 @@ impl<'a> System<'a> {
                     }
                 }
             }
-            found.into_iter().map(|((i, j), v)| (i, j, v)).collect::<Vec<_>>()
+            found
+                .into_iter()
+                .map(|((i, j), v)| (i, j, v))
+                .collect::<Vec<_>>()
         };
         let chunks: Vec<&[usize]> = all.chunks(256).collect();
-        out.extend(par_map_items(&chunks, self.threads, &one).into_iter().flatten());
+        out.extend(
+            par_map_items(&chunks, self.threads, &one)
+                .into_iter()
+                .flatten(),
+        );
     }
 
     /// The shapes a small group's field takes: those that answer the voltages
@@ -870,7 +905,9 @@ impl<'a> System<'a> {
         // the cells beside each edge
         let mut beside: Vec<Vec<(usize, f64)>> = vec![Vec::new(); ne];
         for (m, turns) in turns.iter().enumerate() {
-            turns.iter().for_each(|&(e, turn)| beside[e].push((m, turn)));
+            turns
+                .iter()
+                .for_each(|&(e, turn)| beside[e].push((m, turn)));
         }
         // Cᵀ G C, the lower triangle
         let of_edges = |potential: &Mat<f64>| {
@@ -878,7 +915,9 @@ impl<'a> System<'a> {
                 let mut from = vec![0.0; nc];
                 for &(n, turn) in &beside[k] {
                     let column = potential.col(n).iter();
-                    from.iter_mut().zip(column).for_each(|(a, v)| *a += turn * v);
+                    from.iter_mut()
+                        .zip(column)
+                        .for_each(|(a, v)| *a += turn * v);
                 }
                 for (e, to) in to.iter_mut().enumerate().skip(k) {
                     *to = beside[e].iter().map(|&(m, turn)| turn * from[m]).sum();
@@ -893,7 +932,11 @@ impl<'a> System<'a> {
         for t in under.into_iter().map(|t| t as usize) {
             for c in self.cavities(t) {
                 // not one between openings of another group
-                if self.turns(c, t).next().is_some_and(|x| name.contains_key(&x.1)) {
+                if self
+                    .turns(c, t)
+                    .next()
+                    .is_some_and(|x| name.contains_key(&x.1))
+                {
                     by.entry((c.upper, c.lower)).or_default().push((c, t));
                 }
             }
@@ -982,7 +1025,10 @@ impl<'a> System<'a> {
         tell("crowding");
         let r = shapes.ncols();
         if std::env::var_os("OPENINGS").is_some() {
-            eprintln!("group {ne} edges {} cells {wide} voltages {r} shapes", g.cells.len());
+            eprintln!(
+                "group {ne} edges {} cells {wide} voltages {r} shapes",
+                g.cells.len()
+            );
         }
         let mut out = Few {
             count: r,
@@ -1012,7 +1058,8 @@ impl<'a> System<'a> {
         for (c, names, ..) in &drives {
             let ((a, b), h) = *c;
             for (k, &f) in names.iter().enumerate() {
-                let one = (0..r).map(|i| (Weight::Series(a, b), i as u32, f, h * to[(i, from + k)]));
+                let one =
+                    (0..r).map(|i| (Weight::Series(a, b), i as u32, f, h * to[(i, from + k)]));
                 out.drives.extend(one);
             }
             from += names.len();
@@ -1056,10 +1103,12 @@ impl<'a> System<'a> {
             }
             for (f, v) in part.mixed {
                 let one = v.iter().enumerate();
-                out.drives.extend(one.map(|(i, &v)| (weight, i as u32, f, v)));
+                out.drives
+                    .extend(one.map(|(i, &v)| (weight, i as u32, f, v)));
             }
             let volts = part.voltages.into_iter();
-            out.voltages.extend(volts.map(|((f, e), v)| (weight, f, e, v)));
+            out.voltages
+                .extend(volts.map(|((f, e), v)| (weight, f, e, v)));
         }
         tell("rest");
         Ok(out)
@@ -1096,14 +1145,24 @@ impl<'a> System<'a> {
             b
         };
         // no side is felt further than this
-        let most = self.layers.cavities.iter().map(|c| Side::Cavity { h: c.h }.reach());
+        let most = self
+            .layers
+            .cavities
+            .iter()
+            .map(|c| Side::Cavity { h: c.h }.reach());
         let most = most.fold(OUTER, f64::max) * self.layers.cavities.len().max(1) as f64;
         let all: Vec<usize> = (0..cells.len()).collect();
         let b = box_of(&all, most).map(|p| p.map(|x| (x / SQUARE).floor() as i64));
         let mut round: Vec<usize> = Vec::new();
         for i in b[0][0]..=b[1][0] {
             for j in b[0][1]..=b[1][1] {
-                round.extend(self.squares.get(&(i, j)).into_iter().flatten().map(|&t| t as usize));
+                round.extend(
+                    self.squares
+                        .get(&(i, j))
+                        .into_iter()
+                        .flatten()
+                        .map(|&t| t as usize),
+                );
             }
         }
         round.sort_unstable();
@@ -1188,7 +1247,9 @@ impl<'a> System<'a> {
                         .filter(|&m| {
                             let c = &cells[mine[m].0];
                             let away = [0, 1].map(|k| {
-                                (seen[0][k] - c.centre[k]).max(c.centre[k] - seen[1][k]).max(0.0)
+                                (seen[0][k] - c.centre[k])
+                                    .max(c.centre[k] - seen[1][k])
+                                    .max(0.0)
                             });
                             away[0].hypot(away[1]) < reach + c.size
                         })
@@ -1208,7 +1269,8 @@ impl<'a> System<'a> {
                             // unless it is another group's opening
                             if even.as_ref().is_some_and(|e| !e.1.is_empty()) {
                                 let points = here.points().iter();
-                                let at = |x: &Pt| (w, even.as_ref().map(|e| at_point(e, &here, *x)));
+                                let at =
+                                    |x: &Pt| (w, even.as_ref().map(|e| at_point(e, &here, *x)));
                                 taken.extend(points.map(at));
                             }
                             continue;
@@ -1216,7 +1278,10 @@ impl<'a> System<'a> {
                         let d = |m: &(usize, bool, f64)| {
                             crate::kernel::curve::dist(cells[m.0].centre, here.centre)
                         };
-                        if !near.iter().any(|&m| d(&mine[m]) < reach + cells[mine[m].0].size) {
+                        if !near
+                            .iter()
+                            .any(|&m| d(&mine[m]) < reach + cells[mine[m].0].size)
+                        {
                             continue;
                         }
                         for x in here.points() {
@@ -1455,10 +1520,15 @@ impl Loss {
         let r = own.ncols();
         let mut scaled = own.clone();
         for c in scaled.col_iter_mut() {
-            c.iter_mut().enumerate().for_each(|(i, v)| *v *= rows[i / 2].0);
+            c.iter_mut()
+                .enumerate()
+                .for_each(|(i, v)| *v *= rows[i / 2].0);
         }
         add(&mut self.own, own, &scaled, 1.0);
-        if rows.iter().any(|r| r.1.as_ref().is_some_and(|e| !e.1.is_empty())) {
+        if rows
+            .iter()
+            .any(|r| r.1.as_ref().is_some_and(|e| !e.1.is_empty()))
+        {
             add(&mut self.meet, &scaled, &by_shape(rows, r, |_| 1.0), 1.0);
         }
         Self::mix(&mut self.met, rows, own, 1.0);
@@ -1522,7 +1592,9 @@ fn crowding(
     // count as without it
     let still: Vec<usize> = (0..n).filter(|&i| s[i] <= STILL).collect();
     let moving: Vec<usize> = (0..n).filter(|&i| s[i] > STILL).collect();
-    let basis = Mat::from_fn(n, moving.len(), |i, j| u[(i, moving[j])] / s[moving[j]].sqrt());
+    let basis = Mat::from_fn(n, moving.len(), |i, j| {
+        u[(i, moving[j])] / s[moving[j]].sqrt()
+    });
     let own = times(&basis, &product(loss, &basis, threads), threads);
     let (own, turn) = eigen(&own, threads)?;
     let moved = product(&basis, &turn, threads);
@@ -1567,10 +1639,18 @@ fn shapes(l: &Mat<f64>, x: &Mat<f64>, threads: usize) -> Result<Mat<f64>, String
 }
 
 /// A matrix whose columns `f` fills, several at once.
-fn columns(rows: usize, n: usize, threads: usize, f: &(dyn Fn(usize, &mut [f64]) + Sync)) -> Mat<f64> {
+fn columns(
+    rows: usize,
+    n: usize,
+    threads: usize,
+    f: &(dyn Fn(usize, &mut [f64]) + Sync),
+) -> Mat<f64> {
     let mut out = Mat::<f64>::zeros(rows, n);
-    let cells: Vec<std::sync::Mutex<(usize, faer::ColMut<'_, f64>)>> =
-        out.col_iter_mut().enumerate().map(std::sync::Mutex::new).collect();
+    let cells: Vec<std::sync::Mutex<(usize, faer::ColMut<'_, f64>)>> = out
+        .col_iter_mut()
+        .enumerate()
+        .map(std::sync::Mutex::new)
+        .collect();
     par_map_items(&cells, threads, &|c| {
         // each is taken once
         if let Ok(mut c) = c.lock() {
@@ -1722,10 +1802,17 @@ impl Operator<'_> {
         let at_once = ((MOST_BYTES / need) as usize).clamp(1, AT_ONCE.min(self.threads));
         // the threads left over help inside each
         let inside = self.threads.div_ceil(at_once);
-        let symbolic = if inside > 1 { symbolic.on_lent_threads() } else { symbolic };
+        let symbolic = if inside > 1 {
+            symbolic.on_lent_threads()
+        } else {
+            symbolic
+        };
         let pool = Pool::new(if inside > 1 { self.threads } else { 1 });
         if std::env::var_os("OPENINGS").is_some() {
-            eprintln!("         {:.2} GB a frequency, {at_once} at once", need as f64 / 1e9);
+            eprintln!(
+                "         {:.2} GB a frequency, {at_once} at once",
+                need as f64 / 1e9
+            );
         }
         Ok(Solver {
             op: self,
@@ -1797,6 +1884,8 @@ impl Solver<'_> {
             };
             Ok((CMatrix::from_fn(ports, |i, j| 0.5 * (z(i, j) + z(j, i))), x))
         };
-        par_map_items(freqs, self.at_once, &|f| self.pool.lend(self.inside, || one(f)))
+        par_map_items(freqs, self.at_once, &|f| {
+            self.pool.lend(self.inside, || one(f))
+        })
     }
 }

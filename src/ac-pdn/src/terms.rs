@@ -77,7 +77,11 @@ impl Term {
     }
 
     /// The stored entries `from..to` of [`Self::entries`].
-    pub fn span(&self, from: usize, to: usize) -> impl Iterator<Item = (usize, usize, usize, f64)> + '_ {
+    pub fn span(
+        &self,
+        from: usize,
+        to: usize,
+    ) -> impl Iterator<Item = (usize, usize, usize, f64)> + '_ {
         let ri = self.pattern.row_idx();
         (from..to).map(move |k| {
             let s = self.index.slot[k] as usize;

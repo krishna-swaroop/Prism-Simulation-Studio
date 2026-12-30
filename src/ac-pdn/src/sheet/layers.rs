@@ -176,9 +176,11 @@ impl Layers {
             let found = gaps
                 .iter()
                 .find(|g| (of[g.upper], of[g.lower]) == (c, c + 1));
-            found
-                .map(|g| g.stack.clone())
-                .ok_or(format!("no gap between {} and {}", slices[c], slices[c + 1]))
+            found.map(|g| g.stack.clone()).ok_or(format!(
+                "no gap between {} and {}",
+                slices[c],
+                slices[c + 1]
+            ))
         };
         let cavities: Vec<Stack> = (0..slices.len().saturating_sub(1))
             .map(between)
@@ -300,10 +302,13 @@ impl Layers {
         t: usize,
     ) -> Option<f64> {
         let least = (0..self.len())
-            .filter(|&l| missing[l][t] && plan.t2e[t].iter().any(|&e| {
-                let o = plan.e2t[e as usize];
-                o.iter().any(|&o| o != NONE && !missing[l][o as usize])
-            }))
+            .filter(|&l| {
+                missing[l][t]
+                    && plan.t2e[t].iter().any(|&e| {
+                        let o = plan.e2t[e as usize];
+                        o.iter().any(|&o| o != NONE && !missing[l][o as usize])
+                    })
+            })
             .map(|l| self.widest(l))
             .fold(f64::INFINITY, f64::min);
         let least = least.max(local.least(plan.centre(t)));

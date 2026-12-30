@@ -18,8 +18,12 @@ const EULER: f64 = 0.577_215_664_901_532_9;
 pub enum Side {
     /// Open space, felt as far as `reach`: `1/R − 1/reach` ends there, and
     /// the constant does nothing where no net flux passes.
-    Open { reach: f64 },
-    Cavity { h: f64 },
+    Open {
+        reach: f64,
+    },
+    Cavity {
+        h: f64,
+    },
     /// Neither: the flux runs straight on, its own cells' matter alone.
     Straight,
 }
