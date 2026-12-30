@@ -97,20 +97,26 @@ fn main() -> Result<(), String> {
         println!("left open: {} openings", r.left_open);
     }
     if let Some(out) = rest.first() {
-        let mut f = std::fs::File::create(out).map_err(|e| e.to_string())?;
-        let n = r.parts.len();
-        let mut b: Vec<u8> = Vec::new();
-        b.extend((freqs.len() as u32).to_le_bytes());
-        b.extend((n as u32).to_le_bytes());
-        for (fr, z) in freqs.iter().zip(&r.z) {
-            b.extend(fr.to_le_bytes());
-            for v in z.as_slice() {
-                b.extend(v.re.to_le_bytes());
-                b.extend(v.im.to_le_bytes());
-            }
-        }
-        f.write_all(&b).map_err(|e| e.to_string())?;
+        write(out, &r, &freqs)?;
     }
+    Ok(())
+}
+
+/// The answers as bytes: counts, then each frequency and its matrix.
+fn write(out: &str, r: &ac_pdn::rail::Outcome, freqs: &[f64]) -> Result<(), String> {
+    let mut f = std::fs::File::create(out).map_err(|e| e.to_string())?;
+    let n = r.parts.len();
+    let mut b: Vec<u8> = Vec::new();
+    b.extend((freqs.len() as u32).to_le_bytes());
+    b.extend((n as u32).to_le_bytes());
+    for (fr, z) in freqs.iter().zip(&r.z) {
+        b.extend(fr.to_le_bytes());
+        for v in z.as_slice() {
+            b.extend(v.re.to_le_bytes());
+            b.extend(v.im.to_le_bytes());
+        }
+    }
+    f.write_all(&b).map_err(|e| e.to_string())?;
     Ok(())
 }
 
