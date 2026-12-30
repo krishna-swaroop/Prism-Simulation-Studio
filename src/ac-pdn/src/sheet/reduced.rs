@@ -11,9 +11,9 @@
 //! solution is held against what the space gave there before it joined: that
 //! is the error reported.
 
+use super::dense::{eigen, product, solve, times};
 use super::system::Operator;
 use crate::kernel::cut::par_map_items;
-use faer::linalg::solvers::Solve;
 use faer::Mat;
 use sim_numerics::Complex64;
 use sim_numerics::matrix::CMatrix;
@@ -40,7 +40,7 @@ impl Space {
     }
 
     /// Takes in the fields `x`, column-major `n × columns`.
-    fn add(&mut self, x: &[Complex64], n: usize) {
+    fn add(&mut self, x: &[Complex64], n: usize, threads: usize) {
         let columns = x.len() / n;
         for (first, basis) in &mut self.kinds {
             let rows = basis.nrows();
@@ -54,8 +54,8 @@ impl Space {
                 new.col_mut(j).iter_mut().for_each(|v| *v /= s);
             }
             for _ in 0..2 {
-                let along = basis.transpose() * &new;
-                new -= &*basis * along;
+                let along = times(basis, &new, threads);
+                new -= product(basis, &along, threads);
             }
             let mut kept: Vec<Vec<f64>> = Vec::new();
             for j in (0..2 * columns).filter(|&j| size[j] > 0.0) {
@@ -263,14 +263,14 @@ impl Small {
                 return Ok(t.clone());
             }
             let unit = Mat::from_fn(m, m, |i, j| t[(i, j)] / scale[i] / scale[j]);
-            let e = unit.self_adjoint_eigen(faer::Side::Lower).map_err(|e| format!("{e:?}"))?;
-            let (v, u) = (e.S(), e.U());
-            let most = (0..m).map(|i| v[i]).fold(0.0, f64::max);
+            let (v, u) = eigen(&unit, op.threads())?;
+            let most = v.iter().copied().fold(0.0, f64::max);
             let root = Mat::from_fn(m, m, |i, j| {
                 let v = if v[j] > ROUND * most { v[j].sqrt() } else { 0.0 };
                 scale[i] * u[(i, j)] * v
             });
-            Ok(&root * root.transpose())
+            let root = root.transpose().to_owned();
+            Ok(times(&root, &root, op.threads()))
         };
         Ok(Self {
             widths: self.widths.clone(),
@@ -279,30 +279,49 @@ impl Small {
         })
     }
 
-    fn at(&self, op: &Operator, f: f64) -> CMatrix {
+    /// The port matrix at each of `freqs`.
+    fn at(&self, op: &Operator, freqs: &[f64]) -> Vec<CMatrix> {
+        let m = self.ports.nrows();
+        // the real and the imaginary weights of every term
+        let theta = Mat::from_fn(self.terms.len(), 2 * freqs.len(), |k, j| {
+            let v = op.theta(k, std::f64::consts::TAU * freqs[j / 2]);
+            if j % 2 == 0 { v.re } else { v.im }
+        });
+        let columns: Vec<usize> = (0..m).collect();
+        let columns: Vec<&[usize]> = columns.chunks(8).collect();
+        let sums = par_map_items(&columns, op.threads(), &|some| {
+            let of = Mat::from_fn(m * some.len(), self.terms.len(), |i, k| {
+                self.terms[k][(i % m, some[i / m])]
+            });
+            product(&of, &theta, 1)
+        });
+        let every: Vec<usize> = (0..freqs.len()).collect();
+        par_map_items(&every, op.threads(), &|&f| {
+            let mut a = Mat::from_fn(m, m, |i, j| {
+                let (part, i) = (&sums[j / 8], j % 8 * m + i);
+                Complex64::new(part[(i, 2 * f)], part[(i, 2 * f + 1)])
+            });
+            self.solve(&mut a)
+        })
+    }
+
+    fn solve(&self, a: &mut Mat<Complex64>) -> CMatrix {
         let (m, n) = (self.ports.nrows(), self.ports.ncols());
-        let w = std::f64::consts::TAU * f;
-        let mut a = Mat::<Complex64>::zeros(m, m);
-        for (k, t) in self.terms.iter().enumerate() {
-            let theta = op.theta(k, w);
-            for j in 0..m {
-                for i in 0..m {
-                    a[(i, j)] += theta * t[(i, j)];
-                }
-            }
-        }
         // rows of one size: volts, fields and amperes differ by many decades
-        let scale: Vec<f64> = (0..m)
-            .map(|j| {
-                let top = (0..m).map(|i| a[(i, j)].norm()).fold(0.0, f64::max);
+        let scale: Vec<f64> = a
+            .col_iter()
+            .map(|c| {
+                let top = c.iter().map(|v| v.norm()).fold(0.0, f64::max);
                 if top > 0.0 { top.sqrt().recip() } else { 1.0 }
             })
             .collect();
-        let a = Mat::from_fn(m, m, |i, j| a[(i, j)] * scale[i] * scale[j]);
+        for (c, s) in a.col_iter_mut().zip(&scale) {
+            c.iter_mut().zip(&scale).for_each(|(v, r)| *v *= s * r);
+        }
         let b = Mat::from_fn(m, n, |i, j| Complex64::new(self.ports[(i, j)] * scale[i], 0.0));
-        let x = a.partial_piv_lu().solve(&b);
-        let z: Mat<Complex64> = b.transpose() * &x;
-        CMatrix::from_fn(n, |i, j| 0.5 * (z[(i, j)] + z[(j, i)]))
+        let x = solve(a, &b);
+        let z = |i: usize, j: usize| -> Complex64 { (0..m).map(|k| b[(k, i)] * x[(k, j)]).sum() };
+        CMatrix::from_fn(n, |i, j| 0.5 * (z(i, j) + z(j, i)))
     }
 }
 
@@ -344,6 +363,7 @@ pub fn sweep(op: &Operator, freqs: &[f64], kinds: &[usize], show: bool) -> Resul
     loop {
         let t0 = std::time::Instant::now();
         let mut worst: f64 = 0.0;
+        let mut joined = 0.0;
         for (&k, r) in next.iter().zip(solver.fields(&next.iter().map(|&k| freqs[k]).collect::<Vec<_>>())) {
             let (z, x) = r?;
             if let Some(g) = &guess {
@@ -353,7 +373,9 @@ pub fn sweep(op: &Operator, freqs: &[f64], kinds: &[usize], show: bool) -> Resul
                 }
                 worst = worst.max(off);
             }
-            space.add(&x, n);
+            let t = std::time::Instant::now();
+            space.add(&x, n, op.threads());
+            joined += t.elapsed().as_secs_f64();
             done[k] = Some(z);
             full += 1;
         }
@@ -362,7 +384,7 @@ pub fn sweep(op: &Operator, freqs: &[f64], kinds: &[usize], show: bool) -> Resul
         let left: Vec<usize> = (0..freqs.len()).filter(|&k| done[k].is_none()).collect();
         if show {
             eprintln!(
-                "         {full} full solutions, off by {worst:.1e}: {:.2} s",
+                "         {full} full solutions, off by {worst:.1e}: {:.2} s, joining {joined:.2}",
                 (t1 - t0).as_secs_f64()
             );
         }
@@ -372,13 +394,13 @@ pub fn sweep(op: &Operator, freqs: &[f64], kinds: &[usize], show: bool) -> Resul
             return Ok(done.into_iter().zip(g).map(of).collect());
         }
         let now_small = Small::new(op, &space, small.take());
+        let t2 = t1.elapsed().as_secs_f64();
         let clean = now_small.clean(op)?;
-        let now = par_map_items(&(0..freqs.len()).collect::<Vec<_>>(), op.threads(), &|&k| {
-            clean.at(op, freqs[k])
-        });
+        let t3 = t1.elapsed().as_secs_f64();
+        let now = clean.at(op, freqs);
         small = Some(now_small);
         if show {
-            eprintln!("         space of {}: {:.2} s", space.width(), t1.elapsed().as_secs_f64());
+            eprintln!("         space of {}: onto it {t2:.2}, cleaned {t3:.2}, all {:.2} s", space.width(), t1.elapsed().as_secs_f64());
         }
         if left.is_empty() {
             return Ok(done.into_iter().zip(now).map(|(d, g)| d.unwrap_or(g)).collect());

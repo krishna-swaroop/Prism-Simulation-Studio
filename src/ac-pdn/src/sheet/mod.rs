@@ -18,6 +18,7 @@
 //! part across the gap between two pours or a pad inside a hole need no
 //! terms of their own.
 
+mod dense;
 pub mod field;
 pub mod layers;
 pub mod plan;

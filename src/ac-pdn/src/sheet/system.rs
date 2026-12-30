@@ -1,5 +1,6 @@
 //! The unknowns, their equations and the sweep.
 
+use super::dense::{add, eigen, lower, par, product, times};
 use super::field::{Cell, Side, across, same};
 use super::layers::Layers;
 use super::plan::{NONE, Plan};
@@ -12,9 +13,7 @@ use crate::terms::{Term, TermBuilder};
 use faer::linalg::triangular_solve::{
     solve_lower_triangular_in_place, solve_upper_triangular_in_place,
 };
-use faer::dyn_stack::{MemBuffer, MemStack};
-use faer::linalg::cholesky::llt::factor::LltRegularization;
-use faer::{Mat, Par, Side as Triangle, Spec};
+use faer::{Mat, Par};
 use sim_numerics::Complex64;
 use sim_numerics::matrix::CMatrix;
 use sim_numerics::sparse::{
@@ -939,7 +938,7 @@ impl<'a> System<'a> {
         let mut q = whole(&potential);
         tell("edges");
         if lower(&mut q, threads).is_err() {
-            potential = positive(&potential)?;
+            potential = positive(&potential, threads)?;
             q = whole(&potential);
             lower(&mut q, threads).map_err(|e| {
                 let p = self.plan.centre(g.cells[0].1 as usize).map(|x| x * 1e3);
@@ -1394,12 +1393,6 @@ fn by_shape(rows: &[Row], r: usize, f: impl Fn(f64) -> f64) -> Mat<f64> {
     })
 }
 
-/// `to += k aᵀ b`, on this thread: others have their own part.
-fn add(to: &mut Mat<f64>, a: &Mat<f64>, b: &Mat<f64>, k: f64) {
-    let more = faer::Accum::Add;
-    faer::linalg::matmul::matmul(to.as_mut(), more, a.transpose(), b, k, Par::Seq);
-}
-
 impl Loss {
     fn new(r: usize) -> Self {
         Self {
@@ -1502,15 +1495,13 @@ fn through(turns: &[Vec<(usize, f64)>], shapes: &Mat<f64>) -> Vec<Vec<f64>> {
 
 /// The nearest matrix without negative energies: far from the parts cells may
 /// be wide against a cavity's height, and the rules then a little off.
-fn positive(m: &Mat<f64>) -> Result<Mat<f64>, String> {
-    let e = m
-        .self_adjoint_eigen(Triangle::Lower)
-        .map_err(|e| format!("{e:?}"))?;
-    let (s, u) = (e.S(), e.U());
+fn positive(m: &Mat<f64>, threads: usize) -> Result<Mat<f64>, String> {
+    let (s, u) = eigen(m, threads)?;
     let n = m.nrows();
-    let least = 1e-6 * (0..n).map(|i| s[i]).fold(0.0, f64::max);
-    let scaled = Mat::from_fn(n, n, |i, j| u[(i, j)] * s[j].max(least));
-    Ok(&scaled * u.transpose())
+    let least = 1e-6 * s.iter().copied().fold(0.0, f64::max);
+    let scaled = Mat::from_fn(n, n, |i, j| u[(i, j)] * s[j].max(least).sqrt());
+    let turned = scaled.transpose().to_owned();
+    Ok(times(&turned, &turned, threads))
 }
 
 /// The share of a shape's energy in its flux below which it has none.
@@ -1525,24 +1516,21 @@ fn crowding(
     threads: usize,
 ) -> Result<(Mat<f64>, Vec<f64>), String> {
     let n = loss.ncols();
-    let eigen = |m: &Mat<f64>| {
-        let e = m.self_adjoint_eigen(Triangle::Lower);
-        e.map_err(|e| format!("{e:?}"))
-    };
-    let energy = eigen(&times(flux, &product(potential, flux, threads), threads))?;
-    let (s, u) = (energy.S(), energy.U());
+    let energy = times(flux, &product(potential, flux, threads), threads);
+    let (s, u) = eigen(&energy, threads)?;
     // of a shape's whole energy, one: those with hardly any in their flux
     // count as without it
     let still: Vec<usize> = (0..n).filter(|&i| s[i] <= STILL).collect();
     let moving: Vec<usize> = (0..n).filter(|&i| s[i] > STILL).collect();
     let basis = Mat::from_fn(n, moving.len(), |i, j| u[(i, moving[j])] / s[moving[j]].sqrt());
-    let own = eigen(&(basis.transpose() * (loss * &basis)))?;
-    let moved = &basis * own.U();
+    let own = times(&basis, &product(loss, &basis, threads), threads);
+    let (own, turn) = eigen(&own, threads)?;
+    let moved = product(&basis, &turn, threads);
     let mix = Mat::from_fn(n, n, |i, j| match j.checked_sub(moving.len()) {
         None => moved[(i, j)],
         Some(j) => u[(i, still[j])],
     });
-    let mut ratio: Vec<f64> = (0..moving.len()).map(|i| own.S()[i].max(0.0)).collect();
+    let mut ratio: Vec<f64> = own.iter().map(|v| v.max(0.0)).collect();
     ratio.resize(n, -1.0);
     Ok((mix, ratio))
 }
@@ -1565,37 +1553,14 @@ fn shapes(l: &Mat<f64>, x: &Mat<f64>, threads: usize) -> Result<Mat<f64>, String
         }
     }
     let g = times(&y, &y, threads);
-    let e = g
-        .self_adjoint_eigen(Triangle::Lower)
-        .map_err(|e| format!("{e:?}"))?;
-    let (s, u) = (e.S(), e.U());
+    let (s, u) = eigen(&g, threads)?;
     let n = g.nrows();
-    let top = (0..n).map(|i| s[i]).fold(0.0, f64::max);
+    let top = s.iter().copied().fold(0.0, f64::max);
     let kept: Vec<usize> = (0..n).filter(|&i| s[i] > WEAK * top).collect();
     let basis = Mat::from_fn(n, kept.len(), |i, j| u[(i, kept[j])] / s[kept[j]].sqrt());
     let mut out = product(&y, &basis, threads);
     solve_upper_triangular_in_place(l.transpose(), out.as_mut(), par(threads));
     Ok(out)
-}
-
-fn par(threads: usize) -> Par {
-    if threads > 1 { Par::rayon(threads) } else { Par::Seq }
-}
-
-/// `aᵀ b`.
-fn times(a: &Mat<f64>, b: &Mat<f64>, threads: usize) -> Mat<f64> {
-    let mut to = Mat::zeros(a.ncols(), b.ncols());
-    let new = faer::Accum::Replace;
-    faer::linalg::matmul::matmul(to.as_mut(), new, a.transpose(), b, 1.0, par(threads));
-    to
-}
-
-/// `a b`.
-fn product(a: &Mat<f64>, b: &Mat<f64>, threads: usize) -> Mat<f64> {
-    let mut to = Mat::zeros(a.nrows(), b.ncols());
-    let new = faer::Accum::Replace;
-    faer::linalg::matmul::matmul(to.as_mut(), new, a, b, 1.0, par(threads));
-    to
 }
 
 /// A matrix whose columns `f` fills, several at once.
@@ -1623,24 +1588,6 @@ fn mirror(m: &mut Mat<f64>) {
             m[(i, j)] = m[(j, i)];
         }
     }
-}
-
-/// The Cholesky factor in place of a symmetric matrix.
-fn lower(q: &mut Mat<f64>, threads: usize) -> Result<(), String> {
-    let par = par(threads);
-    use faer::linalg::cholesky::llt::factor::{cholesky_in_place, cholesky_in_place_scratch};
-    let size = cholesky_in_place_scratch::<f64>(q.nrows(), par, Spec::default());
-    let mut memory = MemBuffer::new(size);
-    let regular = LltRegularization::default();
-    cholesky_in_place(
-        q.as_mut(),
-        regular,
-        par,
-        MemStack::new(&mut memory),
-        Spec::default(),
-    )
-    .map(|_| ())
-    .map_err(|e| format!("{e:?}"))
 }
 
 /// The part of a triangle in the strip from `a` to `b`.
