@@ -19,8 +19,13 @@ use sim_numerics::Complex64;
 use sim_numerics::matrix::CMatrix;
 
 /// Largest difference between a full solution and the space's own answer
-/// there, over the largest entry of its row and column, that ends the search.
-const CLOSE: f64 = 1e-4;
+/// there, over the size of its row and column, that ends the search. At the
+/// lowest frequencies the full solutions are themselves no better than 1e-4.
+const CLOSE: f64 = 3e-4;
+/// Energy of a pattern over the largest one's that is rounding.
+const ROUND: f64 = 1e-13;
+/// Full solutions in a row the space must have told before.
+const CHECKS: usize = 2;
 /// A direction this small beside its field is noise.
 const NOISE: f64 = 1e-10;
 
@@ -100,82 +105,178 @@ struct Rows {
 }
 
 impl Rows {
-    fn of(&self, i: usize) -> (usize, &[f64]) {
+    fn of(&self, i: usize) -> (usize, usize, &[f64]) {
         let k = self.at.iter().rposition(|a| a.0 <= i).unwrap_or(0);
         let (first, from, w) = self.at[k];
-        (from, &self.bases[k][(i - first) * w..(i - first + 1) * w])
+        (k, from, &self.bases[k][(i - first) * w..(i - first + 1) * w])
     }
 }
 
 /// The operator on the space.
 struct Small {
+    /// Per kind of unknown how many directions it has.
+    widths: Vec<usize>,
     terms: Vec<Mat<f64>>,
     ports: Mat<f64>,
 }
 
+/// Entries of a term one thread takes at a time.
+const RUN: usize = 100_000;
+
 impl Small {
-    fn new(op: &Operator, space: &Space) -> Self {
+    /// `before` is the operator on what the space was: only its new
+    /// directions are taken through the terms.
+    fn new(op: &Operator, space: &Space, before: Option<Self>) -> Self {
         let (rows, m) = (space.rows(), space.width());
-        let all: Vec<usize> = (0..op.terms().len()).collect();
-        // every term cut into runs of whole columns
+        let old: Vec<usize> = match &before {
+            Some(b) => b.widths.clone(),
+            None => vec![0; space.kinds.len()],
+        };
         let mut runs: Vec<(usize, usize, usize)> = Vec::new();
-        for &t in &all {
-            let n = op.terms()[t].1.len();
-            let step = 200_000;
-            runs.extend((0..n.div_ceil(step)).map(|k| (t, k * step, ((k + 1) * step).min(n))));
+        for (t, term) in op.terms().iter().enumerate() {
+            let n = term.1.len();
+            runs.extend((0..n.div_ceil(RUN)).map(|k| (t, k * RUN, ((k + 1) * RUN).min(n))));
         }
+        // columns of the result are the new directions, one after another
+        let mut start = Vec::new();
+        let mut fresh = 0;
+        for (k, a) in rows.at.iter().enumerate() {
+            start.push(fresh);
+            fresh += a.2 - old[k];
+        }
+        // for a column `j` of a term: Σᵢ v rᵢ, against the new part of rⱼ, and
+        // Σᵢ v (new part of rᵢ) against the whole of rⱼ
         let one = |&(t, from, to): &(usize, usize, usize)| {
-            let mut out = Mat::<f64>::zeros(m, m);
-            let mut sum = vec![0.0; m];
+            let mut out = vec![0.0; m * fresh];
+            let mut whole = vec![0.0; m];
+            let mut new = vec![0.0; fresh];
+            let mut kinds = vec![false; rows.at.len()];
             let mut open: Option<usize> = None;
-            let mut touched = [usize::MAX, 0];
-            let close = |j: usize, sum: &mut [f64], touched: &mut [usize; 2], out: &mut Mat<f64>| {
-                let (at, v) = rows.of(j);
-                for (b, &v) in v.iter().enumerate().filter(|x| *x.1 != 0.0) {
-                    let c = out.col_mut(at + b).try_as_col_major_mut();
-                    if let Some(c) = c {
-                        let c = c.as_slice_mut();
-                        for a in touched[0]..touched[1] {
-                            c[a] += sum[a] * v;
-                        }
+            let mut close = |j: usize, whole: &mut [f64], new: &mut [f64], kinds: &mut [bool]| {
+                let (kj, aj, rj) = rows.of(j);
+                for (k, seen) in kinds.iter_mut().enumerate().filter(|x| *x.1) {
+                    let (_, at, w) = rows.at[k];
+                    for (c, &v) in rj[old[kj]..].iter().enumerate() {
+                        let to = (start[kj] + c) * m + at;
+                        out[to..to + w].iter_mut().zip(&whole[at..at + w]).for_each(|(o, s)| *o += s * v);
                     }
+                    for c in start[k]..start[k] + w - old[k] {
+                        let v = new[c];
+                        let to = c * m + aj;
+                        out[to..to + rj.len()].iter_mut().zip(rj).for_each(|(o, r)| *o += r * v);
+                    }
+                    whole[at..at + w].fill(0.0);
+                    new[start[k]..start[k] + w - old[k]].fill(0.0);
+                    *seen = false;
                 }
-                if touched[0] < touched[1] {
-                    sum[touched[0]..touched[1]].fill(0.0);
-                }
-                *touched = [usize::MAX, 0];
             };
             for (_, i, j, v) in op.terms()[t].1.span(from, to) {
                 if open != Some(j) {
                     if let Some(o) = open {
-                        close(o, &mut sum, &mut touched, &mut out);
+                        close(o, &mut whole, &mut new, &mut kinds);
                     }
                     open = Some(j);
                 }
-                // the pair and its mirror: half of the diagonal here
+                // the pair and its mirror: half of the diagonal each time
                 let v = if i == j { 0.5 * v } else { v };
-                let (at, r) = rows.of(i);
-                touched = [touched[0].min(at), touched[1].max(at + r.len())];
-                sum[at..at + r.len()].iter_mut().zip(r).for_each(|(s, r)| *s += v * r);
+                let (k, at, r) = rows.of(i);
+                kinds[k] = true;
+                whole[at..at + r.len()].iter_mut().zip(r).for_each(|(s, r)| *s += v * r);
+                let part = &r[old[k]..];
+                new[start[k]..start[k] + part.len()].iter_mut().zip(part).for_each(|(s, r)| *s += v * r);
             }
             if let Some(o) = open {
-                close(o, &mut sum, &mut touched, &mut out);
+                close(o, &mut whole, &mut new, &mut kinds);
             }
             out
         };
-        let mut terms = vec![Mat::<f64>::zeros(m, m); all.len()];
+        // where a direction stands: per kind the old ones, then the new
+        let place: Vec<usize> = rows
+            .at
+            .iter()
+            .enumerate()
+            .flat_map(|(k, a)| (a.1 + old[k])..(a.1 + a.2).max(a.1 + old[k]))
+            .collect::<Vec<_>>();
+        let was: Vec<usize> = rows.at.iter().enumerate().flat_map(|(k, a)| a.1..a.1 + old[k]).collect();
+        let mut terms = match before {
+            Some(b) => b
+                .terms
+                .iter()
+                .map(|t| {
+                    let mut to = Mat::<f64>::zeros(m, m);
+                    for (j, &q) in was.iter().enumerate() {
+                        for (i, &p) in was.iter().enumerate() {
+                            to[(p, q)] = t[(i, j)];
+                        }
+                    }
+                    to
+                })
+                .collect(),
+            None => vec![Mat::<f64>::zeros(m, m); op.terms().len()],
+        };
+        let is_new: Vec<bool> = {
+            let mut n = vec![false; m];
+            place.iter().for_each(|&p| n[p] = true);
+            n
+        };
         for (r, part) in runs.iter().zip(par_map_items(&runs, op.threads(), &one)) {
-            terms[r.0] += &part;
-            terms[r.0] += part.transpose();
+            let t = &mut terms[r.0];
+            for (c, &q) in place.iter().enumerate() {
+                for p in 0..m {
+                    let v = part[c * m + p];
+                    t[(p, q)] += v;
+                    if !is_new[p] {
+                        t[(q, p)] += v;
+                    }
+                }
+            }
         }
         let mut ports = Mat::zeros(m, op.ports().len());
         for (p, column) in op.ports().iter().enumerate() {
             for &(i, v) in column {
-                let (at, r) = rows.of(i);
+                let (_, at, r) = rows.of(i);
                 r.iter().enumerate().for_each(|(k, r)| ports[(at + k, p)] += v * r);
             }
         }
-        Self { terms, ports }
+        Self {
+            widths: rows.at.iter().map(|a| a.2).collect(),
+            terms,
+            ports,
+        }
+    }
+
+    /// The terms with their weights that grow without limit towards direct
+    /// current freed of rounding: a pattern of voltages and fields that drives
+    /// no current and holds no flux must have no energy at all there, or it
+    /// outweighs the planes' charge.
+    fn clean(&self, op: &Operator) -> Result<Self, String> {
+        let one = |(k, t): (usize, &Mat<f64>)| {
+            if !op.stiff(k) {
+                return Ok(t.clone());
+            }
+            let m = t.nrows();
+            // each direction by its own size first
+            let size: Vec<f64> = (0..m).map(|i| t[(i, i)].max(0.0).sqrt()).collect();
+            let top = size.iter().copied().fold(0.0, f64::max);
+            let scale: Vec<f64> = size.iter().map(|s| s.max(1e-7 * top)).collect();
+            if top == 0.0 {
+                return Ok(t.clone());
+            }
+            let unit = Mat::from_fn(m, m, |i, j| t[(i, j)] / scale[i] / scale[j]);
+            let e = unit.self_adjoint_eigen(faer::Side::Lower).map_err(|e| format!("{e:?}"))?;
+            let (v, u) = (e.S(), e.U());
+            let most = (0..m).map(|i| v[i]).fold(0.0, f64::max);
+            let root = Mat::from_fn(m, m, |i, j| {
+                let v = if v[j] > ROUND * most { v[j].sqrt() } else { 0.0 };
+                scale[i] * u[(i, j)] * v
+            });
+            Ok(&root * root.transpose())
+        };
+        Ok(Self {
+            widths: self.widths.clone(),
+            terms: self.terms.iter().enumerate().map(one).collect::<Result<_, String>>()?,
+            ports: self.ports.clone(),
+        })
     }
 
     fn at(&self, op: &Operator, f: f64) -> CMatrix {
@@ -237,7 +338,8 @@ pub fn sweep(op: &Operator, freqs: &[f64], kinds: &[usize], show: bool) -> Resul
     let mut next: Vec<usize> = (0..batch.max(3)).map(|k| k * last / (batch.max(3) - 1)).collect();
     next.dedup();
     let mut guess: Option<Vec<CMatrix>> = None;
-    let mut calm = 0;
+    let mut small: Option<Small> = None;
+    let mut checks = 0;
     let mut full = 0;
     loop {
         let t0 = std::time::Instant::now();
@@ -245,7 +347,11 @@ pub fn sweep(op: &Operator, freqs: &[f64], kinds: &[usize], show: bool) -> Resul
         for (&k, r) in next.iter().zip(solver.fields(&next.iter().map(|&k| freqs[k]).collect::<Vec<_>>())) {
             let (z, x) = r?;
             if let Some(g) = &guess {
-                worst = worst.max(apart(&z, &g[k], ports));
+                let off = apart(&z, &g[k], ports);
+                if show {
+                    eprintln!("         at {:.2e} Hz off by {off:.1e}, Z {:.2e}", freqs[k], z.get(0, 0).norm());
+                }
+                worst = worst.max(off);
             }
             space.add(&x, n);
             done[k] = Some(z);
@@ -253,17 +359,28 @@ pub fn sweep(op: &Operator, freqs: &[f64], kinds: &[usize], show: bool) -> Resul
         }
         let t1 = std::time::Instant::now();
         let had = guess.take();
-        calm = if had.is_some() && worst < CLOSE { calm + 1 } else { 0 };
         let left: Vec<usize> = (0..freqs.len()).filter(|&k| done[k].is_none()).collect();
-        let small = Small::new(op, &space);
-        let now = par_map_items(&(0..freqs.len()).collect::<Vec<_>>(), op.threads(), &|&k| small.at(op, freqs[k]));
         if show {
             eprintln!(
-                "         {full} full solutions, space of {}, last off by {worst:.1e}: {:.2} s and {:.2} s",
-                space.width(), (t1 - t0).as_secs_f64(), t1.elapsed().as_secs_f64()
+                "         {full} full solutions, off by {worst:.1e}: {:.2} s",
+                (t1 - t0).as_secs_f64()
             );
         }
-        if calm >= 1 || left.is_empty() {
+        checks = if worst < CLOSE { checks + next.len() } else { 0 };
+        if let Some(g) = had.as_ref().filter(|_| checks >= CHECKS || left.is_empty()) {
+            let of = |(d, g): (Option<CMatrix>, &CMatrix)| d.unwrap_or_else(|| g.clone());
+            return Ok(done.into_iter().zip(g).map(of).collect());
+        }
+        let now_small = Small::new(op, &space, small.take());
+        let clean = now_small.clean(op)?;
+        let now = par_map_items(&(0..freqs.len()).collect::<Vec<_>>(), op.threads(), &|&k| {
+            clean.at(op, freqs[k])
+        });
+        small = Some(now_small);
+        if show {
+            eprintln!("         space of {}: {:.2} s", space.width(), t1.elapsed().as_secs_f64());
+        }
+        if left.is_empty() {
             return Ok(done.into_iter().zip(now).map(|(d, g)| d.unwrap_or(g)).collect());
         }
         // where the last step changed the answer most, and far from any

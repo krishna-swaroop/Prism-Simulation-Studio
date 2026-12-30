@@ -679,7 +679,7 @@ impl<'a> System<'a> {
             .map(|&(i, j, _)| (i as usize, j as usize));
         let pattern = Arc::new(SymPattern::from_entries(n, places).map_err(text)?);
         let mut terms = Vec::new();
-        let show = std::env::var_os("GROUPS").is_some();
+        let show = std::env::var_os("OPENINGS").is_some();
         for (w, v) in raw {
             if show {
                 eprintln!("weight {w:?} {} entries", v.len());
@@ -813,6 +813,13 @@ impl<'a> System<'a> {
         threads: usize,
     ) -> Result<Few, String> {
         let ne = g.edges.len();
+        let t0 = std::time::Instant::now();
+        let show = ne > 500 && std::env::var_os("OPENINGS").is_some();
+        let tell = |what: &str| {
+            if show {
+                eprintln!("  step {:.3} {what}", t0.elapsed().as_secs_f64());
+            }
+        };
         let name: HashMap<(usize, u32), usize> =
             g.edges.iter().enumerate().map(|(i, &x)| (x, i)).collect();
         let cells: Vec<Cell> = g
@@ -842,6 +849,7 @@ impl<'a> System<'a> {
         let mut potential = Mat::from_fn(rows.len(), rows.len(), |i, j| {
             0.5 * (potential[i][j] + potential[j][i])
         });
+        tell("potential");
         // Cᵀ G C
         let of_edges = |potential: &Mat<f64>| {
             let mut half = Mat::<f64>::zeros(rows.len(), ne);
@@ -911,6 +919,7 @@ impl<'a> System<'a> {
             q
         };
         let mut q = whole(&potential);
+        tell("edges");
         if lower(&mut q).is_err() {
             potential = positive(&potential)?;
             q = whole(&potential);
@@ -919,6 +928,7 @@ impl<'a> System<'a> {
                 format!("an opening at {p:?} mm: {e}")
             })?;
         }
+        tell("factor");
         // what drives it: the voltages of each cavity and the ports
         let wide: usize = drives.iter().map(|d| d.1.len()).sum();
         let mut loads: Vec<(usize, Vec<(usize, f64)>)> = Vec::new();
@@ -939,15 +949,18 @@ impl<'a> System<'a> {
             on.iter().for_each(|&(i, v)| x[(i, wide + k)] += v);
         }
         let shapes = shapes(&q, &x)?;
+        tell("shapes");
         // by how their own flux crowds the current
         let mut loss = Mat::<f64>::zeros(shapes.ncols(), shapes.ncols());
         self.faces(g, (&cells, &turns, &shapes, &name), threads, Err(&mut loss));
+        tell("faces own");
         let flux = Mat::from_fn(g.cells.len(), shapes.ncols(), |m, k| {
             turns[m].iter().map(|&(e, s)| s * shapes[(e, k)]).sum()
         });
         let (shapes, modes) = crowding(&shapes, (&flux, &potential), &loss)?;
+        tell("crowding");
         let r = shapes.ncols();
-        if std::env::var_os("GROUPS").is_some() {
+        if std::env::var_os("OPENINGS").is_some() {
             eprintln!("group {ne} edges {} cells {wide} voltages {r} shapes", g.cells.len());
         }
         let mut out = Few {
@@ -984,6 +997,7 @@ impl<'a> System<'a> {
             let one = (0..r).map(|i| (*p, i as u32, to[(i, wide + k)]));
             out.ports.extend(one);
         }
+        tell("own");
         let layer = g.cells[0].0;
         // a shape without loss of its own is far below any other
         let bins: Vec<i32> = modes
@@ -997,6 +1011,7 @@ impl<'a> System<'a> {
         }
         let to = Ok((&mut out, &bins[..]));
         self.faces(g, (&cells, &turns, &shapes, &name), threads, to);
+        tell("faces rest");
         Ok(out)
     }
 
@@ -1086,13 +1101,18 @@ impl<'a> System<'a> {
                 let reach = side.reach();
                 let near: Vec<usize> = mine.iter().map(|m| m.0).collect();
                 let b = box_of(&near, reach);
-                let around: Vec<usize> = places
+                let mut around: Vec<usize> = places
                     .into_iter()
                     .filter(|&t| {
                         let p = self.plan.centre(t);
                         (0..2).all(|k| b[0][k] < p[k] && p[k] < b[1][k])
                     })
                     .collect();
+                // neighbours together: a run of them then feels few cells
+                around.sort_by_key(|&t| {
+                    let p = self.plan.centre(t);
+                    [0, 1].map(|k| ((p[k] - b[0][k]) / PATCH) as i64)
+                });
                 let own = if below { l } else { l.max(1) - 1 };
                 let weight = Weight::Face(l, own.min(nl - 2));
                 // each shape's flux through the cells felt here
@@ -1103,6 +1123,24 @@ impl<'a> System<'a> {
                     let mut part = Loss::new(r, alone);
                     let mut rows: Vec<Row> = Vec::new();
                     let (mut taken, mut slopes) = (Vec::new(), Vec::new());
+                    // the cells any of them feels
+                    let mut seen = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+                    for &t in *some {
+                        let p = self.plan.centre(t);
+                        for k in 0..2 {
+                            seen[0][k] = seen[0][k].min(p[k]);
+                            seen[1][k] = seen[1][k].max(p[k]);
+                        }
+                    }
+                    let near: Vec<usize> = (0..mine.len())
+                        .filter(|&m| {
+                            let c = &cells[mine[m].0];
+                            let away = [0, 1].map(|k| {
+                                (seen[0][k] - c.centre[k]).max(c.centre[k] - seen[1][k]).max(0.0)
+                            });
+                            away[0].hypot(away[1]) < reach + c.size
+                        })
+                        .collect();
                     for &t in *some {
                         let missing = self.missing[l][t];
                         if missing && (cavity.is_none() || alone) {
@@ -1126,11 +1164,12 @@ impl<'a> System<'a> {
                         let d = |m: &(usize, bool, f64)| {
                             crate::kernel::curve::dist(cells[m.0].centre, here.centre)
                         };
-                        if !mine.iter().any(|m| d(m) < reach + cells[m.0].size) {
+                        if !near.iter().any(|&m| d(&mine[m]) < reach + cells[mine[m].0].size) {
                             continue;
                         }
                         for x in here.points() {
-                            slopes.extend(mine.iter().map(|m| {
+                            slopes.extend(near.iter().map(|&m| {
+                                let m = &mine[m];
                                 if d(m) < reach + cells[m.0].size {
                                     cells[m.0].slope(*x, side, m.1)
                                 } else {
@@ -1140,12 +1179,16 @@ impl<'a> System<'a> {
                             rows.push((w, even.as_ref().map(|e| at_point(e, &here, *x))));
                         }
                     }
-                    let n = mine.len();
+                    let n = near.len();
                     let turned = Mat::from_fn(2 * rows.len(), n, |i, m| {
                         let s = slopes[i / 2 * n + m];
                         if i % 2 == 0 { s[1] } else { -s[0] }
                     });
-                    part.copper(&rows, &(turned * &felt));
+                    let felt = Mat::from_fn(n, r, |m, i| felt[(near[m], i)]);
+                    let mut own = Mat::zeros(2 * rows.len(), r);
+                    let (to, one) = (faer::Accum::Replace, 1.0);
+                    faer::linalg::matmul::matmul(own.as_mut(), to, &turned, &felt, one, Par::Seq);
+                    part.copper(&rows, &own);
                     part.missing(&taken);
                     part
                 };
@@ -1279,6 +1322,9 @@ fn at_edge(log: f64) -> (f64, f64) {
     (mix(a.0, b.0), mix(a.1, b.1))
 }
 
+/// Side of the squares by which triangles are put in order (m).
+const PATCH: f64 = 1e-3;
+
 /// How far the current on an outer face is followed (m).
 const OUTER: f64 = 4e-3;
 
@@ -1323,6 +1369,12 @@ fn by_shape(rows: &[Row], r: usize, f: impl Fn(f64) -> f64) -> Mat<f64> {
     })
 }
 
+/// `to += k aᵀ b`, on this thread: others have their own part.
+fn add(to: &mut Mat<f64>, a: &Mat<f64>, b: &Mat<f64>, k: f64) {
+    let more = faer::Accum::Add;
+    faer::linalg::matmul::matmul(to.as_mut(), more, a.transpose(), b, k, Par::Seq);
+}
+
 impl Loss {
     fn new(r: usize, alone: bool) -> Self {
         Self {
@@ -1357,10 +1409,10 @@ impl Loss {
             }
         }
         if self.alone {
-            self.shapes += own.transpose() * &scaled;
+            add(&mut self.shapes, own, &scaled, 1.0);
             return;
         }
-        self.meet += scaled.transpose() * by_shape(rows, r, |_| 1.0);
+        add(&mut self.meet, &scaled, &by_shape(rows, r, |_| 1.0), 1.0);
         Self::mix(&mut self.met, rows, own);
     }
 
@@ -1368,7 +1420,7 @@ impl Loss {
     fn missing(&mut self, rows: &[Row]) {
         let r = self.shapes.ncols();
         let even = by_shape(rows, r, |_| 1.0);
-        self.shapes -= even.transpose() * by_shape(rows, r, |w| w);
+        add(&mut self.shapes, &even, &by_shape(rows, r, |w| w), -1.0);
         Self::mix(&mut self.mixed, rows, &(faer::Scale(-1.0) * &even));
         for (w, even) in rows {
             let volts = even.iter().flat_map(|e| &e.0);
@@ -1576,6 +1628,11 @@ impl Operator<'_> {
 
     pub(super) fn threads(&self) -> usize {
         self.threads
+    }
+
+    /// Whether term `k`'s weight grows without limit towards direct current.
+    pub(super) fn stiff(&self, k: usize) -> bool {
+        matches!(self.terms[k].0, Weight::Series(..) | Weight::Flux)
     }
 
     /// Term `k`'s weight.

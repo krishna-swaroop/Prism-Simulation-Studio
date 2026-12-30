@@ -30,7 +30,13 @@ impl SymbolicAnalysis {
     /// # Errors
     /// [`SparseError::Backend`].
     pub fn new(pattern: Arc<SymPattern>, weak: &[usize]) -> Result<Self, SparseError> {
-        let mut settings = Settings::default().with_ordering(OrderingMethod::Amf);
+        let way = match std::env::var("ORDER").as_deref() {
+            Ok("nd") => OrderingMethod::MetisND,
+            Ok("amd") => OrderingMethod::Amd,
+            Ok("auto") => OrderingMethod::Auto,
+            _ => OrderingMethod::Amf,
+        };
+        let mut settings = Settings::default().with_ordering(way);
         settings.serial = true;
         let mut template = CscMatrix {
             n: pattern.n(),
