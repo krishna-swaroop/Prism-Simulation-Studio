@@ -251,3 +251,15 @@ fn a_port_matrix_agrees_with_the_solution() {
     let again = Factorization::new(&sym, &a).unwrap();
     assert_eq!(again.port_matrix(&b).unwrap(), z);
 }
+
+#[test]
+fn entry_lists_make_the_same_pattern() {
+    let a = [(4, 1, 0.0), (1, 4, 0.0), (0, 0, 0.0)];
+    let b = [(3, 2, 0.0), (2, 1, 0.0), (4, 1, 0.0)];
+    let all = a.iter().chain(&b).map(|e| (e.0 as usize, e.1 as usize));
+    let one = SymPattern::from_entries(5, all).unwrap();
+    for threads in [1, 2, 7] {
+        assert_eq!(one, SymPattern::from_lists(5, &[&a, &b], threads).unwrap());
+    }
+    assert!(SymPattern::from_lists(4, &[&a], 2).is_err());
+}

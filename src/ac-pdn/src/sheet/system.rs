@@ -140,6 +140,8 @@ pub struct System<'a> {
     n: usize,
     /// How far open space is felt from each triangle (m).
     reach: Vec<f64>,
+    /// The triangles by the square their centre is in, [`SQUARE`] wide.
+    squares: HashMap<(i64, i64), Vec<u32>>,
     threads: usize,
 }
 
@@ -210,8 +212,13 @@ impl<'a> System<'a> {
             edge: HashMap::new(),
             n: n as usize,
             reach,
+            squares: HashMap::new(),
             threads,
         };
+        for t in 0..nt {
+            let c = plan.centre(t).map(|x| (x / SQUARE).floor() as i64);
+            out.squares.entry((c[0], c[1])).or_default().push(t as u32);
+        }
         out.state = out.states(&copper);
         out.idle = out.tree();
         out.group();
@@ -615,6 +622,13 @@ impl<'a> System<'a> {
                 }
             }
         }
+        let t0 = std::time::Instant::now();
+        let show = std::env::var_os("OPENINGS").is_some();
+        let tell = |what: &str| {
+            if show {
+                eprintln!("  part {:.2} {what}", t0.elapsed().as_secs_f64());
+            }
+        };
         let mut raw: BTreeMap<Weight, Vec<(u32, u32, f64)>> = BTreeMap::new();
         for t in 0..self.plan.t.len() {
             let m = mass(self.plan.corners(t));
@@ -634,18 +648,22 @@ impl<'a> System<'a> {
                 }
             }
         }
+        tell("series");
         self.capacitance(&mut raw);
+        tell("shunt");
         let mut flux = Vec::new();
         for g in self.groups.iter().filter(|g| self.sparse(g)) {
             self.flux(g, &mut flux);
         }
         raw.insert(Weight::Flux, flux);
+        tell("flux");
         let alone: Vec<&Group> = self.groups.iter().filter(|g| !self.sparse(g)).collect();
         // the few large ones on every thread, the many small ones side by side
         let (large, small): (Vec<&Group>, Vec<&Group>) =
             alone.into_iter().partition(|g| g.edges.len() > 1000);
         let mut parts = par_map_items(&small, self.threads, &|g| self.alone(g, &strips, 1));
         parts.extend(large.iter().map(|g| self.alone(g, &strips, self.threads)));
+        tell("openings");
         let mut n = self.n;
         for part in parts {
             let part = part?;
@@ -675,23 +693,23 @@ impl<'a> System<'a> {
             add(Weight::Barrel((b.plating * 1e9).round() as u32), i, b.squares);
             add(Weight::Thin, i, b.more);
         }
-        let places = raw
-            .values()
-            .flatten()
-            .map(|&(i, j, _)| (i as usize, j as usize));
-        let pattern = Arc::new(SymPattern::from_entries(n, places).map_err(text)?);
-        let mut terms = Vec::new();
-        let show = std::env::var_os("OPENINGS").is_some();
-        for (w, v) in raw {
-            if show {
-                eprintln!("weight {w:?} {} entries", v.len());
-            }
+        tell("together");
+        let raw: Vec<(Weight, Vec<(u32, u32, f64)>)> = raw.into_iter().collect();
+        let places: Vec<&[(u32, u32, f64)]> = raw.iter().map(|r| &r.1[..]).collect();
+        let pattern = SymPattern::from_lists(n, &places, self.threads).map_err(text)?;
+        let pattern = Arc::new(pattern);
+        tell("pattern");
+        let one = |(w, v): &(Weight, Vec<(u32, u32, f64)>)| {
             let mut t = TermBuilder::new(Arc::clone(&pattern));
-            for (i, j, x) in v {
+            for &(i, j, x) in v {
                 t.add(i as usize, j as usize, x).map_err(text)?;
             }
-            terms.push((w, t.finish()));
-        }
+            Ok((*w, t.finish()))
+        };
+        let terms = par_map_items(&raw, self.threads, &one);
+        let terms = terms.into_iter().collect::<Result<Vec<_>, String>>()?;
+        drop(raw);
+        tell("terms");
         Ok(Operator {
             layers: self.layers,
             pattern,
@@ -1058,11 +1076,23 @@ impl<'a> System<'a> {
             }
             b
         };
+        // no side is felt further than this
+        let most = self.layers.cavities.iter().map(|c| Side::Cavity { h: c.h }.reach());
+        let most = most.fold(OUTER, f64::max) * self.layers.cavities.len().max(1) as f64;
+        let all: Vec<usize> = (0..cells.len()).collect();
+        let b = box_of(&all, most).map(|p| p.map(|x| (x / SQUARE).floor() as i64));
+        let mut round: Vec<usize> = Vec::new();
+        for i in b[0][0]..=b[1][0] {
+            for j in b[0][1]..=b[1][1] {
+                round.extend(self.squares.get(&(i, j)).into_iter().flatten().map(|&t| t as usize));
+            }
+        }
+        round.sort_unstable();
         for (l, below) in (0..nl).flat_map(|l| [(l, false), (l, true)]) {
             // the triangles by what lies on this side of the layer
             let mut open: Vec<usize> = Vec::new();
             let mut within: BTreeMap<usize, (f64, Vec<usize>)> = BTreeMap::new();
-            for t in (0..self.plan.t.len()).filter(|&t| self.state[l][t] != State::Gone) {
+            for &t in round.iter().filter(|&&t| self.state[l][t] != State::Gone) {
                 match self.beside(l, t, below) {
                     None => open.push(t),
                     // the copper under a layer that is far off faces the air
@@ -1327,6 +1357,9 @@ fn at_edge(log: f64) -> (f64, f64) {
 
 /// Side of the squares by which triangles are put in order (m).
 const PATCH: f64 = 1e-3;
+
+/// Side of [`System::squares`] (m).
+const SQUARE: f64 = 2e-3;
 
 /// How far the current on an outer face is followed (m).
 const OUTER: f64 = 4e-3;

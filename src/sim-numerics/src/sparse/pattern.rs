@@ -56,6 +56,84 @@ impl SymPattern {
         })
     }
 
+    /// [`Self::from_entries`] for many entries `(row, column, value)` in
+    /// lists, `threads` at once.
+    ///
+    /// # Errors
+    /// [`SparseError::OutOfBounds`].
+    pub fn from_lists(
+        n: usize,
+        lists: &[&[(u32, u32, f64)]],
+        threads: usize,
+    ) -> Result<Self, SparseError> {
+        let mut at = vec![1usize; n + 1];
+        for &(i, j, _) in lists.iter().copied().flatten() {
+            let (row, column) = (i as usize, j as usize);
+            if row >= n || column >= n {
+                return Err(SparseError::OutOfBounds { row, column, n });
+            }
+            at[row.min(column)] += 1;
+        }
+        // where each column begins, the diagonal first
+        let mut sum = 0;
+        for a in &mut at {
+            (*a, sum) = (sum, sum + *a);
+        }
+        at[n] = sum - 1;
+        let mut rows = vec![0u32; at[n]];
+        let mut next = at.clone();
+        for j in 0..n {
+            rows[next[j]] = j as u32;
+            next[j] += 1;
+        }
+        for &(i, j, _) in lists.iter().copied().flatten() {
+            let (row, column) = (i.max(j), i.min(j) as usize);
+            rows[next[column]] = row;
+            next[column] += 1;
+        }
+        drop(next);
+        // each column's rows in order, once
+        let step = n.div_ceil(threads.max(1)).max(1);
+        let mut counts = vec![0usize; n];
+        std::thread::scope(|s| {
+            let mut rest = &mut rows[..];
+            for (k, counts) in counts.chunks_mut(step).enumerate() {
+                let from = k * step;
+                let (mine, others) = rest.split_at_mut(at[from + counts.len()] - at[from]);
+                rest = others;
+                let at = &at;
+                s.spawn(move || {
+                    for (c, count) in counts.iter_mut().enumerate() {
+                        let j = from + c;
+                        let column = &mut mine[at[j] - at[from]..at[j + 1] - at[from]];
+                        column.sort_unstable();
+                        let mut kept = 0;
+                        for i in 0..column.len() {
+                            if i == 0 || column[i] != column[kept - 1] {
+                                column[kept] = column[i];
+                                kept += 1;
+                            }
+                        }
+                        *count = kept;
+                    }
+                });
+            }
+        });
+        let mut col_ptr = vec![0; n + 1];
+        for j in 0..n {
+            col_ptr[j + 1] = col_ptr[j] + counts[j];
+        }
+        let mut row_idx = Vec::with_capacity(col_ptr[n]);
+        for j in 0..n {
+            row_idx.extend(rows[at[j]..at[j] + counts[j]].iter().map(|&r| r as usize));
+        }
+        Ok(Self {
+            n,
+            col_ptr,
+            row_idx,
+        })
+    }
+
     /// Dimension `n`.
     #[must_use]
     pub fn n(&self) -> usize {
