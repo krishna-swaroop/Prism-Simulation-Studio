@@ -198,7 +198,10 @@ fn site_barrel(k: usize, s: &Site) -> Barrel {
 }
 
 /// The cropped board, and the slices that carry it from the parts outward.
-fn cropped(model: &BoardModel, w: &Window<'_>) -> Result<(BoardModel, Vec<String>), RegionError> {
+///
+/// # Errors
+/// A copper operation that fails.
+pub fn cropped(model: &BoardModel, w: &Window<'_>) -> Result<(BoardModel, Vec<String>), RegionError> {
     let mut planes = Vec::new();
     for plane in model
         .planes

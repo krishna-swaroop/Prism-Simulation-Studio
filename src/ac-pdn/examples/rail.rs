@@ -53,7 +53,21 @@ fn main() -> Result<(), String> {
             away: v[4],
             across: v.get(5).copied().unwrap_or(3.0),
         };
-        ac_pdn::rail::run_sheet(&m, (sizes, v[2] * 1e-3, s.threads), &freqs)?
+        let settings = (sizes, v[2] * 1e-3, s.threads);
+        // from direct current up
+        if std::env::var_os("STEADY").is_some() {
+            let area = std::env::var("WINDOW_MM").ok().map(|w| {
+                let w: Vec<f64> = w.split(',').filter_map(|x| num(x).ok()).map(|x| x * 1e-3).collect();
+                [[w[0], w[1]], [w[2], w[3]]]
+            });
+            let t = std::time::Instant::now();
+            let flow = ac_pdn::steady::flow(&bytes, (rail, reference), &parts, (area, threads))?;
+            let flow = flow.ok_or("no direct current between the parts")?;
+            println!("steady flow on {} branches in {:.2} s", flow.branches, t.elapsed().as_secs_f64());
+            ac_pdn::rail::run_from_dc(&m, settings, (&flow, &freqs))?
+        } else {
+            ac_pdn::rail::run_sheet(&m, settings, &freqs)?
+        }
     } else {
         ac_pdn::rail::run(&m, s, &freqs)?
     };

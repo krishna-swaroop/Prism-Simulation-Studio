@@ -9,11 +9,12 @@ use crate::board::Model;
 use crate::kernel::agg::ETA;
 use crate::kernel::bg::{BgSpec, background};
 use crate::kernel::curve::bbox_union;
-use crate::material::wall_impedance;
+use crate::material::{Series, wall_impedance};
 use crate::padpath::solve_all;
-use crate::policy::{COPPER_SIGMA, PLATING_M};
+use crate::policy::{COPPER_SIGMA, MU0, PLATING_M};
 use crate::sheet;
 use crate::solve::{Column, Operator, tie};
+use crate::steady::{Flow, Mix};
 use sim_numerics::Complex64;
 use sim_numerics::matrix::CMatrix;
 use std::collections::BTreeMap;
@@ -148,9 +149,120 @@ const NEAR: f64 = 3e-3;
 /// A mesh, system or solve that fails, named.
 pub fn run_sheet(
     m: &Model,
-    (mut sizes, reach, threads): (sheet::plan::Sizes, f64, usize),
+    settings: (sheet::plan::Sizes, f64, usize),
     freqs: &[f64],
 ) -> Result<Outcome, String> {
+    solve_sheet(m, settings, freqs).map(|x| x.0)
+}
+
+/// The same from direct current up, with the parts' steady flow. The fields
+/// are solved where copper is thicker than the skin depth; below, the two
+/// flows are mixed ([`crate::steady`]).
+///
+/// # Errors
+/// As [`run_sheet`], and parts of copper that no direct current joins.
+pub fn run_from_dc(
+    m: &Model,
+    settings: (sheet::plan::Sizes, f64, usize),
+    (flow, freqs): (&Flow, &[f64]),
+) -> Result<Outcome, String> {
+    use std::f64::consts::{PI, TAU};
+    let layers = sheet::layers::Layers::new(&m.planes, &m.gaps)?;
+    let thickest = layers.thickness.iter().copied().fold(0.0, f64::max);
+    let from = 1.0 / (PI * MU0 * COPPER_SIGMA * thickest * thickest);
+    let mut solved = vec![from];
+    solved.extend(freqs.iter().filter(|f| **f > from));
+    let (mut out, facing) = solve_sheet(m, settings, &solved)?;
+    let common = |w: f64| {
+        let one = |&((u, l), area): &((usize, usize), f64)| {
+            let across: Complex64 = (u..l).map(|c| layers.cavities[c].shunt(w).inv()).sum();
+            across.inv() * area
+        };
+        facing.iter().map(one).sum::<Complex64>().inv()
+    };
+    let w0 = TAU * from;
+    let p = out.parts.len();
+    let loops = CMatrix::from_fn(p, |i, j| out.z[0].get(i, j) - common(w0));
+    let mix = Mix::new(flow, &loops, w0)?;
+    let mut above = std::mem::take(&mut out.z).into_iter().skip(1);
+    out.z = freqs
+        .iter()
+        .map(|&f| {
+            let w = TAU * f;
+            let base = if f > from {
+                above.next().ok_or("a frequency without a solution")?
+            } else {
+                let high = mix.high(w);
+                CMatrix::from_fn(p, |i, j| high.get(i, j) + common(w))
+            };
+            let more = mix.besides(w)?;
+            Ok(CMatrix::from_fn(p, |i, j| base.get(i, j) + more.get(i, j)))
+        })
+        .collect::<Result<_, String>>()?;
+    Ok(out)
+}
+
+/// Area over which two neighbouring layers have copper of different nets, by
+/// the two layers.
+type Facing = Vec<((usize, usize), f64)>;
+
+fn facing(
+    m: &Model,
+    layers: &sheet::layers::Layers,
+    (plan, missing): (&sheet::plan::Plan, &[Vec<bool>]),
+) -> Facing {
+    // each layer's net, asked once for each piece of copper
+    let nets: Vec<Vec<usize>> = missing
+        .iter()
+        .enumerate()
+        .map(|(l, missing)| {
+            let mut net = vec![usize::MAX; plan.t.len()];
+            for first in 0..plan.t.len() {
+                if missing[first] || net[first] != usize::MAX {
+                    continue;
+                }
+                let (mut piece, mut k, mut best) = (vec![first], 0, first);
+                net[first] = 0;
+                while k < piece.len() {
+                    let t = piece[k];
+                    k += 1;
+                    if plan.area[t] > plan.area[best] {
+                        best = t;
+                    }
+                    for o in plan.t2e[t].into_iter().flat_map(|e| plan.e2t[e as usize]) {
+                        let o = o as usize;
+                        if o < net.len() && !missing[o] && net[o] == usize::MAX {
+                            net[o] = 0;
+                            piece.push(o);
+                        }
+                    }
+                }
+                let at = plan.centre(best);
+                let has = |k: &usize| layers.of[*k] == l && m.conductors[*k].contains(at);
+                let of = (0..m.conductors.len()).find(has);
+                let first = of.map(|k| m.planes.iter().position(|p| p.1 == m.planes[k].1));
+                piece.iter().for_each(|&t| net[t] = first.flatten().unwrap_or(0));
+            }
+            net
+        })
+        .collect();
+    let mut out: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    for t in 0..plan.t.len() {
+        let mut last: Option<usize> = None;
+        for l in (0..missing.len()).filter(|&l| !missing[l][t]) {
+            if let Some(u) = last.replace(l).filter(|&u| nets[u][t] != nets[l][t]) {
+                *out.entry((u, l)).or_default() += plan.area[t];
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn solve_sheet(
+    m: &Model,
+    (mut sizes, reach, threads): (sheet::plan::Sizes, f64, usize),
+    freqs: &[f64],
+) -> Result<(Outcome, Facing), String> {
     let show = std::env::var_os("TIMES").is_some();
     let t0 = std::time::Instant::now();
     let tell = |what: &str| {
@@ -300,14 +412,16 @@ pub fn run_sheet(
     tell(&format!("{} entries", op.pattern.nnz_lower()));
     let z = op.sweep(freqs)?;
     tell("solved");
-    Ok(Outcome {
+    let facing = facing(m, &layers, (&plan, &missing));
+    let out = Outcome {
         parts: m.parts.iter().map(|p| p.0.clone()).collect(),
         z: from_pads(m, z, (freqs, threads))?,
         unknowns: sys.n(),
         elements: plan.t.len(),
         left_open: 0,
         worst_circle: 1.0,
-    })
+    };
+    Ok((out, facing))
 }
 
 /// Squares of wall of each chain's barrel through its cavities.

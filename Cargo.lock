@@ -23,8 +23,10 @@ name = "ac-pdn"
 version = "0.5.0"
 dependencies = [
  "board-model",
+ "dc-grid",
  "faer",
  "libm",
+ "peec-loop",
  "pi-board",
  "prism-bundle",
  "serde",

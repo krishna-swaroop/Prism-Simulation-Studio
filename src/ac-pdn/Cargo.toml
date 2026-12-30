@@ -11,6 +11,8 @@ repository.workspace = true
 [dependencies]
 faer = { version = "0.24.4", default-features = false, features = ["std", "linalg", "rayon"] }
 board-model = { path = "../board-model" }
+dc-grid = { path = "../dc-grid" }
+peec-loop = { path = "../peec-loop" }
 pi-board = { path = "../pi-board" }
 prism-bundle = { path = "../prism-bundle" }
 serde.workspace = true
