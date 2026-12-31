@@ -13,8 +13,8 @@ use crate::material::{Series, wall_impedance};
 use crate::padpath::solve_all;
 use crate::policy::{COPPER_SIGMA, MU0, PLATING_M};
 use crate::sheet;
+use crate::slow::Slow;
 use crate::solve::{Column, Operator, tie};
-use crate::steady::{Flow, Mix};
 use sim_numerics::Complex64;
 use sim_numerics::matrix::CMatrix;
 use std::collections::BTreeMap;
@@ -159,21 +159,32 @@ pub fn run_sheet(
 /// the parts are on common copper.
 const APART: f64 = 0.5;
 
-/// The same from direct current up, with the parts' steady flow. The fields
-/// are solved where copper is thicker than the skin depth; below, the two
-/// flows are mixed ([`crate::steady`]).
+/// The frequency (Hz) at which the skin depth is the thickest copper's.
+///
+/// # Errors
+/// Planes without order.
+pub fn meeting(m: &Model) -> Result<f64, String> {
+    let layers = sheet::layers::Layers::new(&m.planes, &m.gaps)?;
+    let thickest = layers.thickness.iter().copied().fold(0.0, f64::max);
+    Ok(1.0 / (std::f64::consts::PI * MU0 * COPPER_SIGMA * thickest * thickest))
+}
+
+/// The same from direct current up. The fields are solved where copper is
+/// thicker than the skin depth ([`meeting`]); below, current goes through the
+/// foils and `slow` tells it. What the two differ by where they meet is
+/// inductance near the parts, which stays, and loss by the skin effect, which
+/// goes as the square of frequency.
 ///
 /// # Errors
 /// As [`run_sheet`], and parts of copper that no direct current joins.
 pub fn run_from_dc(
     m: &Model,
     settings: (sheet::plan::Sizes, f64, usize),
-    (flow, freqs): (&Flow, &[f64]),
+    (slow, freqs): (&Slow, &[f64]),
 ) -> Result<Outcome, String> {
-    use std::f64::consts::{PI, TAU};
+    use std::f64::consts::TAU;
     let layers = sheet::layers::Layers::new(&m.planes, &m.gaps)?;
-    let thickest = layers.thickness.iter().copied().fold(0.0, f64::max);
-    let from = 1.0 / (PI * MU0 * COPPER_SIGMA * thickest * thickest);
+    let from = meeting(m)?;
     let mut solved = vec![from];
     solved.extend(freqs.iter().filter(|f| **f > from));
     let (mut out, facing) = solve_sheet(m, settings, &solved)?;
@@ -196,20 +207,19 @@ pub fn run_from_dc(
     if much > APART * common(w0).norm() {
         return Err("the parts are joined by tracks only, on a layer without planes".into());
     }
-    let mix = Mix::new(flow, &loops, w0)?;
+    let met = slow.at(w0)?;
     let mut above = std::mem::take(&mut out.z).into_iter().skip(1);
     out.z = freqs
         .iter()
         .map(|&f| {
-            let w = TAU * f;
-            let base = if f > from {
-                above.next().ok_or("a frequency without a solution")?
-            } else {
-                let high = mix.high(w);
-                CMatrix::from_fn(p, |i, j| high.get(i, j) + common(w))
-            };
-            let more = mix.besides(w)?;
-            Ok(CMatrix::from_fn(p, |i, j| base.get(i, j) + more.get(i, j)))
+            if f > from {
+                return above.next().ok_or("a frequency without a solution".into());
+            }
+            let (z, k) = (slow.at(TAU * f)?, f / from);
+            Ok(CMatrix::from_fn(p, |i, j| {
+                let more = loops.get(i, j) - met.get(i, j);
+                z.get(i, j) + common(TAU * f) + Complex64::new(more.re * k * k, more.im * k)
+            }))
         })
         .collect::<Result<_, String>>()?;
     Ok(out)

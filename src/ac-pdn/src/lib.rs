@@ -14,7 +14,8 @@
 //!   planes, port vectors.
 //! - [`board`]: planes, barrels and ports of a rail from the design bundle.
 //! - [`padpath`]: from the pads to the first plane.
-//! - [`steady`]: the flow at direct current and the way to it.
+//! - [`steady`], [`flux`], [`slow`]: the copper as a circuit, for direct
+//!   current and the frequencies above it.
 //! - [`solve`]: the sweep; [`rail`]: one rail end to end.
 
 #![allow(
@@ -33,6 +34,7 @@
 pub mod aperture;
 pub mod assembly;
 pub mod board;
+pub mod flux;
 pub mod kernel;
 pub mod material;
 pub mod padpath;
@@ -41,6 +43,7 @@ pub mod perforation;
 pub mod policy;
 pub mod rail;
 pub mod sheet;
+pub mod slow;
 pub mod solve;
 pub mod steady;
 pub mod terms;

@@ -2,7 +2,7 @@
 //! whole boards, against closed forms and 3D field solves in solid copper.
 
 use ac_pdn::board::{Model, plain};
-use ac_pdn::rail::{Outcome, run_from_dc, run_sheet};
+use ac_pdn::rail::{Outcome, meeting, run_from_dc, run_sheet};
 use ac_pdn::sheet::plan::Sizes;
 use sim_numerics::matrix::CMatrix;
 use std::f64::consts::TAU;
@@ -58,9 +58,11 @@ fn from_dc(name: &str, parts: &[&str], freqs: &[f64]) -> Result<Outcome, String>
         .join("board.prism");
     let names: Vec<String> = parts.iter().map(|x| (*x).to_string()).collect();
     let bytes = std::fs::read(p).unwrap_or_default();
-    let flow = ac_pdn::steady::flow(&bytes, ("VDD", "GND"), &names, (None, 2))?;
-    let flow = flow.ok_or("no way")?;
-    run_from_dc(&board(name, parts)?, (sizes, 4e-3, 2), (&flow, freqs))
+    let copper = ac_pdn::steady::circuit(&bytes, ("VDD", "GND"), &names, None)?;
+    let copper = copper.ok_or("no way")?;
+    let m = board(name, parts)?;
+    let slow = ac_pdn::slow::Slow::new(&copper, TAU * meeting(&m)?, 2)?;
+    run_from_dc(&m, (sizes, 4e-3, 2), (&slow, freqs))
 }
 
 /// Inductance (pH) and resistance (mΩ) seen at `i` with `short` shorted.

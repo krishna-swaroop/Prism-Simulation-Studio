@@ -65,18 +65,26 @@ fn main() -> Result<(), String> {
                 [[w[0], w[1]], [w[2], w[3]]]
             });
             let t = std::time::Instant::now();
-            let flow = ac_pdn::steady::flow(&bytes, (rail, reference), &parts, (area, threads))?;
-            let flow = flow.ok_or("no direct current between the parts")?;
+            let copper = ac_pdn::steady::circuit(&bytes, (rail, reference), &parts, area)?;
+            let copper = copper.ok_or("no direct current between the parts")?;
+            let top = std::f64::consts::TAU * ac_pdn::rail::meeting(&m)?;
+            let slow = ac_pdn::slow::Slow::new(&copper, top, threads)?;
             println!(
-                "steady flow on {} branches in {:.2} s",
-                flow.branches,
+                "low frequency on {} branches in {:.2} s",
+                slow.branches,
                 t.elapsed().as_secs_f64()
             );
-            if std::env::var("STEADY").as_deref() == Ok("only") {
-                println!("R {:?} L {:?}", flow.resistance, flow.inductance);
+            if let Ok(at) = std::env::var("SLOW_ONLY") {
+                for f in at.split(',') {
+                    let f = num(f)?;
+                    let z = slow.at(std::f64::consts::TAU * f)?;
+                    let loops = z.get(0, 0) + z.get(1, 1) - 2.0 * z.get(0, 1);
+                    let l = loops.im / std::f64::consts::TAU / f * 1e12;
+                    println!("only {f:.2e} Hz R {:.3} mOhm L {l:.1} pH", loops.re * 1e3);
+                }
                 return Ok(());
             }
-            ac_pdn::rail::run_from_dc(&m, settings, (&flow, &freqs))?
+            ac_pdn::rail::run_from_dc(&m, settings, (&slow, &freqs))?
         } else {
             ac_pdn::rail::run_sheet(&m, settings, &freqs)?
         }
