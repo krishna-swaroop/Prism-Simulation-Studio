@@ -54,33 +54,7 @@ fn main() -> Result<(), String> {
             across: v.get(5).copied().unwrap_or(3.0),
         };
         let settings = (sizes, v[2] * 1e-3, s.threads);
-        // from direct current up
-        if std::env::var_os("STEADY").is_some() {
-            let area = std::env::var("WINDOW_MM").ok().map(|w| {
-                let w: Vec<f64> = w
-                    .split(',')
-                    .filter_map(|x| num(x).ok())
-                    .map(|x| x * 1e-3)
-                    .collect();
-                [[w[0], w[1]], [w[2], w[3]]]
-            });
-            let t = std::time::Instant::now();
-            let copper = ac_pdn::steady::circuit(&bytes, (rail, reference), &parts, area)?;
-            let copper = copper.ok_or("no direct current between the parts")?;
-            let top = std::f64::consts::TAU * ac_pdn::rail::meeting(&m)?[1];
-            let slow = ac_pdn::slow::Slow::new(&copper, top, threads)?;
-            println!(
-                "low frequency on {} branches in {:.2} s",
-                slow.branches,
-                t.elapsed().as_secs_f64()
-            );
-            if let Ok(at) = std::env::var("SLOW_ONLY") {
-                return alone(&slow, &at);
-            }
-            ac_pdn::rail::run_from_dc(&m, settings, (&slow, &freqs))?
-        } else {
-            ac_pdn::rail::run_sheet(&m, settings, &freqs)?
-        }
+        ac_pdn::rail::run_sheet(&m, settings, &freqs)?
     } else {
         ac_pdn::rail::run(&m, s, &freqs)?
     };
@@ -94,26 +68,11 @@ fn main() -> Result<(), String> {
         r.worst_circle,
         t0.elapsed().as_secs_f64()
     );
-    if let Some(gap) = r.gap {
-        println!("the halves differ by {:.1} %", 100.0 * gap);
-    }
     if r.left_open > 0 {
         println!("left open: {} openings", r.left_open);
     }
     if let Some(out) = rest.first() {
         write(out, &r, &freqs)?;
-    }
-    Ok(())
-}
-
-/// The circuit's own loop between two parts at the frequencies `at`.
-fn alone(slow: &ac_pdn::slow::Slow, at: &str) -> Result<(), String> {
-    for f in at.split(',') {
-        let f: f64 = f.parse().map_err(|_| format!("{f} is not a number"))?;
-        let z = slow.at(std::f64::consts::TAU * f)?;
-        let loops = z.get(0, 0) + z.get(1, 1) - 2.0 * z.get(0, 1);
-        let l = loops.im / std::f64::consts::TAU / f * 1e12;
-        println!("only {f:.2e} Hz R {:.3} mOhm L {l:.1} pH", loops.re * 1e3);
     }
     Ok(())
 }

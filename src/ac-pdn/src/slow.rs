@@ -571,6 +571,8 @@ mod tests {
             nodes,
             parts: vec![hubs, far],
             area,
+            facing: Vec::new(),
+            thickest: 35e-6,
         })
     }
 

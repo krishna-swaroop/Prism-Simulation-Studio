@@ -11,10 +11,11 @@ use crate::kernel::bg::{BgSpec, background};
 use crate::kernel::curve::bbox_union;
 use crate::material::{Series, wall_impedance};
 use crate::padpath::solve_all;
-use crate::policy::{COPPER_SIGMA, MU0, PLATING_M};
+use crate::policy::{COPPER_SIGMA, PLATING_M};
 use crate::sheet;
 use crate::slow::Slow;
 use crate::solve::{Column, Operator, tie};
+use crate::steady::{Circuit, holds_to};
 use sim_numerics::Complex64;
 use sim_numerics::matrix::CMatrix;
 use std::collections::BTreeMap;
@@ -45,6 +46,8 @@ pub struct Outcome {
     /// Largest difference of a loop between two parts as the circuit and the
     /// fields have it, where both hold; none if only one was asked.
     pub gap: Option<f64>,
+    /// What a reader of the answer has to know.
+    pub warnings: Vec<String>,
 }
 
 /// The impedance of `m` between its parts at `freqs`.
@@ -110,6 +113,7 @@ pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
         elements,
         left_open: slots.left_open,
         gap: None,
+        warnings: Vec::new(),
         worst_circle: on_ports.into_iter().chain(on_barrels).fold(1.0, f64::min),
     })
 }
@@ -167,10 +171,6 @@ const APART: f64 = 0.5;
 /// reference.
 const JOINED: f64 = 0.2;
 
-/// Skin depths in the thickest copper up to which the circuit's sheets tell
-/// how current keeps to its faces.
-const DEPTHS: f64 = 2.0;
-
 /// The band over which one half goes over into the other, its top over its
 /// bottom.
 const OVERLAP: f64 = 4.0;
@@ -183,8 +183,7 @@ const OVERLAP: f64 = 4.0;
 pub fn meeting(m: &Model) -> Result<[f64; 2], String> {
     let layers = sheet::layers::Layers::new(&m.planes, &m.gaps)?;
     let thickest = layers.thickness.iter().copied().fold(0.0, f64::max);
-    let depth = thickest / DEPTHS;
-    let top = 1.0 / (std::f64::consts::PI * MU0 * COPPER_SIGMA * depth * depth);
+    let top = holds_to(thickest);
     Ok([top / OVERLAP, top])
 }
 
@@ -266,6 +265,74 @@ pub fn run_from_dc(
         })
         .collect::<Result<_, String>>()?;
     Ok(out)
+}
+
+/// A rail from direct current up, by whatever halves can tell it: `bundle`'s
+/// copper of `nets` (rail, reference) inside `area` (m) for the circuit, and
+/// the fields between its planes. Where the fields have no answer, as on a rail
+/// without planes or one whose parts only tracks join, it is the circuit's
+/// alone, and says why.
+///
+/// # Errors
+/// Parts that no copper joins, and what neither half can tell.
+pub fn answer(
+    bundle: &[u8],
+    (nets, parts): ((&str, &str), &[String]),
+    settings: (sheet::plan::Sizes, f64, usize),
+    (area, freqs): (Option<[[f64; 2]; 2]>, &[f64]),
+) -> Result<Outcome, String> {
+    let copper = crate::steady::circuit(bundle, nets, parts, area)?;
+    let copper = copper.ok_or("no copper joins the parts")?;
+    let model = crate::board::plain(bundle, nets, parts);
+    let top = match &model {
+        Ok(m) => meeting(m)?[1],
+        Err(_) => copper.top(),
+    };
+    let slow = Slow::new(&copper, std::f64::consts::TAU * top, settings.2)?;
+    let why = match &model {
+        Ok(m) => match run_from_dc(m, settings, (&slow, freqs)) {
+            Err(e) => e,
+            done => return done,
+        },
+        Err(e) => e.clone(),
+    };
+    let mut out = alone(&copper, &slow, (top, freqs))?;
+    out.parts = parts.to_vec();
+    out.warnings
+        .insert(0, format!("the circuit's answer alone: {why}"));
+    Ok(out)
+}
+
+/// The circuit's answer at every frequency. Above `top` (Hz) its foils are too
+/// coarse for how current crowds: the loops keep their inductance, and their
+/// resistance grows as the skin gets thinner.
+fn alone(copper: &Circuit, slow: &Slow, (top, freqs): (f64, &[f64])) -> Result<Outcome, String> {
+    use std::f64::consts::TAU;
+    let one = |&f: &f64| -> Result<CMatrix, String> {
+        let common = copper.common(TAU * f).ok_or("the nets nowhere face")?;
+        let z = slow.at(TAU * f.min(top))?;
+        let over = (f / top).max(1.0);
+        Ok(CMatrix::from_fn(z.n(), |i, j| {
+            let v = z.get(i, j);
+            Complex64::new(v.re * over.sqrt(), v.im * over) + common
+        }))
+    };
+    let above = freqs.iter().any(|f| *f > top);
+    let warning = format!(
+        "above {:.0} MHz the inductance is the last one solved and resistance grows with the \
+         root of frequency",
+        top / 1e6
+    );
+    Ok(Outcome {
+        parts: Vec::new(),
+        z: freqs.iter().map(one).collect::<Result<_, _>>()?,
+        unknowns: slow.branches,
+        elements: slow.branches,
+        left_open: 0,
+        worst_circle: 1.0,
+        gap: None,
+        warnings: above.then_some(warning).into_iter().collect(),
+    })
 }
 
 /// The largest difference of the loops between any two parts, over the
@@ -482,6 +549,7 @@ fn solve_sheet(
         left_open: 0,
         worst_circle: 1.0,
         gap: None,
+        warnings: Vec::new(),
     };
     Ok((out, facing))
 }

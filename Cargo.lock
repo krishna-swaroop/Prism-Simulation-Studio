@@ -29,6 +29,7 @@ dependencies = [
  "peec-loop",
  "pi-board",
  "prism-bundle",
+ "prism-geometry",
  "serde",
  "serde_json",
  "sim-numerics",

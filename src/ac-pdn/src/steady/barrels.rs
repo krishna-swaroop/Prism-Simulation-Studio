@@ -24,7 +24,7 @@ const SQUARE: f64 = 0.8e6;
 const REACH: f64 = 0.05e6;
 
 /// The pieces of copper by plane and place.
-struct Places<'a> {
+pub(super) struct Places<'a> {
     mesh: &'a Mesh,
     at: BTreeMap<(usize, [i64; 2]), Vec<(usize, Rect)>>,
 }
@@ -34,7 +34,7 @@ fn square(p: [f64; 2]) -> [i64; 2] {
 }
 
 impl<'a> Places<'a> {
-    fn new(mesh: &'a Mesh) -> Self {
+    pub(super) fn new(mesh: &'a Mesh) -> Self {
         let mut at: BTreeMap<(usize, [i64; 2]), Vec<(usize, Rect)>> = BTreeMap::new();
         for (k, f) in mesh.fragments.iter().enumerate() {
             let r = cell_rect(&mesh.grid, f.level, f.cell);
@@ -51,7 +51,7 @@ impl<'a> Places<'a> {
 
     /// The piece on one of `planes` whose cell has the point `p` (nm), or is
     /// next to it.
-    fn nearest(&self, planes: &[usize], p: [f64; 2]) -> Option<usize> {
+    pub(super) fn nearest(&self, planes: &[usize], p: [f64; 2]) -> Option<usize> {
         let all = planes.iter().filter_map(|&l| self.at.get(&(l, square(p))));
         let far = |&(k, r): &(usize, Rect)| {
             let dx = (r.min_x - p[0]).max(p[0] - r.max_x).max(0.0);

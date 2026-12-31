@@ -19,9 +19,11 @@ use peec_loop::dcmesh;
 use peec_loop::kernel::{Axis, Bar, Element};
 use peec_loop::multiport::Skin;
 use peec_loop::region::{NM, Window, cropped};
+use pi_board::material::Stack;
 use sim_numerics::Complex64;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::material::Series;
 use crate::policy::{COPPER_SIGMA, COPPER_THICKNESS, PLATING_M};
 
 mod barrels;
@@ -92,6 +94,38 @@ pub struct Circuit {
     /// Copper at each node (m²): the current between the nets leaves each all
     /// over it.
     pub area: Vec<f64>,
+    /// Copper of the two nets that face each other: the area (m²) and what
+    /// lies between.
+    pub facing: Vec<(Stack, f64)>,
+    /// The thickest foil (m).
+    pub thickest: f64,
+}
+
+/// Skin depths in the thickest copper up to which the circuit's sheets tell
+/// how current keeps to its faces.
+const DEPTHS: f64 = 2.0;
+
+impl Circuit {
+    /// The highest frequency (Hz) the circuit's foils are fine enough for.
+    #[must_use]
+    pub fn top(&self) -> f64 {
+        holds_to(self.thickest)
+    }
+
+    /// The impedance at `w` (rad/s) between the two nets as the capacitor
+    /// they are; none if they nowhere face.
+    #[must_use]
+    pub fn common(&self, w: f64) -> Option<Complex64> {
+        let all = self.facing.iter().map(|(s, area)| s.shunt(w) * area);
+        all.reduce(|a, b| a + b).map(|v| v.inv())
+    }
+}
+
+/// The frequency (Hz) up to which the circuit tells foil this thick (m).
+#[must_use]
+pub fn holds_to(thickest: f64) -> f64 {
+    let depth = thickest / DEPTHS;
+    1.0 / (std::f64::consts::PI * crate::policy::MU0 * COPPER_SIGMA * depth * depth)
 }
 
 /// Where a pad is.
@@ -244,7 +278,52 @@ pub fn circuit(
     if pads.iter().flatten().any(Vec::is_empty) {
         return Ok(None);
     }
-    joined((&model, &mesh, &plating), &net, &pads)
+    let Some(mut out) = joined((&model, &mesh, &plating), &net, &pads)? else {
+        return Ok(None);
+    };
+    out.facing = facing(&geometry, &model, &mesh)?;
+    let foils = model.conductors.iter().filter_map(|c| c.thickness_m);
+    out.thickest = foils.fold(0.0, f64::max);
+    Ok(Some(out))
+}
+
+/// Copper of the two nets that sees the other's, no copper between.
+fn facing(
+    geometry: &prism_geometry::Geometry<'_>,
+    model: &BoardModel,
+    mesh: &Mesh,
+) -> Result<Vec<(Stack, f64)>, String> {
+    let places = barrels::Places::new(mesh);
+    let on = |slice: &str| -> Vec<usize> {
+        let of = |p: &usize| model.planes[*p].slice_key == slice;
+        (0..model.planes.len()).filter(of).collect()
+    };
+    let slices: Vec<Vec<usize>> = model.conductors.iter().map(|c| on(&c.key)).collect();
+    let mut areas: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    for f in &mesh.fragments {
+        let upper = f.plane as usize;
+        let here = slices.iter().position(|s| s.contains(&upper));
+        let at = f.centroid_m.map(|x| x * NM);
+        let below = slices.iter().skip(here.unwrap_or(slices.len()) + 1);
+        if let Some(k) = below.filter_map(|s| places.nearest(s, at)).next() {
+            let lower = mesh.fragments[k].plane as usize;
+            if model.planes[lower].net_key != model.planes[upper].net_key {
+                *areas.entry((upper, lower)).or_default() += f.area_m2;
+            }
+        }
+    }
+    let layers: Vec<(String, String)> = model
+        .planes
+        .iter()
+        .map(|p| (p.slice_key.clone(), p.net_key.clone()))
+        .collect();
+    let one = |((u, l), area): ((usize, usize), f64)| {
+        let pair = [layers[u].clone(), layers[l].clone()];
+        let gap = pi_board::layers::gaps_of(geometry, &model.conductors, &pair)?;
+        let gap = gap.into_iter().next().ok_or("layers in one plane")?;
+        Ok((gap.stack, area))
+    };
+    areas.into_iter().map(one).collect()
 }
 
 /// The mesh, fine at the parts' pads and wider away from them.
@@ -338,6 +417,8 @@ fn joined(
         nodes: net.net.nodes,
         parts: Vec::new(),
         area: vec![0.0; net.net.nodes],
+        facing: Vec::new(),
+        thickest: 0.0,
     };
     for (f, &u) in mesh.fragments.iter().zip(&mesh.unknown_of) {
         out.area[u as usize] += f.area_m2;
@@ -623,6 +704,8 @@ mod tests {
             nodes: 2,
             parts: Vec::new(),
             area: vec![1.0; 2],
+            facing: Vec::new(),
+            thickest: 0.0,
         };
         c.part(&[vec![pad(0, 0.0)], vec![pad(1, 1e-3)]])?;
         let on = c.pieces();
@@ -669,6 +752,8 @@ mod tests {
                 nodes: 2,
                 parts: Vec::new(),
                 area: vec![1.0; 2],
+                facing: Vec::new(),
+                thickest: 0.0,
             };
             c.aside(0, (from, to), 1)?;
             c.layered(2)?;
@@ -688,6 +773,8 @@ mod tests {
             nodes: 1,
             parts: Vec::new(),
             area: vec![1.0],
+            facing: Vec::new(),
+            thickest: 0.0,
         };
         let end = c.leads(0, ([1e-3, 2e-3], [0.7e-3, 2.4e-3]), (0.0, 0.1e-3))?;
         let p = way(&c, 0, end).ok_or("no way")?;

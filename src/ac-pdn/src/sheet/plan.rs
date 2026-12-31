@@ -34,6 +34,20 @@ pub struct Sizes {
     pub steps: i64,
 }
 
+impl Default for Sizes {
+    fn default() -> Self {
+        Self {
+            focus: Vec::new(),
+            largest: 1.5e-3,
+            edge: 0.15e-3,
+            away: 0.3,
+            across: 3.0,
+            margin: 3e-3,
+            steps: 1,
+        }
+    }
+}
+
 /// A triangulation with its edges; an edge runs from its lower vertex to its
 /// higher one.
 #[derive(Default)]
