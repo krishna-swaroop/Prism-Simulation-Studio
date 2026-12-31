@@ -276,6 +276,7 @@ fn finish(setup: &Setup, (b, t0): (Built, Instant), ctl: &Ctl<'_>) -> Result<Out
             };
             ctl.begin(Stage::Sweep)?;
             let tick = ticker(ctl.obs);
+            let mut sweep_warnings = Vec::new();
             let (freqs, z) = crate::sweep::swept(
                 (&setup.freqs, setup.resolve),
                 c,
@@ -283,8 +284,12 @@ fn finish(setup: &Setup, (b, t0): (Built, Instant), ctl: &Ctl<'_>) -> Result<Out
                 (&ports.posts, &barrels),
                 &ports.chains,
                 &lookup,
-                (&sets, &tick, (ctl.threads, ctl.budget)),
+                (
+                    (&sets, &tick, (ctl.threads, ctl.budget)),
+                    &mut sweep_warnings,
+                ),
             )?;
+            ctl.warnings.borrow_mut().extend(sweep_warnings);
             Ok((counts, freqs, z))
         })?;
     let kept: Vec<&str> = sets[0]

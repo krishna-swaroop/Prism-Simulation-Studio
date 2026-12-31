@@ -152,7 +152,7 @@ fn sweep_resolved<'a>(
     (ports, barrels): (&[Post], &[Post]),
     chains: &Chains,
     lookup: &'a crate::solve::StackFn<'a>,
-    ctx: SweepCtx<'_>,
+    (ctx, warnings): (SweepCtx<'_>, &mut Vec<String>),
 ) -> Result<Vec<Point>, String> {
     let mut prepared: HashMap<Vec<bool>, Circuit<'a>> = HashMap::new();
     let mut keep_base = false;
@@ -189,7 +189,7 @@ fn sweep_resolved<'a>(
         Ok(solved.into_iter().map(|(_, p)| p).collect())
     };
     let mut pts = solve(at)?;
-    resolved(&mut pts, &solve, ctx.2.0)?;
+    resolved(&mut pts, &solve, ctx.2.0, warnings)?;
     Ok(pts)
 }
 
@@ -209,7 +209,7 @@ pub(crate) fn swept<'a>(
     (ports, barrels): (&[Post], &[Post]),
     chains: &Chains,
     lookup: &'a crate::solve::StackFn<'a>,
-    ctx: SweepCtx<'_>,
+    (ctx, warnings): (SweepCtx<'_>, &mut Vec<String>),
 ) -> Result<(Vec<f64>, BySet), String> {
     let (sets, ..) = ctx;
     let loads = sets.first().ok_or("sweep: no part set")?;
@@ -239,7 +239,7 @@ pub(crate) fn swept<'a>(
             (ports, barrels),
             chains,
             lookup,
-            ctx,
+            (ctx, warnings),
         )?
     };
     let freqs = points.iter().map(|p| p.at.0).collect();
@@ -256,23 +256,45 @@ pub(crate) fn swept<'a>(
 type Solve<'f> = dyn Fn(&[At]) -> Result<Vec<Point>, String> + 'f;
 
 /// Adds to `points` (rising) what [`crate::resolve::wanted`] asks for, by
-/// `solve`. An added point takes the circuit of the point above it: a plate
-/// shorted there still lets too little through at the frequency below to
-/// tell.
+/// `solve`, stopping within the point budget and warning when intervals
+/// remain unsettled. An added point takes the circuit of the point above it:
+/// a plate shorted there still lets too little through at the frequency
+/// below to tell.
 ///
 /// # Errors
 /// Frequencies that do not rise, or a solve.
-fn resolved(points: &mut Vec<Point>, solve: &Solve<'_>, threads: usize) -> Result<(), String> {
+fn resolved(
+    points: &mut Vec<Point>,
+    solve: &Solve<'_>,
+    threads: usize,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
     if points.windows(2).any(|p| p[0].at.0 >= p[1].at.0) {
         return Err("setup: freqs must rise to be resolved".into());
     }
+    let max_points = (points.len() * 10).max(crate::resolve::MAX_RESOLVED_POINTS);
     let mut fresh = vec![true; points.len()];
+    let mut remaining_unsettled: Vec<f64> = Vec::new();
     for _ in 0..crate::resolve::ROUNDS {
         let freqs: Vec<f64> = points.iter().map(|p| p.at.0).collect();
-        let more = crate::resolve::wanted((&freqs, &fresh), &curves(points), threads);
-        if more.is_empty() {
+        let mut wanted = crate::resolve::wanted((&freqs, &fresh), &curves(points), threads);
+        if wanted.is_empty() {
+            remaining_unsettled.clear();
             break;
         }
+        let room = max_points.saturating_sub(points.len());
+        if room == 0 {
+            remaining_unsettled = wanted.into_iter().map(|(_, f)| f).collect();
+            break;
+        }
+        if wanted.len() > room {
+            wanted.sort_by(|a, b| b.0.total_cmp(&a.0));
+            remaining_unsettled = wanted.split_off(room).into_iter().map(|(_, f)| f).collect();
+            wanted.sort_by(|a, b| a.1.total_cmp(&b.1));
+        } else {
+            remaining_unsettled.clear();
+        }
+        let more: Vec<f64> = wanted.into_iter().map(|(_, f)| f).collect();
         let above = |f: f64| points[freqs.partition_point(|x| *x < f)].at.1.clone();
         let at: Vec<At> = more.iter().map(|&f| (f, above(f))).collect();
         points.extend(solve(&at)?);
@@ -281,6 +303,24 @@ fn resolved(points: &mut Vec<Point>, solve: &Solve<'_>, threads: usize) -> Resul
             .iter()
             .map(|p| more.binary_search_by(|x| x.total_cmp(&p.at.0)).is_ok())
             .collect();
+        if !remaining_unsettled.is_empty() {
+            break;
+        }
+    }
+    if !remaining_unsettled.is_empty() {
+        let lo = remaining_unsettled
+            .iter()
+            .copied()
+            .fold(f64::INFINITY, f64::min);
+        let hi = remaining_unsettled
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        warnings.push(format!(
+            "sweep: adaptive refinement reached its point budget ({max_points} points); {} \
+             intervals remained unsettled between {lo:.3e} Hz and {hi:.3e} Hz",
+            remaining_unsettled.len()
+        ));
     }
     Ok(())
 }
@@ -292,12 +332,26 @@ fn curves(points: &[Point]) -> Vec<Curve> {
     };
     let entries = first.z.iter().enumerate().flat_map(|(set, z)| {
         let p = z.len().isqrt();
-        (0..p).flat_map(move |i| (i..p).map(move |j| (set, i * p + j, i == j)))
+        (0..p).flat_map(move |i| (i..p).map(move |j| (set, i, j, p)))
     });
     entries
-        .map(|(set, at, own)| Curve {
-            z: points.iter().map(|p| p.z[set][at]).collect(),
-            own,
+        .map(|(set, i, j, p)| {
+            let own = i == j;
+            let at = i * p + j;
+            let z: Vec<Complex64> = points.iter().map(|pt| pt.z[set][at]).collect();
+            let floor = if own {
+                vec![0.0; z.len()]
+            } else {
+                points
+                    .iter()
+                    .map(|pt| {
+                        let scale =
+                            (pt.z[set][i * p + i].norm() * pt.z[set][j * p + j].norm()).sqrt();
+                        crate::resolve::TRANSFER_FLOOR * scale
+                    })
+                    .collect()
+            };
+            Curve { z, floor, own }
         })
         .collect()
 }
@@ -355,7 +409,7 @@ fn reduce(z: Vec<Vec<Complex64>>, p: usize, keep: &[usize]) -> Vec<Vec<Complex64
 
 #[cfg(test)]
 mod tests {
-    use super::listed;
+    use super::*;
 
     #[test]
     fn bare_names_and_part_objects_mix() {
@@ -369,6 +423,46 @@ mod tests {
                 ("C2".to_owned(), 2),
                 ("C1".to_owned(), 1)
             ]
+        );
+    }
+
+    #[test]
+    fn resolved_stops_at_point_budget_and_warns() {
+        // Non-smooth self-impedance oscillation forces repeated subdivision
+        let f_val = |f: f64| {
+            let phase = (f.ln() * 250.0).sin();
+            Complex64::new(1.0 + 0.5 * phase, 0.2 * (f.ln() * 400.0).cos())
+        };
+        let n = 250;
+        let step = 1e6f64.powf(1.0 / (n - 1) as f64);
+        let mut pts: Vec<Point> = (0..n)
+            .map(|k| {
+                let f = 1e3 * step.powi(k as i32);
+                Point {
+                    at: (f, Vec::new()),
+                    z: vec![vec![f_val(f)]],
+                }
+            })
+            .collect();
+        let solve = |batch: &[At]| -> Result<Vec<Point>, String> {
+            Ok(batch
+                .iter()
+                .map(|(f, k)| Point {
+                    at: (*f, k.clone()),
+                    z: vec![vec![f_val(*f)]],
+                })
+                .collect())
+        };
+        let mut warnings = Vec::new();
+        resolved(&mut pts, &solve, 1, &mut warnings).expect("resolved");
+        assert!(
+            pts.len() <= (n * 10).max(crate::resolve::MAX_RESOLVED_POINTS),
+            "exceeded point budget: {}",
+            pts.len()
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("point budget")),
+            "expected budget warning, got {warnings:?}"
         );
     }
 }
