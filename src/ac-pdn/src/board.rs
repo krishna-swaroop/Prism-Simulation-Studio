@@ -65,8 +65,15 @@ pub struct Model {
 /// it would miss some of the voltage, which tells below 10 MHz.
 const INSIDE: f64 = 0.96;
 
-/// Lanes that current is cut into.
-const LANES: usize = 6;
+/// Lanes the current between two pads is cut into, of `pads` such pairs of a
+/// part: of many each has little of the current.
+fn lanes(pads: usize) -> usize {
+    match pads {
+        0..4 => 6,
+        4..16 => 3,
+        _ => 1,
+    }
+}
 
 /// The current of a part across a layer's gap: from pad to pad, `width` wide.
 #[derive(Clone, Copy, Debug)]
@@ -76,6 +83,8 @@ pub struct Strip {
     pub from: Pt,
     pub to: Pt,
     pub width: f64,
+    /// Pairs of pads its part has.
+    pub pairs: usize,
 }
 
 /// A drilled barrel: what it is made of and which conductors it meets.
@@ -799,10 +808,12 @@ impl Builder<'_> {
             let on = plus[i].on;
             // side by side at one voltage: the current spreads over the pads
             // as it likes
-            for n in 0..LANES {
+            let pads = plus.len().min(minus.len());
+            let lanes = lanes(pads);
+            for n in 0..lanes {
                 // narrower to the sides, where current crowds
                 let side = |n: usize| {
-                    let turn = std::f64::consts::PI * n as f64 / LANES as f64;
+                    let turn = std::f64::consts::PI * n as f64 / lanes as f64;
                     -0.5 * INSIDE * width * turn.cos()
                 };
                 let (off, wide) = (0.5 * (side(n) + side(n + 1)), side(n + 1) - side(n));
@@ -821,6 +832,7 @@ impl Builder<'_> {
                         from: aside(from),
                         to: aside(to),
                         width: wide,
+                        pairs: pads,
                     },
                 );
                 self.chains.push(Vec::new());

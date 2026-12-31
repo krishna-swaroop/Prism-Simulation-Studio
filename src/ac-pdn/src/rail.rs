@@ -434,11 +434,24 @@ fn solve_sheet(
     };
     let layers = sheet::layers::Layers::new(&m.planes, &m.gaps)?;
     // the current's way across a part's gap differs from lane to lane
-    let on_strips = m.strips.values().flat_map(|s| {
+    let along = |c: &usize| -> Vec<crate::kernel::curve::Pt> {
+        let Some(s) = m.strips.get(c) else {
+            let posts = m.chains[*c].iter();
+            return posts.map(|&(p, _)| m.posts[p].centre).collect();
+        };
         let at = |x: f64| [0, 1].map(|k| s.from[k] + x * (s.to[k] - s.from[k]));
-        [0.0, 0.3, 0.5, 0.7, 1.0].map(at)
-    });
-    sizes.focus = m.posts.iter().map(|p| p.centre).chain(on_strips).collect();
+        [0.0, 0.3, 0.5, 0.7, 1.0].map(at).to_vec()
+    };
+    for (_, chains) in &m.parts {
+        let pairs = chains.iter().find_map(|c| m.strips.get(c).map(|s| s.pairs));
+        let from = match pairs.unwrap_or(chains.len()) {
+            0..4 => 0.0,
+            4..16 => 1e-3,
+            _ => 2e-3,
+        };
+        let all = chains.iter().flat_map(along);
+        sizes.focus.extend(all.map(|p| (p, from)));
+    }
     let local = sheet::plan::Local::new(&sizes);
     let edges = layers.edges(&m.conductors, &local, threads);
     tell("copper edges");

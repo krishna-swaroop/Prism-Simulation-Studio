@@ -19,8 +19,9 @@ pub const RING: usize = 8;
 #[derive(Clone, Debug)]
 pub struct Sizes {
     /// Where the current enters and leaves: full detail there, and less with
-    /// the distance.
-    pub focus: Vec<Pt>,
+    /// the distance. Beside each, how far (m) from it detail begins: of many
+    /// places each has little of the current.
+    pub focus: Vec<(Pt, f64)>,
     pub largest: f64,
     /// Along a copper edge.
     pub edge: f64,
@@ -174,7 +175,7 @@ impl<'a> Local<'a> {
     #[must_use]
     pub fn new(sizes: &'a Sizes) -> Self {
         let mut grid = Grid::new(2e-3);
-        for (k, p) in sizes.focus.iter().enumerate() {
+        for (k, (p, _)) in sizes.focus.iter().enumerate() {
             grid.put(*p, *p, k as u32);
         }
         Self { sizes, grid }
@@ -189,7 +190,10 @@ impl<'a> Local<'a> {
             let (lo, hi) = span(p, p, r);
             let near = self.grid.near(lo, hi).into_iter();
             let d = near
-                .map(|k| dist(self.sizes.focus[k as usize], p))
+                .map(|k| {
+                    let (at, from) = self.sizes.focus[k as usize];
+                    dist(at, p).max(from)
+                })
                 .fold(f64::INFINITY, f64::min);
             if d <= r || r >= far {
                 break d.min(far);

@@ -931,8 +931,18 @@ impl<'a> System<'a> {
                 .iter()
                 .any(|&b| self.beside(l, t as usize, b).is_none())
         };
-        let short = 2.5 * self.layers.cavities.iter().map(|c| c.h).fold(0.0, f64::max);
-        let short = short.max(cells.iter().map(|c| c.size).fold(0.0, f64::max));
+        // through a cavity each is felt over a few of its heights
+        let within: Vec<f64> = g
+            .cells
+            .iter()
+            .zip(&cells)
+            .map(|(&(l, t), c)| {
+                let beside = [false, true].into_iter();
+                let h = beside.filter_map(|b| self.beside(l, t as usize, b).map(|c| c.h));
+                (2.5 * h.fold(0.0, f64::max)).max(c.size)
+            })
+            .collect();
+        let short = within.iter().copied().fold(0.0, f64::max);
         let key = |p: Pt, by: f64| ((p[0] / by).floor() as i64, (p[1] / by).floor() as i64);
         let longest = self.reach.iter().copied().fold(0.0, f64::max);
         let mut near: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
@@ -968,7 +978,9 @@ impl<'a> System<'a> {
                     let (k, s) = g.cells[n];
                     let reach = self.reach[t as usize].min(self.reach[s as usize]);
                     let d = crate::kernel::curve::dist(cells[m].centre, cells[n].centre);
-                    if d > reach.max(short) {
+                    let near = within[m].max(within[n]);
+                    let far = if is_open(m) && is_open(n) { reach } else { 0.0 };
+                    if d > far.max(near) {
                         continue;
                     }
                     let v = self.pair((l, t, &cells[m]), (k, s, &cells[n]), reach);
