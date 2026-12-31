@@ -218,11 +218,22 @@ pub fn barrel_segments(model: &BoardModel, mesh: &Mesh, plating: &Plating) -> Ve
 }
 
 /// Unknowns of a pad set, each with its share of the set (the shares sum to
-/// one, the pads sharing equally); every pad must be on solved copper.
+/// one, the pads sharing equally); every pad must be on solved copper and must
+/// not appear on more than one solved net.
 pub fn unknowns(mesh: &Mesh, set: &PadSet) -> Result<Vec<(u32, f64)>, EngineError> {
     let per_pad = 1.0 / set.pads.len().max(1) as f64;
     let mut out = Vec::new();
     for pad in &set.pads {
+        if let Some(nets) = mesh.ambiguous_pads.get(pad) {
+            return Err(EngineError::Unsupported(Unsupported {
+                path: "/terminals".into(),
+                reason: format!(
+                    "terminal {} names pad {pad}, which appears on multiple solved nets ({})",
+                    set.id,
+                    nets.join(", ")
+                ),
+            }));
+        }
         let spread = mesh
             .pad_spread
             .get(pad)
@@ -872,5 +883,91 @@ impl Solution {
     pub fn segment_power_w(&self, segment: &BarrelSegment) -> f64 {
         let i = self.segment_current_a(segment);
         i * i / segment.branch.conductance_s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cutcell::CutStats;
+    use crate::grid::{Descriptor, Pitch, PitchRule};
+    use crate::refine::Refinement;
+    use std::collections::BTreeMap;
+
+    fn minimal_mesh_with_ambiguous_pad() -> Mesh {
+        let mut pads = BTreeMap::new();
+        pads.insert("U1.1".into(), Some(0));
+        pads.insert("J1.0".into(), Some(1));
+        let mut pad_spread = BTreeMap::new();
+        pad_spread.insert("U1.1".into(), vec![(0, 1.0)]);
+        pad_spread.insert("J1.0".into(), vec![(1, 1.0)]);
+        let mut ambiguous_pads = BTreeMap::new();
+        ambiguous_pads.insert("J1.0".into(), vec!["5V".into(), "GND".into()]);
+        Mesh {
+            grid: Descriptor {
+                origin_x_m: 0.0,
+                origin_y_m: 0.0,
+                dx_m: 1e-3,
+                dy_m: 1e-3,
+                nx: 2,
+                ny: 1,
+            },
+            pitch: Pitch {
+                pitch_m: 1e-3,
+                target_m: 1e-3,
+                min_m: 1e-4,
+                rule: PitchRule::Budget,
+            },
+            bbox_area_m2: 2e-6,
+            budget: 10,
+            windows: Vec::new(),
+            fragments: Vec::new(),
+            neighbours: Vec::new(),
+            links: 0,
+            clamped_factors: 0,
+            stats: CutStats::default(),
+            unknown_of: vec![0, 1],
+            unknowns: 2,
+            pads,
+            pad_spread,
+            ambiguous_pads,
+            via_contacts: BTreeMap::new(),
+            operation_of: Vec::new(),
+            refinement: Refinement::default(),
+            hanging: Vec::new(),
+            uncovered_m2: Vec::new(),
+            joins: Vec::new(),
+            via_feature_m: Vec::new(),
+            pad_feature_m: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn unknowns_refuses_terminal_naming_multi_net_duplicate_pad() {
+        let mesh = minimal_mesh_with_ambiguous_pad();
+        let ok = PadSet {
+            id: "u1-load".into(),
+            pads: vec!["U1.1".into()],
+        };
+        assert_eq!(
+            unknowns(&mesh, &ok).expect("unambiguous pad"),
+            vec![(0, 1.0)]
+        );
+
+        let bad = PadSet {
+            id: "j1-src".into(),
+            pads: vec!["J1.0".into()],
+        };
+        let err = unknowns(&mesh, &bad).expect_err("ambiguous pad must be refused");
+        let text = err.to_string();
+        assert!(
+            text.contains("j1-src"),
+            "error should name terminal: {text}"
+        );
+        assert!(text.contains("J1.0"), "error should name pad: {text}");
+        assert!(
+            text.contains("5V") && text.contains("GND"),
+            "error should list nets: {text}"
+        );
     }
 }

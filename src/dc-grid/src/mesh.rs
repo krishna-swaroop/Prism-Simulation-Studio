@@ -162,6 +162,11 @@ pub struct Mesh {
     /// to one): the pad's own unknown alone for an ideal contact, the covered
     /// area's share per unknown for a distributed one. Empty off copper.
     pub pad_spread: BTreeMap<String, Vec<(u32, f64)>>,
+    /// Pad keys (`REFDES.PAD`) that appear on more than one solved net, mapped
+    /// to the sorted net keys they appear on. Terminals naming such a pad are
+    /// refused instead of silently attaching to one net.
+    #[serde(default)]
+    pub ambiguous_pads: BTreeMap<String, Vec<String>>,
     /// Unknown of each via land, by (hole, slice).
     pub via_contacts: BTreeMap<(u32, String), u32>,
     /// Materialization operation each fragment's representative point lies in.
@@ -554,6 +559,7 @@ type Numbering = (
     Vec<u32>,
     u32,
     BTreeMap<String, Option<u32>>,
+    BTreeMap<String, Vec<String>>,
     BTreeMap<(u32, String), u32>,
 );
 
@@ -561,12 +567,13 @@ type Numbering = (
 /// remaining fragment its own unknown, in fragment order.
 /// Joins each contact's fragments, and every fragment of one pad across its
 /// slices on the same net (never across different nets); a distributed
-/// contact joins none of a pad's. Returns each pad's fragments.
+/// contact joins none of a pad's. Returns each pad's fragments and any pad
+/// keys appearing on more than one distinct net.
 fn join_contacts(
     sets: &mut UnionFind,
     touched: &Touched,
     contact: PadContact,
-) -> BTreeMap<String, Vec<u32>> {
+) -> (BTreeMap<String, Vec<u32>>, BTreeMap<String, Vec<String>>) {
     let distributed = contact == PadContact::Distributed;
     let mut join = |members: &[u32]| {
         if let Some((&first, rest)) = members.split_first() {
@@ -575,6 +582,7 @@ fn join_contacts(
     };
     let mut pad_by_net: BTreeMap<(String, String), Vec<u32>> = BTreeMap::new();
     let mut pad_members: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+    let mut nets_by_pad: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
     for ((kind, _, net), members) in touched {
         match kind {
             ContactKind::Pad(key) => {
@@ -583,6 +591,10 @@ fn join_contacts(
                     .or_default()
                     .extend(members);
                 pad_members.entry(key.clone()).or_default().extend(members);
+                nets_by_pad
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(net.clone());
             }
             ContactKind::Via(_) => join(members),
         }
@@ -590,13 +602,18 @@ fn join_contacts(
     if !distributed {
         pad_by_net.values().for_each(|members| join(members));
     }
-    pad_members
+    let ambiguous = nets_by_pad
+        .into_iter()
+        .filter(|(_, nets)| nets.len() >= 2)
+        .map(|(key, nets)| (key, nets.into_iter().collect()))
+        .collect();
+    (pad_members, ambiguous)
 }
 
 /// A distributed contact joins no pad's fragments: only via lands merge.
 fn number(count: usize, touched: &Touched, contact: PadContact) -> Numbering {
     let mut sets = UnionFind((0..u32::try_from(count).unwrap_or(u32::MAX)).collect());
-    let pad_members = join_contacts(&mut sets, touched, contact);
+    let (pad_members, ambiguous) = join_contacts(&mut sets, touched, contact);
     let mut unknown_of_root: HashMap<u32, u32> = HashMap::new();
     let mut next = 0u32;
     let mut assign = |sets: &mut UnionFind, fragment: u32| {
@@ -625,7 +642,7 @@ fn number(count: usize, touched: &Touched, contact: PadContact) -> Numbering {
             all_pads.entry(key.clone()).or_insert(None);
         }
     }
-    (unknown_of, next, all_pads, vias)
+    (unknown_of, next, all_pads, ambiguous, vias)
 }
 
 /// Each pad's share of its current per unknown; for a distributed contact
@@ -813,7 +830,7 @@ pub fn build_cached(
         base: &base,
     };
     let (touched, uncovered, covered) = associate(model, &sites, options, &mut cache.overlaps)?;
-    let (unknown_of, unknowns, mut pads, via_contacts) =
+    let (unknown_of, unknowns, mut pads, ambiguous_pads, via_contacts) =
         number(fragments.len(), &touched, options.contact);
     let pad_spread = spread(&mut pads, &covered, &unknown_of, options.contact);
     let operation_of = if cache.defer_labels {
@@ -836,6 +853,7 @@ pub fn build_cached(
         unknowns,
         pads,
         pad_spread,
+        ambiguous_pads,
         via_contacts,
         operation_of,
         refinement,
@@ -872,11 +890,16 @@ mod tests {
             (ContactKind::Pad("J1.0".into()), "F.Cu".into(), "5V".into()),
             vec![2],
         );
-        let (unknown_of, _, _, _) = number(3, &touched, PadContact::Ideal);
+        let (unknown_of, _, _, ambiguous, _) = number(3, &touched, PadContact::Ideal);
         assert_eq!(unknown_of[0], unknown_of[1], "same pad on same net merges");
         assert_ne!(
             unknown_of[0], unknown_of[2],
             "same pad key on different nets must not short together"
+        );
+        assert_eq!(
+            ambiguous.get("J1.0"),
+            Some(&vec!["5V".to_owned(), "GND".to_owned()]),
+            "duplicate pad key across nets must be recorded as ambiguous"
         );
     }
 }

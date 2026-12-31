@@ -440,6 +440,7 @@ mod tests {
             unknowns: 4,
             pads: BTreeMap::new(),
             pad_spread: BTreeMap::new(),
+            ambiguous_pads: BTreeMap::new(),
             via_contacts: BTreeMap::new(),
             operation_of: vec![None; 4],
             refinement: Refinement::default(),
