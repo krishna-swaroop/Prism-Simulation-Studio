@@ -162,7 +162,7 @@ mod tests {
         a.add(0, 1, Complex64::new(1.0, 0.0)).expect("a01");
         let b = probe(2);
         let det = Complex64::new(1e8, 0.0) * Complex64::new(1e-2, 0.0) - Complex64::new(1.0, 0.0);
-        let x_exact = vec![
+        let x_exact = [
             (Complex64::new(1e-2, 0.0) * b[0] - b[1]) / det,
             (Complex64::new(1e8, 0.0) * b[1] - b[0]) / det,
         ];

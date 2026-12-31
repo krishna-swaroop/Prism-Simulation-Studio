@@ -78,22 +78,23 @@ pub fn fragment_sheets(mesh: &Mesh, sheet_of_plane: &[f64], factor: Option<&[f64
 }
 
 /// Per-fragment positive coarse-to-fine conductances of a hanging face,
-/// skipping any fine fragment merged into the coarse unknown.
+/// using each link's actual temperature-scaled sheet resistances.
+///
+/// Fine fragments merged into the coarse unknown stay in the list so the
+/// face's total conductance `G` and the resulting `-g_k g_l / G` branch
+/// between the merged unknown and the remaining fine unknowns match the
+/// exact hanging-face stencil.
 pub(crate) fn hanging_face_conductances(
     mesh: &Mesh,
     sheet_of_fragment: &[f64],
     face: &Hanging,
 ) -> Vec<(u32, f64)> {
     let c = face.coarse as usize;
-    let uc = mesh.unknown_of[c];
     let sheet_c = sheet_of_fragment[c];
     face.fine
         .iter()
         .filter_map(|&(fk, _)| {
             let fki = fk as usize;
-            if mesh.unknown_of[fki] == uc {
-                return None;
-            }
             let n = mesh.neighbours[c].iter().find(|n| n.other == fk)?;
             let g = conductance(sheet_c, n.alpha_out, sheet_of_fragment[fki], n.alpha_in);
             Some((fk, g))
@@ -139,17 +140,19 @@ pub fn conductor_branches_by_fragment(
         })
         .collect();
     // Subtract each hanging face's own coarse-to-fine branches when sizing the
-    // negative corrections: a dead-end coarse or fine sliver whose only links
-    // are on the hanging face would otherwise have its Schur complement
-    // annihilated, creating a singular dipole mode.
+    // dead-end guard: only branches whose endpoints are distinct unknowns
+    // appear in `positive`.
     let mut face_pos = vec![0.0f64; mesh.unknowns as usize];
     for (uc, fine) in &live {
         if fine.len() < 2 {
             continue;
         }
         for &(fk, g) in fine {
-            face_pos[*uc as usize] += g;
-            face_pos[mesh.unknown_of[fk as usize] as usize] += g;
+            let ufk = mesh.unknown_of[fk as usize];
+            if ufk != *uc {
+                face_pos[*uc as usize] += g;
+                face_pos[ufk as usize] += g;
+            }
         }
     }
     let external: Vec<f64> = positive
@@ -157,20 +160,20 @@ pub fn conductor_branches_by_fragment(
         .zip(&face_pos)
         .map(|(&p, &fp)| (p - fp).max(0.0))
         .collect();
-    let hanging = corrections_from_actual(&live, &mesh.unknown_of, &external, share);
+    let hanging = corrections_from_actual(&live, &mesh.unknown_of, (&positive, &external), share);
     branches.extend(hanging);
     branches
 }
 
-/// Share of an unknown's external positive conductance that a hanging face's
-/// negative corrections may take from it.
+/// Share of an unknown's positive conductance that hanging-face negative
+/// corrections may take from it.
 pub const HANGING_CORRECTION_SHARE: f64 = 0.5;
 
 fn face_correction_branches(
     uc: u32,
     fine: &[(u32, f64)],
     unknown_of: &[u32],
-    raw: &mut [f64],
+    (raw_fine, raw_coarse): (&mut [f64], &mut [f64]),
 ) -> Vec<Branch> {
     let total: f64 = fine.iter().map(|f| f.1).sum();
     if fine.len() < 2 || total <= 0.0 {
@@ -185,9 +188,9 @@ fn face_correction_branches(
                 continue;
             }
             let g = gk * gl / total;
-            raw[a as usize] += g;
-            raw[b as usize] += g;
-            if let Some(slot) = raw.get_mut(uc as usize) {
+            raw_fine[a as usize] += g;
+            raw_fine[b as usize] += g;
+            if let Some(slot) = raw_coarse.get_mut(uc as usize) {
                 *slot += g;
             }
             branches.push(Branch {
@@ -202,48 +205,59 @@ fn face_correction_branches(
 
 /// Negative fine-to-fine correction branches computed from actual per-fragment
 /// coarse-to-fine conductances `live` (`(coarse_unknown, [(fine_frag, g)])`),
-/// capped against each participating unknown's external positive conductance.
+/// capped by `share * positive` on fine endpoints and by each participating
+/// unknown's external conductance so dead-end or weakly attached slivers never
+/// lose Schur-complement stiffness while regular interior faces keep `scale = 1`.
 fn corrections_from_actual(
     live: &[(u32, Vec<(u32, f64)>)],
     unknown_of: &[u32],
-    external: &[f64],
+    (positive, external): (&[f64], &[f64]),
     share: f64,
 ) -> Vec<Branch> {
     let mut faces: Vec<(u32, Vec<Branch>)> = Vec::with_capacity(live.len());
-    let mut raw = vec![0.0f64; external.len()];
+    let mut raw_fine = vec![0.0f64; positive.len()];
+    let mut raw_coarse = vec![0.0f64; positive.len()];
     for (uc, fine) in live {
-        let branches = face_correction_branches(*uc, fine, unknown_of, &mut raw);
+        let branches =
+            face_correction_branches(*uc, fine, unknown_of, (&mut raw_fine, &mut raw_coarse));
         if !branches.is_empty() {
             faces.push((*uc, branches));
         }
     }
-    scale_corrections(faces, &raw, external, share)
+    scale_corrections(faces, (&raw_fine, &raw_coarse), (positive, external), share)
 }
 
 fn scale_corrections(
     faces: Vec<(u32, Vec<Branch>)>,
-    raw: &[f64],
-    external: &[f64],
+    (raw_fine, raw_coarse): (&[f64], &[f64]),
+    (positive, external): (&[f64], &[f64]),
     share: f64,
 ) -> Vec<Branch> {
-    let allowed = |u: u32| {
+    let allowed_fine = |u: u32| {
         let idx = u as usize;
-        let taken = raw.get(idx).copied().unwrap_or(0.0);
+        let taken = raw_fine.get(idx).copied().unwrap_or(0.0);
         if taken > 0.0 {
-            (share * external.get(idx).copied().unwrap_or(0.0) / taken).min(1.0)
+            let cap_pos = share * positive.get(idx).copied().unwrap_or(0.0);
+            let cap_ext = external.get(idx).copied().unwrap_or(0.0);
+            (cap_pos.min(cap_ext) / taken).min(1.0)
+        } else {
+            1.0
+        }
+    };
+    let allowed_coarse = |u: u32| {
+        let idx = u as usize;
+        let taken = raw_coarse.get(idx).copied().unwrap_or(0.0);
+        if taken > 0.0 {
+            (external.get(idx).copied().unwrap_or(0.0) / taken).min(1.0)
         } else {
             1.0
         }
     };
     let mut out = Vec::with_capacity(faces.iter().map(|(_, b)| b.len()).sum());
     for (uc, mut branches) in faces {
-        let mut scale = if (uc as usize) < external.len() {
-            allowed(uc)
-        } else {
-            1.0
-        };
+        let mut scale = allowed_coarse(uc);
         for b in &branches {
-            scale = scale.min(allowed(b.a)).min(allowed(b.b));
+            scale = scale.min(allowed_fine(b.a)).min(allowed_fine(b.b));
         }
         scale = scale.max(0.0);
         if scale < 1.0 {
@@ -279,7 +293,7 @@ fn corrections(
             (uc, fine)
         })
         .collect();
-    corrections_from_actual(&live, unknown_of, positive, share)
+    corrections_from_actual(&live, unknown_of, (positive, positive), share)
 }
 
 /// The assembled system in merged triplet form.
