@@ -6,7 +6,7 @@ use faer::linalg::cholesky::llt::factor::LltRegularization;
 use faer::linalg::evd;
 use faer::linalg::lu::partial_pivoting as lu;
 use faer::linalg::matmul::matmul;
-use faer::{Accum, Conj, Mat, Par, Spec};
+use faer::{Accum, Conj, Mat, MatMut, Par, Spec};
 use sim_numerics::Complex64;
 
 pub(super) fn par(threads: usize) -> Par {
@@ -36,6 +36,11 @@ pub(super) fn product(a: &Mat<f64>, b: &Mat<f64>, threads: usize) -> Mat<f64> {
     let mut to = Mat::zeros(a.nrows(), b.ncols());
     matmul(to.as_mut(), Accum::Replace, a, b, 1.0, par(threads));
     to
+}
+
+/// `to += a b`.
+pub(super) fn add_product(to: MatMut<'_, f64>, a: &Mat<f64>, b: &Mat<f64>, threads: usize) {
+    matmul(to, Accum::Add, a, b, 1.0, par(threads));
 }
 
 /// `to += k aᵀ b`, on this thread.

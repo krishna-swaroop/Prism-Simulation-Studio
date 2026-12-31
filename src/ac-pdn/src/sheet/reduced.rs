@@ -11,7 +11,7 @@
 //! solution is held against what the space gave there before it joined: that
 //! is the error reported.
 
-use super::dense::{product, solve, times};
+use super::dense::{add_product, product, solve, times};
 use super::system::Operator;
 use crate::kernel::cut::par_map_items;
 use faer::Mat;
@@ -118,12 +118,104 @@ impl Rows {
     }
 }
 
-/// The operator on the space.
+/// The terms' weights at the sweep's frequencies as sums of few functions:
+/// `θ_t(ω) = Σ_q C_tq s_q(ω)`. A loss that differs between openings by one
+/// number has many weights, all nearly alike; the operator on the space needs
+/// one matrix per function and not one per weight.
+struct Weights {
+    /// Per term its functions and their shares.
+    of: Vec<(std::ops::Range<usize>, Vec<f64>)>,
+    /// Per function, the real and the imaginary part at each frequency.
+    at: Mat<f64>,
+}
+
+/// What is left out of a weight, over its size.
+const SAME: f64 = 1e-13;
+
+impl Weights {
+    fn new(op: &Operator, freqs: &[f64]) -> Self {
+        let mut of = vec![(0..0, Vec::new()); op.terms().len()];
+        let mut at: Vec<Vec<f64>> = Vec::new();
+        for family in op.families() {
+            // beside the first one's size at each frequency
+            let w = |f: f64| std::f64::consts::TAU * f;
+            let size: Vec<f64> = freqs
+                .iter()
+                .map(|&f| op.theta(family[0], w(f)).norm())
+                .collect();
+            let row = |&t: &usize| -> Vec<f64> {
+                let v = freqs.iter().zip(&size);
+                v.flat_map(|(&f, s)| {
+                    let v = op.theta(t, w(f)) / s;
+                    [v.re, v.im]
+                })
+                .collect()
+            };
+            let all: Vec<Vec<f64>> = family.iter().map(row).collect();
+            let long: Vec<f64> = all.iter().map(|r| dot(r, r).sqrt()).collect();
+            // the furthest from the functions so far gives the next one
+            let mut left = all.clone();
+            let mut q: Vec<Vec<f64>> = Vec::new();
+            while q.len() < family.len() {
+                let far = left.iter().zip(&long).map(|(r, l)| dot(r, r).sqrt() / l);
+                let (i, far) = far
+                    .enumerate()
+                    .fold((0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
+                if far < SAME {
+                    break;
+                }
+                let mut new = left[i].clone();
+                for _ in 0..2 {
+                    q.iter().for_each(|q| remove(&mut new, q));
+                    let l = dot(&new, &new).sqrt();
+                    new.iter_mut().for_each(|v| *v /= l);
+                }
+                left.iter_mut().for_each(|r| remove(r, &new));
+                q.push(new);
+            }
+            let mine = at.len()..at.len() + q.len();
+            for (&t, r) in family.iter().zip(&all) {
+                of[t] = (mine.clone(), q.iter().map(|q| dot(r, q)).collect());
+            }
+            at.extend(q.into_iter().map(|mut q| {
+                q.iter_mut()
+                    .enumerate()
+                    .for_each(|(j, v)| *v *= size[j / 2]);
+                q
+            }));
+        }
+        Self {
+            of,
+            at: Mat::from_fn(at.len(), 2 * freqs.len(), |q, j| at[q][j]),
+        }
+    }
+}
+
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+/// Takes the part along `q`, of length one, out of `v`.
+fn remove(v: &mut [f64], q: &[f64]) {
+    let d = dot(v, q);
+    v.iter_mut().zip(q).for_each(|(v, q)| *v -= d * q);
+}
+
+/// The operator on the space. Its directions are in the order they came, so
+/// a wider space adds rows and leaves the ones there are.
 struct Small {
-    /// Per kind of unknown how many directions it has.
-    widths: Vec<usize>,
-    terms: Vec<Mat<f64>>,
+    /// Per kind of unknown, where its directions stand.
+    place: Vec<Vec<usize>>,
+    width: usize,
+    /// Per widening, its rows up to the diagonal, one after another; a column
+    /// per function of [`Weights`].
+    rows: Vec<Mat<f64>>,
     ports: Mat<f64>,
+}
+
+/// Where row `i` begins among packed rows that start with row `first`.
+fn row_at(i: usize, first: usize) -> usize {
+    (i * (i + 1) - first * (first + 1)) / 2
 }
 
 /// Entries of a term one thread takes at a time.
@@ -132,10 +224,10 @@ const RUN: usize = 100_000;
 impl Small {
     /// `before` is the operator on what the space was: only its new
     /// directions are taken through the terms.
-    fn new(op: &Operator, space: &Space, before: Option<Self>) -> Self {
+    fn new(op: &Operator, weights: &Weights, space: &Space, before: Option<Self>) -> Self {
         let (rows, m) = (space.rows(), space.width());
         let old: Vec<usize> = match &before {
-            Some(b) => b.widths.clone(),
+            Some(b) => b.place.iter().map(Vec::len).collect(),
             None => vec![0; space.kinds.len()],
         };
         let mut runs: Vec<(usize, usize, usize)> = Vec::new();
@@ -208,90 +300,111 @@ impl Small {
             }
             out
         };
-        // where a direction stands: per kind the old ones, then the new
-        let place: Vec<usize> = rows
-            .at
-            .iter()
-            .enumerate()
-            .flat_map(|(k, a)| (a.1 + old[k])..(a.1 + a.2).max(a.1 + old[k]))
-            .collect::<Vec<_>>();
-        let was: Vec<usize> = rows
-            .at
-            .iter()
-            .enumerate()
-            .flat_map(|(k, a)| a.1..a.1 + old[k])
-            .collect();
-        let mut terms = match before {
-            Some(b) => b
-                .terms
-                .iter()
-                .map(|t| {
-                    let mut to = Mat::<f64>::zeros(m, m);
-                    for (j, &q) in was.iter().enumerate() {
-                        for (i, &p) in was.iter().enumerate() {
-                            to[(p, q)] = t[(i, j)];
+        let (mut place, mut before) = match before {
+            Some(b) => (b.place, b.rows),
+            None => (vec![Vec::new(); rows.at.len()], Vec::new()),
+        };
+        let first = m - fresh;
+        for (k, a) in rows.at.iter().enumerate() {
+            place[k].extend((0..a.2 - old[k]).map(|c| first + start[k] + c));
+        }
+        // the space's order to the order they came in
+        let came: Vec<usize> = place.iter().flatten().copied().collect();
+        let long = row_at(m, first);
+        let mut new = Mat::<f64>::zeros(long, weights.at.nrows());
+        // each run's part is as large as a function's: few at a time
+        for runs in runs.chunks(4 * op.threads().max(1)) {
+            let parts = par_map_items(runs, op.threads(), &|r| {
+                let part = one(r);
+                let mut to = vec![0.0; long];
+                for c in 0..fresh {
+                    let at = row_at(first + c, first);
+                    for (&p, v) in came.iter().zip(&part[c * m..(c + 1) * m]) {
+                        if p <= first + c {
+                            to[at + p] = *v;
                         }
                     }
-                    to
-                })
-                .collect(),
-            None => vec![Mat::<f64>::zeros(m, m); op.terms().len()],
-        };
-        let is_new: Vec<bool> = {
-            let mut n = vec![false; m];
-            place.iter().for_each(|&p| n[p] = true);
-            n
-        };
-        for (r, part) in runs.iter().zip(par_map_items(&runs, op.threads(), &one)) {
-            let t = &mut terms[r.0];
-            for (c, &q) in place.iter().enumerate() {
-                for p in 0..m {
-                    let v = part[c * m + p];
-                    t[(p, q)] += v;
-                    if !is_new[p] {
-                        t[(q, p)] += v;
-                    }
                 }
-            }
+                to
+            });
+            let from = runs
+                .iter()
+                .map(|r| weights.of[r.0].0.start)
+                .min()
+                .unwrap_or(0);
+            let to = runs
+                .iter()
+                .map(|r| weights.of[r.0].0.end)
+                .max()
+                .unwrap_or(0);
+            let parts = Mat::from_fn(long, runs.len(), |i, r| parts[r][i]);
+            let shares = Mat::from_fn(runs.len(), to - from, |r, q| {
+                let (mine, share) = &weights.of[runs[r].0];
+                let q = q + from;
+                if mine.contains(&q) {
+                    share[q - mine.start]
+                } else {
+                    0.0
+                }
+            });
+            add_product(
+                new.as_mut().subcols_mut(from, to - from),
+                &parts,
+                &shares,
+                op.threads(),
+            );
         }
+        before.push(new);
         let mut ports = Mat::zeros(m, op.ports().len());
         for (p, column) in op.ports().iter().enumerate() {
             for &(i, v) in column {
-                let (_, at, r) = rows.of(i);
-                r.iter()
-                    .enumerate()
-                    .for_each(|(k, r)| ports[(at + k, p)] += v * r);
+                let (k, _, r) = rows.of(i);
+                let to = place[k].iter().zip(r);
+                to.for_each(|(&to, r)| ports[(to, p)] += v * r);
             }
         }
         Self {
-            widths: rows.at.iter().map(|a| a.2).collect(),
-            terms,
+            place,
+            width: m,
+            rows: before,
             ports,
         }
     }
 
-    /// The port matrix at each of `freqs`.
-    fn at(&self, op: &Operator, freqs: &[f64]) -> Vec<CMatrix> {
-        let m = self.ports.nrows();
-        // the real and the imaginary weights of every term
-        let theta = Mat::from_fn(self.terms.len(), 2 * freqs.len(), |k, j| {
-            let v = op.theta(k, std::f64::consts::TAU * freqs[j / 2]);
-            if j % 2 == 0 { v.re } else { v.im }
+    /// The port matrix at each frequency of `weights`.
+    fn at(&self, op: &Operator, weights: &Weights) -> Vec<CMatrix> {
+        // few at a time: together they would be larger than the operator
+        let every: Vec<usize> = (0..weights.at.ncols() / 2).collect();
+        let few = every.chunks(op.threads().max(1));
+        few.flat_map(|f| self.at_few(op, weights, f)).collect()
+    }
+
+    fn at_few(&self, op: &Operator, weights: &Weights, freqs: &[usize]) -> Vec<CMatrix> {
+        let theta = Mat::from_fn(weights.at.nrows(), 2 * freqs.len(), |q, j| {
+            weights.at[(q, 2 * freqs[j / 2] + j % 2)]
         });
-        let columns: Vec<usize> = (0..m).collect();
-        let columns: Vec<&[usize]> = columns.chunks(8).collect();
-        let sums = par_map_items(&columns, op.threads(), &|some| {
-            let of = Mat::from_fn(m * some.len(), self.terms.len(), |i, k| {
-                self.terms[k][(i % m, some[i / m])]
-            });
-            product(&of, &theta, 1)
-        });
+        let sums: Vec<Mat<f64>> = self
+            .rows
+            .iter()
+            .map(|r| product(r, &theta, op.threads()))
+            .collect();
         let every: Vec<usize> = (0..freqs.len()).collect();
         par_map_items(&every, op.threads(), &|&f| {
-            let mut a = Mat::from_fn(m, m, |i, j| {
-                let (part, i) = (&sums[j / 8], j % 8 * m + i);
-                Complex64::new(part[(i, 2 * f)], part[(i, 2 * f + 1)])
-            });
+            let mut a = Mat::zeros(self.width, self.width);
+            let mut i = 0;
+            for part in &sums {
+                let (re, im) = (part.col(2 * f), part.col(2 * f + 1));
+                let mut at = 0;
+                while at < part.nrows() {
+                    for j in 0..=i {
+                        let v = Complex64::new(re[at + j], im[at + j]);
+                        a[(i, j)] = v;
+                        a[(j, i)] = v;
+                    }
+                    at += i + 1;
+                    i += 1;
+                }
+            }
             self.solve(&mut a)
         })
     }
@@ -342,6 +455,14 @@ pub fn sweep(
 ) -> Result<Vec<CMatrix>, String> {
     let n = op.pattern.n();
     let ports = op.ports().len();
+    let weights = Weights::new(op, freqs);
+    if show {
+        eprintln!(
+            "         {} weights of {} functions",
+            weights.of.len(),
+            weights.at.nrows()
+        );
+    }
     let solver = op.solver()?;
     let batch = solver.at_once().max(1);
     let mut space = Space {
@@ -405,9 +526,9 @@ pub fn sweep(
         } else {
             0
         };
-        let now_small = Small::new(op, &space, small.take());
+        let now_small = Small::new(op, &weights, &space, small.take());
         let t2 = t1.elapsed().as_secs_f64();
-        let now = now_small.at(op, freqs);
+        let now = now_small.at(op, &weights);
         small = Some(now_small);
         if show {
             eprintln!(

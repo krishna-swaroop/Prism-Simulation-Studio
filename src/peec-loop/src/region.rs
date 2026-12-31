@@ -201,7 +201,10 @@ fn site_barrel(k: usize, s: &Site) -> Barrel {
 ///
 /// # Errors
 /// A copper operation that fails.
-pub fn cropped(model: &BoardModel, w: &Window<'_>) -> Result<(BoardModel, Vec<String>), RegionError> {
+pub fn cropped(
+    model: &BoardModel,
+    w: &Window<'_>,
+) -> Result<(BoardModel, Vec<String>), RegionError> {
     let mut planes = Vec::new();
     for plane in model
         .planes

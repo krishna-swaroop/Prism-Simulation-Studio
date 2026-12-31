@@ -1605,7 +1605,7 @@ fn crowding(
 const MOST_BYTES: u64 = 6_000_000_000;
 
 /// Frequencies solved at once: more take memory and are no faster.
-const AT_ONCE: usize = 3;
+const AT_ONCE: usize = 2;
 
 /// Share of the strongest answer below which a shape is left out.
 const WEAK: f64 = 1e-13;
@@ -1758,6 +1758,20 @@ impl Operator<'_> {
 
     pub(super) fn terms(&self) -> &[(Weight, Term)] {
         &self.terms
+    }
+
+    /// The terms whose weights differ by a loss's one number only, together.
+    pub(super) fn families(&self) -> Vec<Vec<usize>> {
+        let mut all: BTreeMap<Weight, Vec<usize>> = BTreeMap::new();
+        for (t, (w, _)) in self.terms.iter().enumerate() {
+            let family = match *w {
+                Weight::Crowd(l, _) => Weight::Crowd(l, 0),
+                Weight::Meet(l, c, _) => Weight::Meet(l, c, 0),
+                w => w,
+            };
+            all.entry(family).or_default().push(t);
+        }
+        all.into_values().collect()
     }
 
     pub(super) fn ports(&self) -> &[Column] {
