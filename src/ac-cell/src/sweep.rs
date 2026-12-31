@@ -33,17 +33,19 @@ struct Point {
 
 /// Solves all frequencies `freqs` on one circuit `c`, reusing one `SymMatrix`
 /// and `Factorization` (`refactor`) per worker thread across frequencies.
+/// `resident` is the resident bytes held by all currently live circuits.
 fn solve_group(
     c: &Circuit<'_>,
     key: &[bool],
     freqs: &[(usize, f64)],
+    resident: u64,
     (sets, tick, (threads, budget)): SweepCtx<'_>,
 ) -> Result<Vec<(usize, Point)>, String> {
     if freqs.is_empty() {
         return Ok(Vec::new());
     }
     let plan = c.solve_plan(sets).map_err(|e| e.to_string())?;
-    let avail = budget.saturating_sub(c.resident_bytes());
+    let avail = budget.saturating_sub(resident);
     let workers = crate::pool::sweep_workers(freqs.len(), (threads, avail), c.point_bytes());
     let inner = (threads.max(1) / workers).max(1);
     let lent = sim_numerics::sparse::current_pool();
@@ -125,7 +127,7 @@ fn sweep_sequential<'a>(
     for (key, items) in groups {
         if key == base {
             let bc = base_c.take().ok_or("sweep: missing base circuit")?;
-            solved.extend(solve_group(&bc, &key, &items, ctx)?);
+            solved.extend(solve_group(&bc, &key, &items, bc.resident_bytes(), ctx)?);
         } else {
             drop(base_c.take());
             let ci = circuit(
@@ -135,7 +137,7 @@ fn sweep_sequential<'a>(
                 lookup,
                 (Some(items[0].1), stamped),
             )?;
-            solved.extend(solve_group(&ci, &key, &items, ctx)?);
+            solved.extend(solve_group(&ci, &key, &items, ci.resident_bytes(), ctx)?);
         }
     }
     drop((cells, s));
@@ -174,13 +176,14 @@ fn sweep_resolved<'a>(
     } else {
         drop(c);
     }
+    let resident: u64 = prepared.values().map(Circuit::resident_bytes).sum();
     let solve = |batch: &[At]| -> Result<Vec<Point>, String> {
         let mut solved: Vec<(usize, Point)> = Vec::with_capacity(batch.len());
         for (key, items) in group_by_key(batch) {
             let ci = prepared
                 .get(&key)
                 .ok_or("sweep: missing prepared circuit")?;
-            solved.extend(solve_group(ci, &key, &items, ctx)?);
+            solved.extend(solve_group(ci, &key, &items, resident, ctx)?);
         }
         solved.sort_unstable_by_key(|(idx, _)| *idx);
         Ok(solved.into_iter().map(|(_, p)| p).collect())

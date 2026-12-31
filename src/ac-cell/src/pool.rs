@@ -12,15 +12,22 @@ pub(crate) fn inner_threads() -> usize {
     }
 }
 
+/// Threads per frequency point at once, when the memory allows. Two threads
+/// let tree-parallel sparse factorisations use all cores while halving the
+/// sweep's concurrent solver workspaces.
+pub const THREADS_PER_POINT: usize = 2;
+
 /// How many frequency points of `n` to solve at once with `threads`
 /// threads and `budget` bytes: as many as the budget holds at `bytes` per
-/// point, at most `threads` and at least one. Each point gets the leftover
-/// threads for assembly and tree-parallel sparse solves.
+/// point, at most `threads / THREADS_PER_POINT` and at least one. Each
+/// point gets the leftover threads for assembly and tree-parallel sparse
+/// solves.
 #[must_use]
 pub fn sweep_workers(n: usize, (threads, budget): (usize, u64), bytes: u64) -> usize {
     let threads = threads.max(1);
+    let most = (threads / THREADS_PER_POINT).max(1);
     let hold = usize::try_from(budget / bytes.max(1)).unwrap_or(usize::MAX);
-    let w = hold.min(threads).min(n).max(1);
+    let w = hold.min(most).min(n).max(1);
     INNER.store((threads / w).max(1), std::sync::atomic::Ordering::Relaxed);
     w
 }
@@ -183,5 +190,17 @@ mod tests {
         });
         let failed = rx.recv_timeout(std::time::Duration::from_secs(20));
         assert_eq!(failed, Ok(true), "the pool hung or swallowed the panic");
+    }
+
+    #[test]
+    fn sweep_workers_caps_concurrency_by_threads_per_point_and_budget() {
+        // 10 threads with plenty of memory: at most 10 / THREADS_PER_POINT = 5 workers
+        assert_eq!(sweep_workers(160, (10, 8 << 30), 256 << 20), 5);
+        // Tight memory budget caps workers further, down to 1
+        assert_eq!(sweep_workers(160, (10, 1 << 30), 400 << 20), 2);
+        assert_eq!(sweep_workers(160, (10, 100 << 20), 400 << 20), 1);
+        // Single thread or fewer frequencies than workers
+        assert_eq!(sweep_workers(3, (10, 8 << 30), 1 << 20), 3);
+        assert_eq!(sweep_workers(160, (1, 8 << 30), 1 << 20), 1);
     }
 }
