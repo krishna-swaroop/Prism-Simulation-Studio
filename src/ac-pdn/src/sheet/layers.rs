@@ -252,6 +252,33 @@ impl Layers {
         out
     }
 
+    /// Opens the triangles of one net round each point where two meet, those
+    /// of the net with less copper there.
+    pub fn part(
+        &self,
+        (plan, missing): (&Plan, &mut [Vec<bool>]),
+        (conductors, planes): (&[Conductor], &[(String, String)]),
+        touching: &[(usize, Pt)],
+    ) {
+        for &(l, at) in touching {
+            let round: Vec<usize> = (0..plan.t.len())
+                .filter(|&t| !missing[l][t] && plan.corners(t).contains(&at))
+                .collect();
+            let mut nets: BTreeMap<Option<&str>, (f64, Vec<usize>)> = BTreeMap::new();
+            for t in round {
+                let on = (0..conductors.len())
+                    .find(|&k| self.of[k] == l && conductors[k].contains(plan.centre(t)));
+                let net = nets.entry(on.map(|k| planes[k].1.as_str())).or_default();
+                net.0 += plan.area[t];
+                net.1.push(t);
+            }
+            let less = nets.into_values().min_by(|a, b| a.0.total_cmp(&b.0));
+            for t in less.into_iter().flat_map(|n| n.1) {
+                missing[l][t] = true;
+            }
+        }
+    }
+
     /// Takes copper out of `missing`'s layers that nothing joins to the rest:
     /// `held` are the vertices and points per layer where a barrel lands or a
     /// part stands.

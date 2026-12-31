@@ -469,14 +469,24 @@ fn solve_sheet(
             break (plan, missing);
         }
     };
-    let touching = layers.touching((&plan, &missing), (&m.conductors, &m.planes));
-    if let Some((l, at)) = touching.first() {
-        let [x, y] = at.map(|v| v * 1e3);
-        return Err(format!(
-            "copper of two nets touches at {} points, the first at {x:.2}, {y:.2} mm on copper layer {}",
-            touching.len(),
-            l + 1
-        ));
+    // far from the parts cells are too coarse for the narrowest clearances:
+    // the copper round such a point is taken back from one of the nets
+    for last in [false, false, false, true] {
+        let touching = layers.touching((&plan, &missing), (&m.conductors, &m.planes));
+        let close = |p: &&(usize, crate::kernel::curve::Pt)| local.distance(p.1) < NEAR;
+        let wrong = touching.iter().find(|p| last || close(p));
+        if let Some(&(l, at)) = wrong {
+            let [x, y] = at.map(|v| v * 1e3);
+            return Err(format!(
+                "copper of two nets touches at {} points, one at {x:.2}, {y:.2} mm on copper layer {}",
+                touching.len(),
+                l + 1
+            ));
+        }
+        if touching.is_empty() {
+            break;
+        }
+        layers.part((&plan, &mut missing), (&m.conductors, &m.planes), &touching);
     }
     let mut held = vec![(Vec::new(), Vec::new()); layers.len()];
     let posts = m.stitches.iter().map(|s| &s.post).chain(&m.posts);
