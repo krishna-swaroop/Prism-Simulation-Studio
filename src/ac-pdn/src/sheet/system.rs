@@ -2141,7 +2141,7 @@ impl Operator<'_> {
 
 /// Change of the port matrix that ends the steps by which a foil's two faces
 /// come to feel each other, and the steps at most.
-const SETTLED: f64 = 1e-6;
+const SETTLED: f64 = 1e-5;
 const STEPS: usize = 40;
 
 /// Frequencies up to which each is solved in full.
@@ -2182,20 +2182,66 @@ impl Solver<'_> {
                 }
             }
             let factor = Factorization::new(&self.symbolic, &a).map_err(text)?;
-            let mut x = factor.solve(&b, ports).map_err(text)?;
             let seen = |x: &[Complex64]| {
                 let z = |i: usize, j: usize| -> Complex64 {
                     self.ports[i].iter().map(|&(k, v)| v * x[j * n + k]).sum()
                 };
                 CMatrix::from_fn(ports, |i, j| 0.5 * (z(i, j) + z(j, i)))
             };
-            let mut z = seen(&x);
-            // what the factor does not have is small beside it
+            // each port less the one before it: what they have in common is
+            // far larger and would hide the rest
+            let mut left = b.clone();
+            for j in (1..ports).rev() {
+                (0..n).for_each(|i| left[j * n + i] -= b[(j - 1) * n + i]);
+            }
+            let whole = |y: &[Complex64]| {
+                let mut x = y.to_vec();
+                for k in n..x.len() {
+                    x[k] = x[k] + x[k - n];
+                }
+                x
+            };
+            let zero = Complex64::new(0.0, 0.0);
+            let dot = |a: &[Complex64], b: &[Complex64], j: usize| -> Complex64 {
+                let some = j * n..(j + 1) * n;
+                a[some.clone()]
+                    .iter()
+                    .zip(&b[some])
+                    .map(|(a, b)| a * b)
+                    .sum()
+            };
+            // conjugate gradients on the symmetric system, the factor before
+            // it: what the factor does not have, a foil's two faces, is not
+            // small at the lowest frequencies
+            let mut x = factor.solve(&left, ports).map_err(text)?;
+            let mut of_x = self.op.besides(w, &x, ports);
+            left = of_x.iter().map(|v| -v).collect();
+            let mut z = seen(&whole(&x));
+            let mut way = vec![zero; n * ports];
+            let mut of_way = vec![zero; n * ports];
+            let mut last = vec![zero; ports];
             for step in 0.. {
-                let mut side = self.op.besides(w, &x, ports);
-                side.iter_mut().zip(&b).for_each(|(s, b)| *s = b - *s);
-                x = factor.solve(&side, ports).map_err(text)?;
-                let next = seen(&x);
+                let near = factor.solve(&left, ports).map_err(text)?;
+                for j in 0..ports {
+                    let now = dot(&left, &near, j);
+                    let more = if last[j] == zero { zero } else { now / last[j] };
+                    last[j] = now;
+                    for i in j * n..(j + 1) * n {
+                        way[i] = near[i] + more * way[i];
+                        of_way[i] = left[i] + more * of_way[i];
+                    }
+                }
+                of_x = self.op.besides(w, &way, ports);
+                of_x.iter_mut().zip(&of_way).for_each(|(a, b)| *a += b);
+                for (j, &size) in last.iter().enumerate() {
+                    let along = dot(&way, &of_x, j);
+                    let far = if along == zero { zero } else { size / along };
+                    for i in j * n..(j + 1) * n {
+                        x[i] += far * way[i];
+                        left[i] -= far * of_x[i];
+                    }
+                }
+                let next = seen(&whole(&x));
                 let off = reduced::apart(&next, &z, ports);
                 z = next;
                 if std::env::var_os("OPENINGS").is_some() {
@@ -2208,6 +2254,7 @@ impl Solver<'_> {
                     return Err(format!("the fields at {f:.1e} Hz do not settle"));
                 }
             }
+            let x = whole(&x);
             Ok((z, x))
         };
         par_map_items(freqs, self.at_once, &|f| {
