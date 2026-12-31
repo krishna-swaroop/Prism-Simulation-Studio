@@ -75,14 +75,7 @@ fn main() -> Result<(), String> {
                 t.elapsed().as_secs_f64()
             );
             if let Ok(at) = std::env::var("SLOW_ONLY") {
-                for f in at.split(',') {
-                    let f = num(f)?;
-                    let z = slow.at(std::f64::consts::TAU * f)?;
-                    let loops = z.get(0, 0) + z.get(1, 1) - 2.0 * z.get(0, 1);
-                    let l = loops.im / std::f64::consts::TAU / f * 1e12;
-                    println!("only {f:.2e} Hz R {:.3} mOhm L {l:.1} pH", loops.re * 1e3);
-                }
-                return Ok(());
+                return alone(&slow, &at);
             }
             ac_pdn::rail::run_from_dc(&m, settings, (&slow, &freqs))?
         } else {
@@ -109,6 +102,18 @@ fn main() -> Result<(), String> {
     }
     if let Some(out) = rest.first() {
         write(out, &r, &freqs)?;
+    }
+    Ok(())
+}
+
+/// The circuit's own loop between two parts at the frequencies `at`.
+fn alone(slow: &ac_pdn::slow::Slow, at: &str) -> Result<(), String> {
+    for f in at.split(',') {
+        let f: f64 = f.parse().map_err(|_| format!("{f} is not a number"))?;
+        let z = slow.at(std::f64::consts::TAU * f)?;
+        let loops = z.get(0, 0) + z.get(1, 1) - 2.0 * z.get(0, 1);
+        let l = loops.im / std::f64::consts::TAU / f * 1e12;
+        println!("only {f:.2e} Hz R {:.3} mOhm L {l:.1} pH", loops.re * 1e3);
     }
     Ok(())
 }
