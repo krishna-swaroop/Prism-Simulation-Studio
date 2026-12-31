@@ -552,7 +552,10 @@ fn operating_points(
             supply.reference.as_ref(),
             voltages,
         )?;
-        if v_in.is_nan() || v_in == 0.0 {
+        if !v_in.is_finite() {
+            return Err(EngineError::Singular);
+        }
+        if v_in == 0.0 {
             return Err(Unsupported {
                 path: "/converters".into(),
                 reason: format!("converter {} has no input voltage", c.id),

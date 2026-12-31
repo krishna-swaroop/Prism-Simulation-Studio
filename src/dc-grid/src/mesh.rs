@@ -386,7 +386,7 @@ fn hanging_faces(fragments: &[Fragment], neighbours: &[Vec<Neighbour>]) -> Vec<H
     out
 }
 
-type Touched = BTreeMap<(ContactKind, String), Vec<u32>>;
+type Touched = BTreeMap<(ContactKind, String, String), Vec<u32>>;
 
 /// Per pad, the copper area (m^2) it covers on each fragment it takes.
 type Covered = BTreeMap<String, Vec<(u32, f64)>>;
@@ -460,7 +460,11 @@ fn associate_walls(
             let taken = cover.touching(plane_id, sites, memo);
             uncovered.record((&wall.kind, 2.0 * barrel.radius_m), &taken, sites.fragments);
             touched
-                .entry((wall.kind.clone(), plane.slice_key.clone()))
+                .entry((
+                    wall.kind.clone(),
+                    plane.slice_key.clone(),
+                    plane.net_key.clone(),
+                ))
                 .or_default()
                 .extend(taken.iter().map(|t| t.0));
         }
@@ -506,7 +510,11 @@ fn associate(
                 );
             }
             touched
-                .entry((contact.kind.clone(), plane.slice_key.clone()))
+                .entry((
+                    contact.kind.clone(),
+                    plane.slice_key.clone(),
+                    plane.net_key.clone(),
+                ))
                 .or_default()
                 .extend(taken.iter().map(|t| t.0));
         }
@@ -552,7 +560,8 @@ type Numbering = (
 /// Pad groups take the first unknowns, then via contacts, then every
 /// remaining fragment its own unknown, in fragment order.
 /// Joins each contact's fragments, and every fragment of one pad across its
-/// slices; a distributed contact joins none of a pad's. The pads' fragments.
+/// slices on the same net (never across different nets); a distributed
+/// contact joins none of a pad's. Returns each pad's fragments.
 fn join_contacts(
     sets: &mut UnionFind,
     touched: &Touched,
@@ -564,15 +573,22 @@ fn join_contacts(
             rest.iter().for_each(|&m| sets.join(first, m));
         }
     };
+    let mut pad_by_net: BTreeMap<(String, String), Vec<u32>> = BTreeMap::new();
     let mut pad_members: BTreeMap<String, Vec<u32>> = BTreeMap::new();
-    for ((kind, _), members) in touched {
+    for ((kind, _, net), members) in touched {
         match kind {
-            ContactKind::Pad(key) => pad_members.entry(key.clone()).or_default().extend(members),
+            ContactKind::Pad(key) => {
+                pad_by_net
+                    .entry((key.clone(), net.clone()))
+                    .or_default()
+                    .extend(members);
+                pad_members.entry(key.clone()).or_default().extend(members);
+            }
             ContactKind::Via(_) => join(members),
         }
     }
     if !distributed {
-        pad_members.values().for_each(|members| join(members));
+        pad_by_net.values().for_each(|members| join(members));
     }
     pad_members
 }
@@ -595,7 +611,7 @@ fn number(count: usize, touched: &Touched, contact: PadContact) -> Numbering {
         .map(|(key, members)| (key.clone(), members.first().map(|&m| assign(&mut sets, m))))
         .collect();
     let mut vias = BTreeMap::new();
-    for ((kind, slice), members) in touched {
+    for ((kind, slice, _), members) in touched {
         if let (ContactKind::Via(hole), Some(&first)) = (kind, members.first()) {
             vias.insert((*hole, slice.clone()), assign(&mut sets, first));
         }
@@ -604,7 +620,7 @@ fn number(count: usize, touched: &Touched, contact: PadContact) -> Numbering {
         .map(|f| assign(&mut sets, f))
         .collect();
     let mut all_pads = pads;
-    for (kind, _) in touched.keys() {
+    for (kind, _, _) in touched.keys() {
         if let ContactKind::Pad(key) = kind {
             all_pads.entry(key.clone()).or_insert(None);
         }
@@ -833,4 +849,34 @@ pub fn build_cached(
         via_feature_m: uncovered.via_feature,
         pad_feature_m: uncovered.pad_feature,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_pad_key_across_different_nets_never_merges_unknowns() {
+        // Two pads sharing the same REF.PAD key on two different nets must keep
+        // separate unknowns in ideal-pad mode, while slices of the same net still merge.
+        let mut touched: Touched = BTreeMap::new();
+        touched.insert(
+            (ContactKind::Pad("J1.0".into()), "F.Cu".into(), "GND".into()),
+            vec![0],
+        );
+        touched.insert(
+            (ContactKind::Pad("J1.0".into()), "B.Cu".into(), "GND".into()),
+            vec![1],
+        );
+        touched.insert(
+            (ContactKind::Pad("J1.0".into()), "F.Cu".into(), "5V".into()),
+            vec![2],
+        );
+        let (unknown_of, _, _, _) = number(3, &touched, PadContact::Ideal);
+        assert_eq!(unknown_of[0], unknown_of[1], "same pad on same net merges");
+        assert_ne!(
+            unknown_of[0], unknown_of[2],
+            "same pad key on different nets must not short together"
+        );
+    }
 }
