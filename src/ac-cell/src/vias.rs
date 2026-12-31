@@ -63,37 +63,73 @@ struct Via {
     span: [f64; 2],
 }
 
+fn find_existing_via(
+    out: &[Via],
+    grid: &std::collections::HashMap<(i64, i64), Vec<usize>>,
+    (gx, gy): (i64, i64),
+    centre: [f64; 2],
+) -> Option<usize> {
+    let mut hit: Option<usize> = None;
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            for &idx in grid.get(&(gx + dx, gy + dy)).into_iter().flatten() {
+                if dist(out[idx].centre, centre) < 1e-9 {
+                    hit = Some(hit.map_or(idx, |best| best.min(idx)));
+                }
+            }
+        }
+    }
+    hit
+}
+
 /// The vias of `posts[first..]`: sections sharing a centre (within 1 nm).
 fn vias(posts: &[Post], first: usize) -> Vec<Via> {
     let mut out: Vec<Via> = Vec::new();
+    let mut grid: std::collections::HashMap<(i64, i64), Vec<usize>> = Default::default();
+    let cell = |c: [f64; 2]| ((c[0] * 1e9).floor() as i64, (c[1] * 1e9).floor() as i64);
     for (k, p) in posts.iter().enumerate().skip(first) {
         let s = span(p);
-        if let Some(v) = out.iter_mut().find(|v| dist(v.centre, p.centre) < 1e-9) {
+        let key = cell(p.centre);
+        if let Some(idx) = find_existing_via(&out, &grid, key, p.centre) {
+            let v = &mut out[idx];
             v.posts.push(k);
             v.r = v.r.max(p.r);
             v.span = [v.span[0].min(s[0]), v.span[1].max(s[1])];
         } else {
+            let idx = out.len();
             out.push(Via {
                 posts: vec![k],
                 centre: p.centre,
                 r: p.r,
                 span: s,
             });
+            grid.entry(key).or_default().push(idx);
         }
     }
     out
 }
 
-/// The coupling of vias `a` and `b` (the grouping's metric), if
-/// their spans overlap.
-fn coupling(a: &Via, b: &Via) -> Option<f64> {
-    let (top, bottom) = (a.span[0].max(b.span[0]), a.span[1].min(b.span[1]));
-    if top >= bottom {
-        return None;
+/// Upper bound on xy distance at which a via of length `h` and self
+/// inductance `own` can have coupling `> THRESHOLD`.
+fn cutoff_radius(h: f64, own: f64, r: f64) -> f64 {
+    if h <= 0.0 || own <= 0.0 {
+        return 0.0;
     }
-    let d = dist(a.centre, b.centre).max(a.r).max(b.r);
-    let own = rod(a.span[1] - a.span[0], a.r).min(rod(b.span[1] - b.span[0], b.r));
-    (own > 0.0).then(|| rod(bottom - top, d) / own)
+    let target = THRESHOLD * own;
+    let mut hi = r.max(h).max(1e-6);
+    while rod(h, hi) > target && hi < 1e3 {
+        hi *= 2.0;
+    }
+    let mut lo = 0.0;
+    for _ in 0..24 {
+        let mid = 0.5 * (lo + hi);
+        if rod(h, mid) > target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    hi * 1.001
 }
 
 /// The coupled groups of the barrels `posts[first..]`, each a list of post
@@ -101,16 +137,48 @@ fn coupling(a: &Via, b: &Via) -> Option<f64> {
 #[must_use]
 pub fn groups(posts: &[Post], first: usize) -> Vec<Vec<usize>> {
     let vs = vias(posts, first);
-    let mut edges: Vec<(f64, usize, usize)> = Vec::new();
-    for i in 0..vs.len() {
-        for j in i + 1..vs.len() {
-            if let Some(k) = coupling(&vs[i], &vs[j]).filter(|&k| k > THRESHOLD) {
-                edges.push((k, i, j));
+    let own: Vec<f64> = vs.iter().map(|v| rod(v.span[1] - v.span[0], v.r)).collect();
+    let rad: Vec<f64> = vs
+        .iter()
+        .zip(&own)
+        .map(|(v, &o)| cutoff_radius(v.span[1] - v.span[0], o, v.r))
+        .collect();
+    let r_max = rad.iter().copied().fold(0.0f64, f64::max);
+    let mut order: Vec<usize> = (0..vs.len()).collect();
+    order.sort_by(|&a, &b| vs[a].centre[0].total_cmp(&vs[b].centre[0]));
+    let mut list: Vec<(usize, usize, f64)> = Vec::new();
+    for a_pos in 0..order.len() {
+        let i = order[a_pos];
+        let (vi, oi, ri) = (&vs[i], own[i], rad[i]);
+        if oi <= 0.0 {
+            continue;
+        }
+        for &j in &order[a_pos + 1..] {
+            let vj = &vs[j];
+            if vj.centre[0] - vi.centre[0] > r_max {
+                break;
+            }
+            let r_lim = ri.max(rad[j]);
+            if (vj.centre[1] - vi.centre[1]).abs() > r_lim || vj.centre[0] - vi.centre[0] > r_lim {
+                continue;
+            }
+            let (top, bottom) = (vi.span[0].max(vj.span[0]), vi.span[1].min(vj.span[1]));
+            if top >= bottom {
+                continue;
+            }
+            let o = oi.min(own[j]);
+            if o <= 0.0 {
+                continue;
+            }
+            let d = dist(vi.centre, vj.centre).max(vi.r).max(vj.r);
+            let k = rod(bottom - top, d) / o;
+            if k > THRESHOLD {
+                list.push((i.min(j), i.max(j), k));
             }
         }
     }
+    list.sort_unstable_by_key(|&(i, j, _)| (i, j));
     // components, then Kernighan–Lin bisection down to the cap
-    let list: Vec<(usize, usize, f64)> = edges.iter().map(|&(k, i, j)| (i, j, k)).collect();
     partition::partition(vs.len(), &list, MAX_GROUP)
         .into_iter()
         .map(|g| {
@@ -150,43 +218,55 @@ fn cuts(posts: &[Post], group: &[usize]) -> Option<Vec<f64>> {
         m.dedup();
         m
     };
+    let intervals: Vec<Vec<[i64; 2]>> =
+        z.windows(2).map(|w| members(0.5 * (w[0] + w[1]))).collect();
     Some(
         (1..z.len().saturating_sub(1))
             .filter(|&k| {
                 planes.iter().any(|p| (p - z[k]).abs() < DEPTH_TOL)
-                    || members(0.5 * (z[k - 1] + z[k])) != members(0.5 * (z[k] + z[k + 1]))
+                    || intervals[k - 1] != intervals[k]
             })
             .map(|k| z[k])
             .collect(),
     )
 }
 
-/// The mutual inductance of spans `a` and `b` at distance `d` over the
-/// pieces of them that share a block between `cuts` (H).
-fn blocked(a: [f64; 2], b: [f64; 2], d: f64, cuts: &[f64]) -> f64 {
-    let pieces = |s: [f64; 2]| {
-        let mut ends = vec![s[0]];
-        ends.extend(
-            cuts.iter()
-                .copied()
-                .filter(|&c| s[0] + DEPTH_TOL < c && c < s[1] - DEPTH_TOL),
-        );
-        ends.push(s[1]);
-        ends.windows(2)
-            .map(|w| {
-                (
-                    [w[0], w[1]],
-                    cuts.iter().filter(|&&c| c <= w[0] + DEPTH_TOL).count(),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    let (pa, pb) = (pieces(a), pieces(b));
+/// A piece of a via span between consecutive cuts and its block index.
+type CutPiece = ([f64; 2], usize);
+
+/// Pieces of `s` split at `cuts`, each paired with its block index.
+fn cut_pieces(s: [f64; 2], cuts: &[f64]) -> Vec<CutPiece> {
+    let mut ends = vec![s[0]];
+    ends.extend(
+        cuts.iter()
+            .copied()
+            .filter(|&c| s[0] + DEPTH_TOL < c && c < s[1] - DEPTH_TOL),
+    );
+    ends.push(s[1]);
+    ends.windows(2)
+        .map(|w| {
+            (
+                [w[0], w[1]],
+                cuts.iter().filter(|&&c| c <= w[0] + DEPTH_TOL).count(),
+            )
+        })
+        .collect()
+}
+
+/// The mutual inductance of pre-cut pieces `pa` and `pb` at distance `d` (H).
+fn blocked_pieces(pa: &[CutPiece], pb: &[CutPiece], d: f64) -> f64 {
     pa.iter()
         .flat_map(|x| pb.iter().map(move |y| (x, y)))
         .filter(|(x, y)| x.1 == y.1)
         .map(|(x, y)| mutual(x.0, y.0, d))
         .sum()
+}
+
+/// The mutual inductance of spans `a` and `b` at distance `d` over the
+/// pieces of them that share a block between `cuts` (H).
+#[cfg(test)]
+fn blocked(a: [f64; 2], b: [f64; 2], d: f64, cuts: &[f64]) -> f64 {
+    blocked_pieces(&cut_pieces(a, cuts), &cut_pieces(b, cuts), d)
 }
 
 /// The partial inductance matrix of a group's sections (H): the pairs
@@ -195,22 +275,30 @@ fn blocked(a: [f64; 2], b: [f64; 2], d: f64, cuts: &[f64]) -> f64 {
 #[must_use]
 pub fn inductance(posts: &[Post], group: &[usize]) -> Vec<Vec<f64>> {
     let cut = cuts(posts, group);
+    let spans: Vec<[f64; 2]> = group.iter().map(|&k| span(&posts[k])).collect();
+    let pieces: Option<Vec<Vec<CutPiece>>> = cut
+        .as_deref()
+        .map(|c| spans.iter().map(|&s| cut_pieces(s, c)).collect());
     group
         .iter()
-        .map(|&a| {
+        .enumerate()
+        .map(|(ia, &a)| {
+            let pa = &posts[a];
+            let sa = spans[ia];
             group
                 .iter()
-                .map(|&b| {
-                    let (pa, pb) = (&posts[a], &posts[b]);
-                    let (sa, sb) = (span(pa), span(pb));
+                .enumerate()
+                .map(|(ib, &b)| {
+                    let pb = &posts[b];
+                    let sb = spans[ib];
                     let same = dist(pa.centre, pb.centre) < 1e-9;
                     let d = if same {
                         pa.r.max(pb.r)
                     } else {
                         dist(pa.centre, pb.centre).max(pa.r).max(pb.r)
                     };
-                    match &cut {
-                        Some(c) => blocked(sa, sb, d, c),
+                    match &pieces {
+                        Some(ps) => blocked_pieces(&ps[ia], &ps[ib], d),
                         None if sa == sb || a == b => mutual(sa, sb, d),
                         None => 0.0,
                     }

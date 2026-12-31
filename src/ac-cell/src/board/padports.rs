@@ -6,16 +6,16 @@
 
 use super::copper::{conductor, ignore_small_holes};
 use super::layers::gaps_of;
-use super::pieces::{self, Pieces, Role, Via};
+use super::pieces::{self, PadContact, Pieces, RailBarrel, Role, Via};
 use super::rail::{Holes, NM, PortGroup, RailModel, RailNets};
 use super::source::Board;
 use crate::board::Stitch;
 use crate::board::shape::Conductor;
-use board_model::model::{Barrel, BoardModel, ConductorSlice, ContactKind};
-use board_model::poly::Region;
+use board_model::model::ConductorSlice;
+use board_model::poly::{Rect, Region};
 use prism_geometry::Geometry;
 use prism_geometry::model::BindingSourceKind;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// One port: its name and its pads, as `(layer index, copper)` (nm), on
 /// the rail (`plus`) and on the reference (`minus`).
@@ -51,36 +51,49 @@ fn layers_of(input: &Pieces, keys: &[String], nets: &RailNets) -> Vec<(String, S
 /// Tolerance of the pour test's rings (nm).
 const POUR_TOLERANCE_NM: f64 = 1e3;
 
-/// The pours (zone fills) of every slice and net, as polygons (nm).
-struct Pours(Vec<(String, String, board_model::poly::Polygon)>);
+/// The pours (zone fills) indexed by `(slice, net)` with bounding boxes (nm).
+struct Pours(HashMap<(String, String), Vec<(Rect, board_model::poly::Polygon)>>);
 
 impl Pours {
     fn of(input: &Pieces) -> Self {
         use board_model::classify::GeometryClass;
-        Self(
-            input
-                .pieces
-                .iter()
-                .filter(|p| p.class == GeometryClass::ZoneFill && p.role == Role::Add)
-                .filter_map(|p| {
-                    let ring = p
-                        .shape
-                        .loops()
-                        .map(|l| l.sample(POUR_TOLERANCE_NM))
-                        .collect();
-                    Some((p.slice.clone(), p.net.clone()?, ring))
-                })
-                .collect(),
-        )
+        let mut map: HashMap<(String, String), Vec<(Rect, board_model::poly::Polygon)>> =
+            HashMap::new();
+        for p in input
+            .pieces
+            .iter()
+            .filter(|p| p.class == GeometryClass::ZoneFill && p.role == Role::Add)
+        {
+            let Some(net) = p.net.clone() else { continue };
+            let poly: board_model::poly::Polygon = p
+                .shape
+                .loops()
+                .map(|l| l.sample(POUR_TOLERANCE_NM))
+                .collect();
+            if let Some(b) = board_model::poly::polygon_bounds(&poly) {
+                map.entry((p.slice.clone(), net))
+                    .or_default()
+                    .push((b, poly));
+            }
+        }
+        Self(map)
     }
 
     /// Whether a pour of `net` on `slice` touches the barrel of radius
     /// `rb` at `c` (nm): its centre or a point of its rim inside, a plane
     /// connection (touching counts).
     fn touch(&self, (slice, net): (&str, &str), c: [f64; 2], rb: f64) -> bool {
-        self.0.iter().any(|(s, n, region)| {
-            s == slice
-                && n == net
+        let Some(polys) = self.0.get(&(slice.to_string(), net.to_string())) else {
+            return false;
+        };
+        let qbox = Rect {
+            min_x: c[0] - rb,
+            min_y: c[1] - rb,
+            max_x: c[0] + rb,
+            max_y: c[1] + rb,
+        };
+        polys.iter().any(|(b, region)| {
+            b.intersects(&qbox)
                 && std::iter::once(c)
                     .chain((0..LAND_PROBES).map(|i| {
                         let t = std::f64::consts::TAU * i as f64 / LAND_PROBES as f64;
@@ -96,29 +109,6 @@ fn barrel_r(holes: &Holes, hole: u32) -> Option<(f64, f64)> {
     let &(r, plating) = holes.get(&hole)?;
     let plating = plating.unwrap_or(super::rail::PLATING_M);
     Some((r + plating, plating))
-}
-
-/// Roundness (4πA/P²) below which a drill is a slot, not a round hole.
-const ROUND_DRILL: f64 = 0.99;
-
-/// Whether `b`'s drill is not round (a slot): its outline, the inner edge
-/// of its wall ring, is less round than [`ROUND_DRILL`].
-fn slotted(b: &board_model::model::Barrel) -> bool {
-    let Some(wall) = &b.wall else { return false };
-    // the drill outline: the wall ring's smallest ring
-    let drill = wall.region.iter().flatten().min_by(|a, c| {
-        board_model::poly::ring_area(a)
-            .abs()
-            .total_cmp(&board_model::poly::ring_area(c).abs())
-    });
-    let Some(ring) = drill else { return false };
-    let area = board_model::poly::ring_area(ring).abs();
-    let perimeter: f64 = ring
-        .iter()
-        .zip(ring.iter().cycle().skip(1))
-        .map(|(a, c)| (c[0] - a[0]).hypot(c[1] - a[1]))
-        .sum();
-    perimeter > 0.0 && 4.0 * std::f64::consts::PI * area / (perimeter * perimeter) < ROUND_DRILL
 }
 
 /// The hole discs unioned with every layer's metal:
@@ -227,7 +217,7 @@ fn land_stitches(
 type NetPad = (String, String, usize, Region);
 
 /// The parts mounted on the back of the board, by designator.
-struct BackParts(Vec<String>);
+struct BackParts(HashSet<String>);
 
 impl BackParts {
     fn of(geometry: &prism_geometry::Geometry<'_>) -> Self {
@@ -243,10 +233,8 @@ impl BackParts {
 
     /// Whether the pad `key` (`REF.PAD`) is a back part's.
     fn has(&self, key: &str) -> bool {
-        self.0.iter().any(|r| {
-            key.strip_prefix(r.as_str())
-                .is_some_and(|k| k.starts_with('.'))
-        })
+        key.match_indices('.')
+            .any(|(i, _)| self.0.contains(&key[..i]))
     }
 
     /// Each pad's copper on one layer only, the one its part sits on: a
@@ -308,37 +296,42 @@ pub fn series_port(part: &str, pads: &[NetPad]) -> Option<PadPort> {
     })
 }
 
-/// Where ports look for their pads: the board's contacts on the analysed
-/// layers.
+/// Where ports look for their pads: pad contacts indexed by net on the
+/// analysed layers.
 struct PadFinder<'a> {
-    model: &'a board_model::model::BoardModel,
-    layers: &'a [(String, String)],
+    by_net: HashMap<String, Vec<(String, usize, Region)>>,
     back: &'a BackParts,
 }
 
-impl PadFinder<'_> {
+impl<'a> PadFinder<'a> {
+    fn new(contacts: Vec<PadContact>, layers: &[(String, String)], back: &'a BackParts) -> Self {
+        let layer_of: HashMap<(&str, &str), usize> = layers
+            .iter()
+            .enumerate()
+            .map(|(k, (s, n))| ((s.as_str(), n.as_str()), k))
+            .collect();
+        let mut by_net: HashMap<String, Vec<(String, usize, Region)>> = HashMap::new();
+        for c in contacts {
+            if let Some(&k) = layer_of.get(&(c.slice.as_str(), c.net.as_str())) {
+                by_net.entry(c.net).or_default().push((c.key, k, c.region));
+            }
+        }
+        // Keep stack (layer) order matching `BoardModel::planes`.
+        for v in by_net.values_mut() {
+            v.sort_by_key(|(_, k, _)| *k);
+        }
+        Self { by_net, back }
+    }
+
     /// `g`'s pads on `net`, of one board side.
     fn keyed(&self, net: &str, g: &PortGroup) -> Vec<NetPad> {
         let pads = self
-            .model
-            .planes
-            .iter()
-            .filter(|p| p.net_key == net)
-            .filter_map(|p| {
-                let k = self
-                    .layers
-                    .iter()
-                    .position(|l| l.0 == p.slice_key && l.1 == p.net_key)?;
-                Some((k, p))
-            })
-            .flat_map(|(k, p)| {
-                p.contacts.iter().filter_map(move |c| match &c.kind {
-                    ContactKind::Pad(key) if g.pads.has(key) => {
-                        Some((net.to_string(), key.clone(), k, c.region.clone()))
-                    }
-                    _ => None,
-                })
-            })
+            .by_net
+            .get(net)
+            .into_iter()
+            .flatten()
+            .filter(|(key, _, _)| g.pads.has(key))
+            .map(|(key, k, region)| (net.to_string(), key.clone(), *k, region.clone()))
             .collect();
         self.back.one_side(pads)
     }
@@ -429,10 +422,10 @@ struct DrillShapes {
 }
 
 impl DrillShapes {
-    fn of(geometry: &Geometry<'_>, barrels: &[Barrel]) -> Self {
+    fn of(geometry: &Geometry<'_>, barrels: &[RailBarrel]) -> Self {
         let slot_holes: HashSet<u32> = barrels
             .iter()
-            .filter(|b| slotted(b))
+            .filter(|b| b.slotted)
             .map(|b| b.hole)
             .collect();
         let pads_of = |hole: u32| {
@@ -457,7 +450,8 @@ impl DrillShapes {
 /// The analysed nets' copper as the bundle has it, its pins read and its
 /// padstacks completed.
 struct Copper {
-    model: BoardModel,
+    pad_contacts: Vec<PadContact>,
+    plating_assumed: usize,
     input: Pieces,
     pins: Vec<super::pins::PinPad>,
     slot_holes: HashSet<u32>,
@@ -469,25 +463,21 @@ struct Copper {
 /// filled.
 fn copper_of(board: &Board<'_>, nets: &RailNets, min_hole: f64) -> Result<Copper, String> {
     let geometry = &board.geometry;
-    // every track is copper here (a pad's only link to its net may be a
-    // narrow one), and the fills as stored (their holes the fill's own
-    // polygons); the analysed nets too: a rail of tracks alone has no fill
     let own: Vec<&str> = nets
         .rails
         .iter()
         .map(String::as_str)
         .chain([nets.reference])
         .collect();
-    let also = own.iter().map(|n| (*n).to_string()).collect();
-    let (mut input, model) = pieces::read(geometry, &also)?;
-    // the pins as fabrication data has them: repeated pads out, one record
-    // per pad
+    let own_set = own.iter().map(|n| (*n).to_string()).collect();
+    let read = pieces::read_for_rail(geometry, &own_set)?;
+    let mut input = read.input;
     let order = board
         .pads
         .as_ref()
         .map(|f| f.order.clone())
         .unwrap_or_default();
-    let drills = DrillShapes::of(geometry, &model.barrels);
+    let drills = DrillShapes::of(geometry, &read.barrels);
     let pins = super::pins::import(
         &mut input,
         geometry,
@@ -495,14 +485,15 @@ fn copper_of(board: &Board<'_>, nets: &RailNets, min_hole: f64) -> Result<Copper
         (&drills.round, &drills.slotted),
     );
     ignore_small_holes(&mut input, min_hole);
-    let holes: Holes = model
+    let holes: Holes = read
         .barrels
         .iter()
         .map(|b| (b.hole, (b.radius_m, b.plating_m)))
         .collect();
     let pad_slices = super::fillers::complete(&mut input, &holes, &own, &drills.slot_holes);
     Ok(Copper {
-        model,
+        pad_contacts: read.pad_contacts,
+        plating_assumed: read.plating_assumed,
         input,
         pins,
         slot_holes: drills.slot_holes,
@@ -529,11 +520,8 @@ pub fn rail_model(
     every_net_has_copper(&layers, nets)?;
     // every drilled padstack's span slots, for the drill clamp
     let drills = super::pins::drills(&copper.input.vias, &copper.holes, &layers, &stack_keys);
-    let find = PadFinder {
-        model: &copper.model,
-        layers: &layers,
-        back: &BackParts::of(geometry),
-    };
+    let back = BackParts::of(geometry);
+    let find = PadFinder::new(copper.pad_contacts, &layers, &back);
     let pad_ports = pad_ports_of(&find, nets, groups)?;
     let pours = Pours::of(&copper.input);
     hole_discs(
@@ -567,7 +555,7 @@ pub fn rail_model(
         drills,
         stitches,
         pad_ports,
-        plating_assumed: copper.holes.values().filter(|h| h.1.is_none()).count(),
+        plating_assumed: copper.plating_assumed,
     })
 }
 
@@ -628,13 +616,16 @@ mod tests {
 
     #[test]
     fn a_drilled_pin_is_contacted_on_its_parts_side() {
-        let back = BackParts(vec!["J1".into()]);
+        let back = BackParts(HashSet::from(["J1".into(), "J2.A".into()]));
         let pads = vec![
             pad("GND", "J1.1", 0),
             pad("GND", "J1.1", 3),
             // two pieces of one pad on one layer: both stay
             pad("GND", "J1.2", 3),
             pad("GND", "J1.2", 3),
+            // a dotted back-side designator must still match
+            pad("GND", "J2.A.3", 0),
+            pad("GND", "J2.A.3", 3),
             // another part, whose name starts alike, on the front
             pad("GND", "J10.1", 3),
             pad("GND", "J10.1", 0),
@@ -644,7 +635,13 @@ mod tests {
             .into_iter()
             .map(|p| (p.1, p.2))
             .collect();
-        let want = [("J1.1", 3), ("J1.2", 3), ("J1.2", 3), ("J10.1", 0)];
+        let want = [
+            ("J1.1", 3),
+            ("J1.2", 3),
+            ("J1.2", 3),
+            ("J2.A.3", 3),
+            ("J10.1", 0),
+        ];
         assert_eq!(kept, want.map(|(k, l)| (k.to_string(), l)));
     }
 

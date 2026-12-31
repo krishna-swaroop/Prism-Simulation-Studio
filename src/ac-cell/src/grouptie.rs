@@ -23,7 +23,8 @@
 //! place in that numbering.
 
 use crate::cells::Cells;
-use crate::pathgraph::{Edge, Step};
+use crate::padport::Search;
+use crate::pathgraph::{CsrGraph, Step};
 use crate::structure::Structure;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -34,7 +35,7 @@ const GROUP_FACTOR: f64 = 1000.0;
 /// The path graph, the nodes a port's path may use, the structure and the
 /// stacks.
 pub(crate) type Net<'a> = (
-    &'a [Vec<Edge>],
+    &'a CsrGraph,
     &'a [bool],
     &'a Structure,
     &'a crate::solve::StackFn<'a>,
@@ -53,6 +54,7 @@ type Chain = Vec<[u32; 2]>;
 /// ([`ranks`]). None when a contact cannot reach the references or the
 /// other contacts.
 pub(crate) fn ties(
+    ws: &mut Search,
     (g, ok, s, stack): Net,
     contacts: &[u32],
     refs: &[u32],
@@ -63,7 +65,7 @@ pub(crate) fn ties(
     }
     // one search from the references gives each contact's path, turned to
     // run from the contact
-    let Some(paths) = crate::padport::routes(g, ok, refs, contacts) else {
+    let Some(paths) = crate::padport::routes(ws, g, ok, refs, contacts) else {
         return Vec::new();
     };
     let steps: HashMap<u32, Vec<Step>> = paths
@@ -88,11 +90,11 @@ pub(crate) fn ties(
     // the seed: where the shortest path from the contacts to the
     // references starts
     let Some(seed) =
-        crate::padport::route(g, ok, contacts, refs).and_then(|e| e.first().map(|x| x.0))
+        crate::padport::route(ws, g, ok, contacts, refs).and_then(|e| e.first().map(|x| x.0))
     else {
         return Vec::new();
     };
-    let Some(parent) = tree((g, ok), seed, contacts) else {
+    let Some(parent) = tree(ws, (g, ok), seed, contacts) else {
         return Vec::new();
     };
     let sheet = |c: u32| steps.get(&c).map_or(0.0, |p| sheet_dc(stack, p));
@@ -111,13 +113,14 @@ pub(crate) fn ties(
 /// finishes them; each one's parent is the first contact already joined
 /// that a search from it finishes. None when one is not reached.
 fn tree(
-    (g, ok): (&[Vec<Edge>], &[bool]),
+    ws: &mut Search,
+    (g, ok): (&CsrGraph, &[bool]),
     seed: u32,
     contacts: &[u32],
 ) -> Option<HashMap<u32, u32>> {
     let mut left: HashSet<u32> = contacts.iter().copied().collect();
     let mut order: Vec<u32> = Vec::with_capacity(left.len());
-    crate::padport::search(g, ok, &[seed], &mut |n| {
+    ws.run(g, ok, &[seed], &mut |n| {
         if left.remove(&n) {
             order.push(n);
         }
@@ -125,7 +128,7 @@ fn tree(
     })?;
     let mut parent: HashMap<u32, u32> = HashMap::from([(seed, seed)]);
     for t in order.into_iter().filter(|&t| t != seed) {
-        let p = crate::padport::search(g, ok, &[t], &mut |n| parent.contains_key(&n))?;
+        let p = ws.run(g, ok, &[t], &mut |n| parent.contains_key(&n))?;
         parent.insert(t, p);
     }
     Some(parent)
@@ -230,9 +233,13 @@ const SIDES: [usize; 4] = [0, 3, 2, 1];
 
 /// The leaves across each leaf's sides in the walk's side order, each
 /// side's by their walk place.
-fn neighbours(cells: &Cells, pos: &[usize]) -> Vec<[Vec<usize>; 4]> {
-    let mut out: Vec<[Vec<usize>; 4]> = vec![Default::default(); cells.leaves.len()];
-    for (a, sd, b, _) in crate::structure::neighbours(cells) {
+fn neighbours(
+    n_leaves: usize,
+    nbs: &[(usize, usize, usize, f64)],
+    pos: &[usize],
+) -> Vec<[Vec<usize>; 4]> {
+    let mut out: Vec<[Vec<usize>; 4]> = vec![Default::default(); n_leaves];
+    for &(a, sd, b, _) in nbs {
         out[a][SIDES[sd]].push(b);
         out[b][SIDES[sd + 2]].push(a);
     }
@@ -272,6 +279,7 @@ pub(crate) fn ranks(
     (nets, slices): (&[&str], &[&str]),
     centre: &HashMap<(usize, usize), u32>,
     nodes: usize,
+    nbs: &[(usize, usize, usize, f64)],
 ) -> Vec<u64> {
     let mut names: Vec<&str> = Vec::new();
     for &sl in slices {
@@ -313,7 +321,7 @@ pub(crate) fn ranks(
             }
         }
     }
-    let nb = neighbours(cells, &pos);
+    let nb = neighbours(cells.leaves.len(), nbs, &pos);
     for d in 0..names.len() {
         let mut layers: Vec<usize> = (0..depth.len()).filter(|&l| depth[l] == d).collect();
         layers.sort_unstable_by_key(|&l| net(l));

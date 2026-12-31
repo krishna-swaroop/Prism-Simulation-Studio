@@ -216,14 +216,7 @@ pub fn ports(a: &PiAcAnalysis, on: &Rails<'_>, setup: &SimSetup) -> Result<Vec<P
             .iter_mut()
             .find(|p| p.part == r.part && p.rail == r.rail)
         {
-            // a part that makes a rail it also draws from
-            let pads = drawing(setup, load);
-            let Some((load_pins, output)) = r.pins.as_ref().and_then(|o| apart(pads?, o)) else {
-                continue;
-            };
-            load.pins = Some(load_pins);
-            r.pins = Some(output);
-            r.part += OUTPUT;
+            separate_self_load(setup, on, load, &mut r)?;
         }
         // a part's pads can stand in one port only
         if out.iter().any(|p| p.part == r.part) && on.touches(&r.part, &r.rail) {
@@ -246,28 +239,97 @@ pub fn ports(a: &PiAcAnalysis, on: &Rails<'_>, setup: &SimSetup) -> Result<Vec<P
     Ok(out)
 }
 
-/// The pads the setup's load at port `p` draws through.
-fn drawing(setup: &SimSetup, p: &PortSpec) -> Option<[Vec<String>; 2]> {
-    let bare = |r: &str| r.split_once(':').map_or(r, |x| x.1).to_owned();
-    let load = setup.loads.iter().find(|l| {
-        let rail = setup.rail(&l.rail).map(|r| bare(&r.net));
-        l.component.as_deref().map(bare).as_deref() == Some(p.part.as_str())
-            && rail.as_deref() == Some(p.rail.as_str())
+/// Separates a regulator whose own part also loads the rail into two disjoint
+/// pin ports; refuses rather than dropping the regulator when the pads cannot
+/// be separated.
+fn separate_self_load(
+    setup: &SimSetup,
+    on: &Rails<'_>,
+    load: &mut PortSpec,
+    r: &mut PortSpec,
+) -> Result<(), Failure> {
+    let output = r.pins.clone().or_else(|| source_pins(setup, on, r));
+    let pads = drawing(setup, on, load);
+    let Some((load_pins, out_pins)) = output.as_ref().and_then(|o| apart(pads?, o)) else {
+        let what = format!(
+            "{}: regulator shares pads with a load on {} and cannot have a separate port",
+            r.part, r.rail
+        );
+        return Err(Failure::new("regulator-shares-load-pads", what));
+    };
+    load.pins = Some(load_pins);
+    r.pins = Some(out_pins);
+    r.part += OUTPUT;
+    Ok(())
+}
+
+/// The pins of the power-tree source feeding `r`'s rail from `r`'s part.
+fn source_pins(setup: &SimSetup, on: &Rails<'_>, r: &PortSpec) -> Option<[Vec<String>; 2]> {
+    let bare = crate::pi_engine::net;
+    let src = setup.sources.iter().find(|s| {
+        let rail = setup.rail(&s.rail).map(|x| bare(&x.net));
+        s.component.as_deref().map(bare) == Some(r.part.as_str()) && rail == Some(r.rail.as_str())
     })?;
-    let t = setup.terminal(&load.terminal)?;
-    Some([&t.positive, &t.reference].map(|pins| pins.iter().map(|p| bare(p)).collect()))
+    let t = setup.terminal(&src.terminal)?;
+    at_terminal(&r.part, t, on)?.pins
+}
+
+fn extend_unique_pins(dst: &mut Vec<String>, pins: &[String]) {
+    for pin in pins {
+        let bare = crate::pi_engine::net(pin).to_owned();
+        if !dst.contains(&bare) {
+            dst.push(bare);
+        }
+    }
+}
+
+/// The pads the setup's load or converter input at port `p` draws through.
+fn drawing(setup: &SimSetup, on: &Rails<'_>, p: &PortSpec) -> Option<[Vec<String>; 2]> {
+    let bare = crate::pi_engine::net;
+    let rail_matches = |id: &str| setup.rail(id).map(|r| bare(&r.net)) == Some(p.rail.as_str());
+    let load_tids = setup
+        .loads
+        .iter()
+        .filter(|l| {
+            l.component.as_deref().map(bare) == Some(p.part.as_str()) && rail_matches(&l.rail)
+        })
+        .map(|l| l.terminal.as_str());
+    let conv_tids = setup
+        .converters
+        .iter()
+        .filter(|c| bare(&c.component) == p.part.as_str() && rail_matches(&c.input_rail))
+        .map(|c| c.input_terminal.as_str());
+    let mut positive = Vec::new();
+    let mut reference = Vec::new();
+    for t in load_tids
+        .chain(conv_tids)
+        .filter_map(|id| setup.terminal(id))
+    {
+        extend_unique_pins(&mut positive, &t.positive);
+        extend_unique_pins(&mut reference, &t.reference);
+    }
+    if reference.is_empty() {
+        reference = on.grounds.get(&p.part).cloned().unwrap_or_default();
+    }
+    (!positive.is_empty() && !reference.is_empty()).then_some([positive, reference])
 }
 
 /// The pins of a part's load and of its output beside each other: a pad
 /// stands in one port only, so of the ground pads they share the output
-/// keeps the first and the load the others. `None` when one is left without.
+/// keeps one (preferring a pad not used by the load, else the first) and the
+/// load keeps the others. `None` when one is left without.
 #[allow(clippy::type_complexity, reason = "two ports' pins")]
 fn apart(
     load: [Vec<String>; 2],
     output: &[Vec<String>; 2],
 ) -> Option<([Vec<String>; 2], [Vec<String>; 2])> {
     let ([draws, back], [feeds, returns]) = (load, output);
-    let output = vec![returns.first()?.clone()];
+    let chosen = returns
+        .iter()
+        .find(|p| !back.contains(p))
+        .or_else(|| returns.first())?
+        .clone();
+    let output = vec![chosen];
     let load: Vec<String> = back.into_iter().filter(|p| !output.contains(p)).collect();
     let clear = !load.is_empty() && !feeds.iter().any(|p| draws.contains(p));
     clear.then(|| ([draws, load], [feeds.clone(), output]))
@@ -302,12 +364,15 @@ fn regulators(
         let part = named.split_once(':').map_or(named.as_str(), |x| x.1);
         let t = a.vrm_terminal.as_ref().and_then(terminal);
         let found = t.and_then(|t| at_terminal(part, t, on)).or_else(|| {
-            on.of(part).map(|rail| PortSpec {
-                part: part.to_owned(),
-                rail,
-                role: Role::Regulator,
-                pins: None,
-            })
+            on.touches(part, on.reference)
+                .then(|| on.of(part))
+                .flatten()
+                .map(|rail| PortSpec {
+                    part: part.to_owned(),
+                    rail,
+                    role: Role::Regulator,
+                    pins: None,
+                })
         });
         let missing = || {
             let what = format!("{named}: this regulator has no pad on the check's rails");
@@ -326,7 +391,7 @@ fn regulators(
         let rail = on.nets.get(i)?;
         let port = at_terminal(part, terminal(&s.terminal)?, on);
         port.filter(|p| p.rail == *rail).or_else(|| {
-            on.touches(part, rail).then(|| PortSpec {
+            (on.touches(part, rail) && on.touches(part, on.reference)).then(|| PortSpec {
                 part: part.to_owned(),
                 rail: rail.clone(),
                 role: Role::Regulator,
@@ -424,6 +489,7 @@ struct Heard<'a> {
     progress: Mutex<&'a mut Progress>,
     points: std::sync::atomic::AtomicUsize,
     total: usize,
+    resolving: bool,
 }
 
 impl ac_cell::api::Observer for Heard<'_> {
@@ -439,9 +505,16 @@ impl ac_cell::api::Observer for Heard<'_> {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             + 1;
         if let Ok(mut p) = self.progress.lock() {
-            // a check's sweep adds points of its own at the end
-            let share = done as f64 / self.total.max(1) as f64;
-            p.fraction(share.min(1.0), "sweep");
+            let total = self.total.max(1) as f64;
+            let share = if !self.resolving {
+                (done as f64 / total).min(1.0)
+            } else if (done as f64) <= total {
+                0.85 * (done as f64 / total)
+            } else {
+                let extra = done as f64 - total;
+                0.85 + 0.14 * (extra / (extra + 0.5 * total))
+            };
+            p.fraction(share, "sweep");
         }
     }
 }
@@ -523,6 +596,7 @@ pub fn extract(
         progress: Mutex::new(progress),
         points: 0.into(),
         total: setup.freqs.len(),
+        resolving: setup.resolve,
     };
     let o = ac_cell::api::run(bundle.0, setup, &ac_cell::api::Options::default(), &heard).map_err(
         |e| {
@@ -703,11 +777,80 @@ mod tests {
         let pins = |a: &str, b: &str| Some([vec![a.to_owned()], vec![b.to_owned()]]);
         assert_eq!(p[0].pins, pins("U4.3", "U4.9"));
         assert_eq!(p[1].pins, pins("L5.2", "U4.8"));
-        // with one ground pad, or at the load's own, there is no second port
+        // with one ground pad, or at the load's own, refuse instead of dropping the regulator
         for tree in [tree("main:L5.2", &one), tree("main:U4.3", &two)] {
-            let p = planned(check.clone(), &["+1V0"], parts, tree).unwrap();
-            assert_eq!(names(&p), [("U4", Role::Load)]);
+            let err = planned(check.clone(), &["+1V0"], parts, tree);
+            assert_eq!(err, Err("regulator-shares-load-pads".to_owned()));
         }
+    }
+
+    #[test]
+    fn self_feeding_regulator_resolves_converter_input_and_tree_source_terminal() {
+        let parts: &[(&str, &[&str])] = &[
+            ("IC1", &["+3V3", "+1V2", "GND"]),
+            ("L1", &["SW", "+3V3"]),
+            ("U1", &["+2V5", "GND"]),
+        ];
+        // Case 1: load on the rail is a downstream converter's input (not in setup.loads)
+        let check1 = json!({"id": "z", "kind": "pi-ac", "rails": ["3v3"], "vrm": "IC1",
+            "vrm_terminal": "out",
+            "loads": [{"id": "conv", "part": "IC1", "rail": "3v3"}]});
+        let tree1 = json!({
+            "rails": [
+                {"id": "3v3", "net": "main:+3V3", "voltage_v": 3.3},
+                {"id": "1v2", "net": "main:+1V2", "voltage_v": 1.2}
+            ],
+            "terminals": [
+                {"id": "out", "positive": ["main:L1.2"], "reference": ["main:IC1.1", "main:IC1.2"]},
+                {"id": "cin", "positive": ["main:IC1.9"], "reference": ["main:IC1.1", "main:IC1.2"]}
+            ],
+            "sources": [{"id": "s3", "rail": "3v3", "terminal": "out", "component": "main:IC1"}],
+            "converters": [{
+                "id": "conv", "component": "main:IC1", "input_rail": "3v3",
+                "input_terminal": "cin", "output_source": "s1", "kind": "linear"
+            }]
+        });
+        let p1 = planned(check1, &["+3V3"], parts, tree1).unwrap();
+        assert_eq!(
+            names(&p1),
+            [("IC1", Role::Load), ("IC1 output", Role::Regulator)]
+        );
+        // Case 2: vrm named without vrm_terminal falls back to setup.sources terminal
+        let check2 = json!({"id": "z", "kind": "pi-ac", "rails": ["2v5"], "vrm": "U1",
+            "loads": [{"id": "u1-load", "part": "U1", "rail": "2v5"}]});
+        let tree2 = json!({
+            "rails": [{"id": "2v5", "net": "main:+2V5", "voltage_v": 2.5}],
+            "terminals": [
+                {"id": "out", "positive": ["main:U1.3"], "reference": ["main:U1.1", "main:U1.2"]},
+                {"id": "in", "positive": ["main:U1.4"], "reference": ["main:U1.1", "main:U1.2"]}
+            ],
+            "sources": [{"id": "s2", "rail": "2v5", "terminal": "out", "component": "main:U1"}],
+            "loads": [{"id": "u1-load", "rail": "2v5", "terminal": "in", "component": "main:U1",
+                "current_a": 0.1, "distribution": "uniform"}]
+        });
+        let p2 = planned(check2, &["+2V5"], parts, tree2).unwrap();
+        assert_eq!(
+            names(&p2),
+            [("U1", Role::Load), ("U1 output", Role::Regulator)]
+        );
+    }
+
+    #[test]
+    fn source_without_reference_pad_does_not_create_shorted_regulator_port() {
+        // A series pass element (e.g. MOSFET load switch) has pads on VIN and VOUT, none on GND.
+        let parts: &[(&str, &[&str])] = &[
+            ("Q1", &["VIN", "VOUT", "VOUT", "GATE"]),
+            ("U1", &["VOUT", "GND"]),
+            ("C1", &["VOUT", "GND"]),
+        ];
+        let check = json!({"id": "z", "kind": "pi-ac", "rails": ["vout"],
+            "loads": [{"id": "u1", "part": "U1", "rail": "vout"}]});
+        let tree = json!({
+            "terminals": [{"id": "q1-out", "positive": ["main:Q1.1", "main:Q1.2"], "reference": []}],
+            "sources": [{"id": "s", "rail": "vout", "terminal": "q1-out", "component": "main:Q1"}]
+        });
+        let p = planned(check, &["VOUT"], parts, tree).unwrap();
+        assert_eq!(names(&p), [("U1", Role::Load), ("C1", Role::Site)]);
     }
 
     #[test]

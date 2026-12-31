@@ -115,29 +115,38 @@ impl Curve {
         }
     }
 
-    /// The arc's sweep split at the extreme angles `k π/2` it passes, as
-    /// parameter break points in `(0, 1)` (for monotone pieces).
-    #[must_use]
-    pub fn quadrant_breaks(&self) -> Vec<f64> {
+    /// Stack-allocated quadrant break parameters in `(0, 1)`, sorted ascending.
+    pub(crate) fn quadrant_breaks_array(&self) -> ([f64; 5], usize) {
+        let mut buf = [0.0f64; 5];
+        let mut len = 0usize;
         let Self::Arc { t0, sweep, .. } = *self else {
-            return Vec::new();
+            return (buf, 0);
         };
-        let mut out = Vec::new();
         let (lo, hi) = if sweep > 0.0 {
             (t0, t0 + sweep)
         } else {
             (t0 + sweep, t0)
         };
         let mut k = (lo / (PI / 2.0)).floor() + 1.0;
-        while k * PI / 2.0 < hi {
+        while k * PI / 2.0 < hi && len < 5 {
             let s = (k * PI / 2.0 - t0) / sweep;
             if s > 1e-15 && s < 1.0 - 1e-15 {
-                out.push(s);
+                buf[len] = s;
+                len += 1;
             }
             k += 1.0;
         }
-        out.sort_by(f64::total_cmp);
-        out
+        buf[..len].sort_by(f64::total_cmp);
+        (buf, len)
+    }
+
+    /// The arc's sweep split at the extreme angles `k π/2` it passes, as
+    /// parameter break points in `(0, 1)` (for monotone pieces).
+    #[cfg(test)]
+    #[must_use]
+    pub fn quadrant_breaks(&self) -> Vec<f64> {
+        let (buf, len) = self.quadrant_breaks_array();
+        buf[..len].to_vec()
     }
 
     #[must_use]
@@ -147,9 +156,12 @@ impl Curve {
             [a[0].min(b[0]), a[1].min(b[1])],
             [a[0].max(b[0]), a[1].max(b[1])],
         ];
-        for s in self.quadrant_breaks() {
-            let p = self.at(s);
-            bb = bbox_union(bb, [p, p]);
+        if matches!(self, Self::Arc { .. }) {
+            let (buf, len) = self.quadrant_breaks_array();
+            for &s in &buf[..len] {
+                let p = self.at(s);
+                bb = bbox_union(bb, [p, p]);
+            }
         }
         bb
     }

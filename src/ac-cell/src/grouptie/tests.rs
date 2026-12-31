@@ -1,13 +1,14 @@
 use super::*;
+use crate::pathgraph::NO_STEP;
 
 /// An undirected graph of lateral edges `(a, b, weight)` on `n` nodes.
-fn graph(n: usize, edges: &[(u32, u32, f64)]) -> Vec<Vec<Edge>> {
-    let mut g: Vec<Vec<Edge>> = vec![Vec::new(); n];
+fn graph(n: usize, edges: &[(u32, u32, f64)]) -> CsrGraph {
+    let mut raw = Vec::with_capacity(edges.len() * 2);
     for &(a, b, w) in edges {
-        g[a as usize].push((b, w, None));
-        g[b as usize].push((a, w, None));
+        raw.push((a, b, w, NO_STEP));
+        raw.push((b, a, w, NO_STEP));
     }
-    g
+    CsrGraph::from_directed(n, &raw, Vec::new())
 }
 
 #[test]
@@ -16,7 +17,8 @@ fn a_contact_hangs_from_the_nearest_contact_already_joined() {
     // has joined, 1 is the joined contact nearest to it
     let g = graph(3, &[(0, 1, 1.0), (0, 2, 1.5), (1, 2, 0.6)]);
     let ok = vec![true; 3];
-    let parent = tree((&g, &ok), 0, &[0, 1, 2]).unwrap_or_default();
+    let mut ws = Search::default();
+    let parent = tree(&mut ws, (&g, &ok), 0, &[0, 1, 2]).unwrap_or_default();
     assert_eq!(parent.get(&0), Some(&0));
     assert_eq!(parent.get(&1), Some(&0));
     assert_eq!(parent.get(&2), Some(&1));
@@ -26,7 +28,8 @@ fn a_contact_hangs_from_the_nearest_contact_already_joined() {
 fn an_unreached_contact_gives_no_tree() {
     let g = graph(3, &[(0, 1, 1.0)]);
     let ok = vec![true; 3];
-    assert!(tree((&g, &ok), 0, &[0, 1, 2]).is_none());
+    let mut ws = Search::default();
+    assert!(tree(&mut ws, (&g, &ok), 0, &[0, 1, 2]).is_none());
 }
 
 #[test]

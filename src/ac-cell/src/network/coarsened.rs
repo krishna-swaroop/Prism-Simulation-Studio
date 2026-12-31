@@ -181,11 +181,17 @@ impl<'a> Tree<'a> {
     }
 
     fn side(&self, i: usize, l: usize, s: usize) -> Key {
-        self.emitter[i].map_or(Key::NodeSide(i, l, OURS[s]), |e| Key::Side(e, l, OURS[s]))
+        let (lu, su) = (l as u16, OURS[s] as u8);
+        self.emitter[i].map_or(Key::NodeSide(i as u32, lu, su), |e| {
+            Key::Side(e as u32, lu, su)
+        })
     }
 
     fn edge(&self, i: usize, l: usize, s: usize) -> Key {
-        self.emitter[i].map_or(Key::NodeEdge(i, l, OURS[s]), |e| Key::Edge(e, l, OURS[s]))
+        let (lu, su) = (l as u16, OURS[s] as u8);
+        self.emitter[i].map_or(Key::NodeEdge(i as u32, lu, su), |e| {
+            Key::Edge(e as u32, lu, su)
+        })
     }
 }
 
@@ -222,7 +228,7 @@ fn node_shorts(
     };
     for s in 0..4 {
         if t.on_ancestor_side(c, m, s) {
-            out.push([ids.get(t.side(c, l, s), l), ids.get(t.side(a, l, s), l)]);
+            out.push([ids.get(t.side(c, l, s)), ids.get(t.side(a, l, s))]);
             continue;
         }
         if !f.touch[OURS[s]] {
@@ -232,7 +238,7 @@ fn node_shorts(
             let reaches = t.form(d, l).is_some_and(|g| g.touch[OURS[(s + 2) % 4]]);
             if reaches && t.coarsened(d, r).is_some() {
                 let (o, os) = t.edge_owner(c, d, s);
-                out.push([ids.get(t.side(c, l, s), l), ids.get(t.edge(o, l, os), l)]);
+                out.push([ids.get(t.side(c, l, s)), ids.get(t.edge(o, l, os))]);
             }
         }
     }
@@ -249,8 +255,6 @@ mod tests {
             ca: vec![level],
             cb: vec![level],
             forms: Vec::new(),
-            shield: Vec::new(),
-            through: Vec::new(),
         }
     }
 

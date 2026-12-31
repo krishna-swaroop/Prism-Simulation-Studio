@@ -218,6 +218,9 @@ pub struct Joule {
 /// it (converters).
 pub type PartHeat<'a> = &'a dyn Fn(&Solution) -> Vec<f64>;
 
+/// Minimum relaxation factor after repeated damping steps.
+const MIN_RELAXATION: f64 = 0.0625;
+
 /// Runs the prepared DC half coupled to `thermal`, whose parts give off
 /// `parts`, and at the temperatures reached solves for the load currents of
 /// each of `others`.
@@ -236,6 +239,7 @@ pub fn couple(
     let copper = copper_law(&electric.prepared);
     let mut state = State {
         fragment_c: vec![copper.run_c; electric.mesh.fragments.len()],
+        run_c: copper.run_c,
         relaxation: options.relaxation,
         ..State::default()
     };
@@ -315,6 +319,8 @@ fn copper_law(prepared: &Prepared) -> CopperLaw {
 struct State {
     fragment_c: Vec<f64>,
     barrel_c: BTreeMap<u32, f64>,
+    prev_delta: Vec<f64>,
+    run_c: f64,
     node_c: Option<Vec<f64>>,
     voltages: Option<Vec<f64>>,
     relaxation: f64,
@@ -324,6 +330,53 @@ struct State {
     kept: Option<Solver>,
     cold: Option<Solution>,
     others: Vec<OtherLoss>,
+}
+
+/// Applies damped fixed-point relaxation to fragment and barrel temperatures.
+///
+/// Halves `relaxation` (down to [`MIN_RELAXATION`]) before stepping when the
+/// residual vector reverses direction against the previous pass (a 2-cycle
+/// oscillation) or grows after the second pass. Returns the largest unrelaxed
+/// temperature residual across fragments and barrels, K.
+fn relax_temperatures(state: &mut State, target: &[f64], barrel_target: BTreeMap<u32, f64>) -> f64 {
+    let raw: Vec<f64> = state
+        .fragment_c
+        .iter()
+        .zip(target)
+        .map(|(&old, &new)| new - old)
+        .collect();
+    let max_frag = raw.iter().fold(0.0f64, |m, &d| m.max(d.abs()));
+    let max_barrel = barrel_target
+        .iter()
+        .map(|(h, &new)| (new - state.barrel_c.get(h).copied().unwrap_or(state.run_c)).abs())
+        .fold(0.0f64, f64::max);
+    let change_k = max_frag.max(max_barrel);
+    let flipped = state.prev_delta.len() == raw.len()
+        && state
+            .prev_delta
+            .iter()
+            .zip(&raw)
+            .map(|(a, b)| a * b)
+            .sum::<f64>()
+            < 0.0;
+    let grew = state.passes.len() >= 2
+        && state
+            .passes
+            .last()
+            .is_some_and(|prev| change_k > prev.max_change_k);
+    if flipped || grew {
+        state.relaxation = (state.relaxation * 0.5).max(MIN_RELAXATION);
+    }
+    let w = state.relaxation;
+    for (old, &d) in state.fragment_c.iter_mut().zip(&raw) {
+        *old += w * d;
+    }
+    for (hole, new) in barrel_target {
+        let old = state.barrel_c.entry(hole).or_insert(state.run_c);
+        *old += w * (new - *old);
+    }
+    state.prev_delta = raw;
+    change_k
 }
 
 /// What one pass produced before bookkeeping.
@@ -357,14 +410,7 @@ fn pass(
         &thermal.steady,
     )?;
     let (target, barrel_c) = map.temperatures(&steady.temperature_c, thermal.environment.ambient_c);
-    let w = state.relaxation;
-    let mut change_k = 0.0f64;
-    for (old, new) in state.fragment_c.iter_mut().zip(&target) {
-        let step = w * (new - *old);
-        change_k = change_k.max(step.abs());
-        *old += step;
-    }
-    state.barrel_c = barrel_c;
+    let change_k = relax_temperatures(state, &target, barrel_c);
     state.node_c = Some(steady.temperature_c.clone());
     Ok(Outcome {
         joule_w: joule.total_w,
@@ -409,12 +455,6 @@ impl State {
             max_voltage_change: dv,
             relaxation: self.relaxation,
         };
-        if let Some(previous) = self.passes.last()
-            && iteration > 2
-            && pass.max_change_k > previous.max_change_k
-        {
-            self.relaxation *= 0.5;
-        }
         self.passes.push(pass);
         self.last = Some((outcome.steady, outcome.heat_w));
         pass
@@ -478,4 +518,41 @@ fn relative_change(a: &[f64], b: &[f64]) -> f64 {
         return 0.0;
     }
     finite().fold(0.0f64, |m, (x, y)| m.max((y - x).abs())) / scale
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sign_flip_damping_converges_oscillating_two_cycle_and_relaxes_barrels() {
+        // Slowly damped 2-cycle fixed point F(T) = 100 - 0.94 * (T - 100):
+        // without sign-flip damping it needs >100 passes to drop below 0.05 K.
+        let mut state = State {
+            fragment_c: vec![25.0, 25.0],
+            run_c: 25.0,
+            relaxation: 1.0,
+            ..State::default()
+        };
+        let mut settled = None;
+        for iter in 1..=20 {
+            let target: Vec<f64> = state
+                .fragment_c
+                .iter()
+                .map(|&t| 100.0 - 0.94 * (t - 100.0))
+                .collect();
+            let b_old = state.barrel_c.get(&1).copied().unwrap_or(state.run_c);
+            let barrels = BTreeMap::from([(1u32, 100.0 - 0.94 * (b_old - 100.0))]);
+            let change_k = relax_temperatures(&mut state, &target, barrels);
+            if iter > 1 && change_k < 0.05 {
+                settled = Some(iter);
+                break;
+            }
+        }
+        let iters = settled.expect("oscillating loop should converge within 20 passes");
+        assert!(iters <= 8, "expected rapid convergence, took {iters}");
+        assert!((state.fragment_c[0] - 100.0).abs() < 0.05);
+        assert!((state.barrel_c[&1] - 100.0).abs() < 0.05);
+        assert!(state.relaxation < 1.0);
+    }
 }

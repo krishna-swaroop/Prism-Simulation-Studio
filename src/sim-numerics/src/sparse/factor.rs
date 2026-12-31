@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use rslab::{CscMatrix, LdltSolver, LdltSymbolic, OrderingMethod, Settings, SparseRhs};
+use rslab::{CscMatrix, LdltSolver, LdltSymbolic, OrderingMethod, Settings, rspool};
 
 use super::pattern::check_len;
 use super::{SparseColumns, SparseError, SymMatrix, SymPattern, check};
@@ -12,6 +12,38 @@ use crate::Complex64;
 impl From<rslab::RslabError> for SparseError {
     fn from(error: rslab::RslabError) -> Self {
         Self::Backend(error.to_string())
+    }
+}
+
+/// A handle to the currently installed rslab worker pool, cloneable across
+/// worker threads spawned via `std::thread::scope`.
+#[derive(Clone)]
+pub struct LentPool(Option<rspool::Lent>);
+
+/// Captures the currently installed rslab worker pool on this thread.
+#[must_use]
+pub fn current_pool() -> LentPool {
+    LentPool(rspool::current())
+}
+
+/// Runs `f` with a worker pool of `threads` threads lent to rslab (on the
+/// calling thread alone when `threads < 2` or pool startup fails).
+pub fn with_pool<R>(threads: usize, f: impl FnOnce() -> R) -> R {
+    if threads < 2 {
+        return f();
+    }
+    match rspool::Workers::new(threads) {
+        Ok(workers) => rspool::install(Arc::new(workers), f),
+        Err(_) => f(),
+    }
+}
+
+/// Installs `pool` on the current thread and caps its lent threads to `limit`.
+pub fn with_lent_threads<R>(pool: &LentPool, limit: usize, f: impl FnOnce() -> R) -> R {
+    let limit = limit.max(1);
+    match &pool.0 {
+        Some(lent) => rspool::install_lent(lent.clone(), || rspool::with_threads(limit, f)),
+        None => rspool::with_threads(limit, f),
     }
 }
 
@@ -30,8 +62,18 @@ impl SymbolicAnalysis {
     /// # Errors
     /// [`SparseError::Backend`].
     pub fn new(pattern: Arc<SymPattern>, weak: &[usize]) -> Result<Self, SparseError> {
-        let mut settings = Settings::default().with_ordering(OrderingMethod::Amf);
-        settings.serial = true;
+        let mut settings = Settings::default()
+            .with_ordering(OrderingMethod::Auto)
+            .with_nd_ensemble(true);
+        // Amortized across full frequency sweeps: run nested dissection on
+        // medium boards too, and disable intra-supernode kernel splitting so
+        // tree-parallel factorisations avoid split-update nondeterminism.
+        settings.tuning.race.nd_min_n = 2_000;
+        settings.tuning.race.nd_min_work = 25_000_000;
+        settings.tuning.race.ensemble_min_flops = 500_000_000;
+        settings.tuning.kernels.par_gemm = usize::MAX;
+        settings.tuning.kernels.par_cdiv = usize::MAX;
+        settings.tuning.kernels.fork_min_flops = usize::MAX;
         let mut template = CscMatrix {
             n: pattern.n(),
             col_ptr: pattern.col_ptr().to_vec(),
@@ -67,6 +109,14 @@ impl SymbolicAnalysis {
         &self.pattern
     }
 
+    /// Resident bytes held by this symbolic analysis.
+    #[must_use]
+    pub fn resident_bytes(&self) -> u64 {
+        self.ldlt
+            .memory_plan::<Complex64>(&self.settings, 1)
+            .analysis_bytes
+    }
+
     /// Most bytes one matrix's factorisation and a solve of `ncols` columns
     /// hold beside the matrix.
     #[must_use]
@@ -97,6 +147,27 @@ impl Factorization {
         Ok(f)
     }
 
+    /// Refactors `a` into `self`'s existing workspace and checks the factor
+    /// (bit-identical to [`Factorization::new`]).
+    ///
+    /// # Errors
+    /// [`SparseError::PatternMismatch`], [`SparseError::Singular`],
+    /// [`SparseError::NumericallyBroken`] or a backend error.
+    pub fn refactor(
+        &mut self,
+        symbolic: &SymbolicAnalysis,
+        a: &SymMatrix,
+    ) -> Result<(), SparseError> {
+        if !Arc::ptr_eq(&symbolic.pattern, a.pattern()) && symbolic.pattern != *a.pattern() {
+            return Err(SparseError::PatternMismatch);
+        }
+        symbolic
+            .ldlt
+            .refactor(a.csc(), &symbolic.settings, &mut self.0)?;
+        check::verify(a, |b| self.solve(b, 1))?;
+        Ok(())
+    }
+
     /// Solves `A X = B`; `b` and the result are column-major `n × ncols`.
     ///
     /// # Errors
@@ -114,14 +185,6 @@ impl Factorization {
     /// As [`Factorization::solve`].
     pub fn port_matrix(&self, b: &SparseColumns) -> Result<Vec<Complex64>, SparseError> {
         check_len(b.n(), self.0.n())?;
-        let columns: Vec<_> = (0..b.ncols())
-            .map(|c| {
-                let (rows, values) = b.column(c);
-                rows.iter().copied().zip(values.iter().copied()).collect()
-            })
-            .collect();
-        Ok(self
-            .0
-            .port_matrix(&SparseRhs::from_columns(b.n(), &columns)?)?)
+        Ok(self.0.port_matrix(b.as_rslab())?)
     }
 }

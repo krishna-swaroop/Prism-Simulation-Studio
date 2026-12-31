@@ -19,9 +19,14 @@ struct Link {
     model: Part,
 }
 
-/// The links between a check's rails.
+/// The links between a check's rails: modelled ones (stamped in the board
+/// matrix) and unmodelled ones (missing an AC pass-through model, so their
+/// rails stay separate supplies and the missing part can be named).
 #[derive(Debug, Default)]
-pub(crate) struct Links(Vec<Link>);
+pub(crate) struct Links {
+    modelled: Vec<Link>,
+    unmodelled: Vec<(String, [String; 2])>,
+}
 
 /// The two of `rails` a part with pads on `nets` joins: it reaches those and
 /// not the reference.
@@ -50,31 +55,57 @@ impl Links {
             .setup
             .components()
             .map_err(|e| Failure::new("setup-unreadable", e))?;
-        let mut out = Vec::new();
-        for (id, c) in &components {
-            let part = net(id);
-            let across = parts.get(part).and_then(|n| between(n, rails, reference));
-            let model = c.model.as_ref().filter(|m| m.passes());
-            let (Some(rails), Some(model)) = (across, model) else {
+        let mut modelled = Vec::new();
+        let mut unmodelled = Vec::new();
+        for (part, nets) in parts {
+            let Some(across) = between(nets, rails, reference) else {
                 continue;
             };
-            let model = build_part(staged, model)
+            let snap = components
+                .iter()
+                .find(|(id, _)| net(id) == part.as_str())
+                .and_then(|(_, c)| c.model.as_ref())
+                .filter(|m| m.passes());
+            let Some(snap) = snap else {
+                unmodelled.push((part.clone(), across));
+                continue;
+            };
+            let model = build_part(staged, snap)
                 .map_err(|e| Failure::new("model-invalid", format!("{part}: {e}")))?;
-            out.extend(model.map(|model| Link {
-                part: part.to_owned(),
-                rails,
-                model,
-            }));
+            match model {
+                Some(model) => modelled.push(Link {
+                    part: part.clone(),
+                    rails: across,
+                    model,
+                }),
+                None => unmodelled.push((part.clone(), across)),
+            }
         }
-        Ok(Self(out))
+        Ok(Self {
+            modelled,
+            unmodelled,
+        })
     }
 
     pub fn has(&self, part: &str) -> bool {
-        self.0.iter().any(|l| l.part == part)
+        self.modelled.iter().any(|l| l.part == part)
     }
 
     pub fn parts(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().map(|l| l.part.as_str())
+        self.modelled.iter().map(|l| l.part.as_str())
+    }
+
+    /// Unmodelled linking parts bridging a rail in `supply` to another rail.
+    pub fn unmodelled_for<'a>(&'a self, supply: &'a [&'a str]) -> Vec<&'a str> {
+        let mut out = Vec::new();
+        for (part, [a, b]) in &self.unmodelled {
+            let in_a = supply.contains(&a.as_str());
+            let in_b = supply.contains(&b.as_str());
+            if in_a != in_b && !out.contains(&part.as_str()) {
+                out.push(part.as_str());
+            }
+        }
+        out
     }
 
     /// `rail` and every rail joined to it.
@@ -82,7 +113,7 @@ impl Links {
         let mut out = vec![rail];
         let mut next = 0;
         while let Some(&here) = out.get(next) {
-            for l in &self.0 {
+            for l in &self.modelled {
                 let [a, b] = [&l.rails[0], &l.rails[1]].map(String::as_str);
                 let other = if a == here { b } else { a };
                 if (a == here || b == here) && !out.contains(&other) {
@@ -108,13 +139,13 @@ impl Links {
             derate: false,
         };
         let of = move |l: &Link| l.model.impedance(w, &c);
-        self.0.iter().map(move |l| (l.part.as_str(), of(l)))
+        self.modelled.iter().map(move |l| (l.part.as_str(), of(l)))
     }
 
     /// The links as parts in the engine's matrix over `freqs`.
     pub fn tables(&self, freqs: &[f64]) -> Vec<TablePart> {
         let mut out: Vec<TablePart> = self
-            .0
+            .modelled
             .iter()
             .map(|l| TablePart {
                 part: l.part.clone(),
@@ -142,7 +173,19 @@ impl Links {
             rails: rails.map(str::to_owned),
             model: Part::build(&ac, Default::default(), &|_| Err(String::new())).unwrap(),
         };
-        Self(links.iter().map(of).collect())
+        Self {
+            modelled: links.iter().map(of).collect(),
+            unmodelled: Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_unmodelled(mut self, parts: &[(&str, [&str; 2])]) -> Self {
+        self.unmodelled = parts
+            .iter()
+            .map(|(p, r)| ((*p).to_owned(), r.map(str::to_owned)))
+            .collect();
+        self
     }
 }
 

@@ -21,15 +21,26 @@ pub struct Pad {
     pub r: f64,
 }
 
+/// Centre of `shape`'s bounding box in whole nanometres (zero tessellation).
+fn pad_centre(shape: &Shape) -> [f64; 2] {
+    let b = shape.bbox;
+    [
+        ((b[0][0] + b[1][0]) * 0.5e9).round(),
+        ((b[0][1] + b[1][1]) * 0.5e9).round(),
+    ]
+}
+
+/// Integer nanometre key for exact centre matching.
+#[inline]
+fn centre_key(c: [f64; 2]) -> [i64; 2] {
+    [c[0].round() as i64, c[1].round() as i64]
+}
+
 /// `shape` as a [`Pad`], its centre to the nanometre: a centre on a cell
 /// line is owned by one side, not by rounding noise.
 fn pad_of(shape: &Shape) -> Pad {
-    let b = shape.bbox;
     Pad {
-        centre: [
-            ((b[0][0] + b[1][0]) * 0.5e9).round(),
-            ((b[0][1] + b[1][1]) * 0.5e9).round(),
-        ],
+        centre: pad_centre(shape),
         r: pad_radius(shape),
     }
 }
@@ -87,6 +98,35 @@ fn clamped(pad: Pad, form: PadForm, d: f64) -> Pad {
 /// drill centre (up to a few nm at through-hole pins).
 const DRILL_AT_NM: f64 = 10.0;
 
+fn drill_cell(c: [f64; 2]) -> [i64; 2] {
+    [(c[0] / 20.0).floor() as i64, (c[1] / 20.0).floor() as i64]
+}
+
+fn nearest_pad_idx(
+    pads: &[(Pad, PadForm)],
+    grid: &std::collections::HashMap<[i64; 2], Vec<usize>>,
+    centre: [f64; 2],
+) -> Option<usize> {
+    let [gx, gy] = drill_cell(centre);
+    let mut best: Option<(usize, f64)> = None;
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            for &idx in grid.get(&[gx + dx, gy + dy]).into_iter().flatten() {
+                let p = &pads[idx].0;
+                let dist = (p.centre[0] - centre[0]).hypot(p.centre[1] - centre[1]);
+                if dist <= DRILL_AT_NM
+                    && best.is_none_or(|(bi, bd)| {
+                        dist.total_cmp(&bd).then_with(|| idx.cmp(&bi)).is_lt()
+                    })
+                {
+                    best = Some((idx, dist));
+                }
+            }
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
 /// The per-slot drill clamp on one layer's pad records: the pad record of
 /// each drilled padstack slot (`drills`, this layer's) is clamped to the
 /// finished drill ([`clamped`]); a slot with no record of its own gets a
@@ -94,21 +134,25 @@ const DRILL_AT_NM: f64 = 10.0;
 /// radius is its barrel's on every layer. Only the records change, not the
 /// copper.
 fn clamp_to_drills(pads: &mut Vec<(Pad, PadForm)>, drills: &[&crate::board::pins::Drill]) {
+    if drills.is_empty() {
+        return;
+    }
+    let mut grid: std::collections::HashMap<[i64; 2], Vec<usize>> =
+        std::collections::HashMap::with_capacity(pads.len());
+    for (idx, (p, _)) in pads.iter().enumerate() {
+        grid.entry(drill_cell(p.centre)).or_default().push(idx);
+    }
     for d in drills {
-        let dist = |p: &Pad| (p.centre[0] - d.centre[0]).hypot(p.centre[1] - d.centre[1]);
-        let at = pads
-            .iter_mut()
-            .filter(|q| dist(&q.0) <= DRILL_AT_NM)
-            .min_by(|a, b| dist(&a.0).total_cmp(&dist(&b.0)));
-        match at {
-            Some(q) => q.0 = clamped(q.0, q.1, d.finished_nm),
-            None => pads.push((
-                Pad {
-                    centre: [d.centre[0].round(), d.centre[1].round()],
-                    r: 0.5 * d.finished_nm,
-                },
-                PadForm::Round,
-            )),
+        if let Some(idx) = nearest_pad_idx(pads, &grid, d.centre) {
+            pads[idx].0 = clamped(pads[idx].0, pads[idx].1, d.finished_nm);
+        } else {
+            let pad = Pad {
+                centre: [d.centre[0].round(), d.centre[1].round()],
+                r: 0.5 * d.finished_nm,
+            };
+            let idx = pads.len();
+            pads.push((pad, PadForm::Round));
+            grid.entry(drill_cell(pad.centre)).or_default().push(idx);
         }
     }
 }
@@ -145,12 +189,29 @@ pub fn ring_step(r: f64, s: f64) -> f64 {
     }
 }
 
+/// Exact vertex count that [`ring`] produces for `curves` (no trig, no alloc).
+fn ring_len(curves: &[Curve]) -> usize {
+    let s = ARC_SAG_NM;
+    let mut n = 0usize;
+    for c in curves {
+        match *c {
+            Curve::Line { .. } => n += 1,
+            Curve::Arc { r, sweep, .. } => {
+                let step = ring_step(r * 1e9, s);
+                let segs = ((sweep.abs() / step).ceil() as usize).clamp(1, RING_MAX_POINTS);
+                n += segs;
+            }
+        }
+    }
+    n
+}
+
 /// One loop of a copper shape in nanometres: each arc as points every
 /// `δ ≤ 2·acos(1 − s/R)` of sweep (`s` `ARC_SAG_NM`) at the radius that
 /// keeps the sector's area (`R·√(δ/sin δ)`), its ends exact.
 pub fn ring(curves: &[Curve]) -> Vec<[f64; 2]> {
     let s = ARC_SAG_NM;
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(ring_len(curves));
     for c in curves {
         match *c {
             Curve::Line { a, .. } => out.push([a[0] * 1e9, a[1] * 1e9]),
@@ -209,19 +270,24 @@ fn scaled(shape: &Shape, p: Pad, k: f64) -> Shape {
 
 /// The solid `s` as its stub slot's pad, where one of `stubs` stands for
 /// it: a stub slot's land, or a pin pad the shared land stands for.
-fn stub_shape(s: &Solid, stubs: &[(Pad, Pad)]) -> Option<Shape> {
-    if s.role != Role::Add || !(s.group == LAND_GROUP || s.group == PAD_GROUP) {
+fn stub_shape(s: &Solid, stubs: &std::collections::HashMap<[i64; 2], Pad>) -> Option<Shape> {
+    if stubs.is_empty() || s.role != Role::Add || !(s.group == LAND_GROUP || s.group == PAD_GROUP) {
         return None;
     }
-    let p = pad_of(&s.shape);
-    stubs
-        .iter()
-        .find(|q| q.0.centre == p.centre)
-        .map(|q| scaled(&s.shape, p, q.1.r / p.r))
+    let centre = pad_centre(&s.shape);
+    let target = stubs.get(&centre_key(centre))?;
+    let p = Pad {
+        centre,
+        r: pad_radius(&s.shape),
+    };
+    Some(scaled(&s.shape, p, target.r / p.r))
 }
 
 /// The copper `s` draws, as polygons (nm).
-fn solid_region(s: &Solid, stubs: &[(Pad, Pad)]) -> Result<Region, PolyError> {
+fn solid_region(
+    s: &Solid,
+    stubs: &std::collections::HashMap<[i64; 2], Pad>,
+) -> Result<Region, PolyError> {
     let slot = stub_shape(s, stubs);
     let rings: Vec<Vec<[f64; 2]>> = slot
         .as_ref()
@@ -233,6 +299,23 @@ fn solid_region(s: &Solid, stubs: &[(Pad, Pad)]) -> Result<Region, PolyError> {
     poly::even_odd(&rings)
 }
 
+fn role_region(
+    c: &Conductor,
+    g: u32,
+    role: Role,
+    stub_map: &std::collections::HashMap<[i64; 2], Pad>,
+) -> Result<Region, PolyError> {
+    let mut out: Region = Vec::new();
+    for s in c.solids.iter().filter(|s| s.group == g && s.role == role) {
+        out.extend(solid_region(s, stub_map)?);
+    }
+    if out.is_empty() {
+        Ok(out)
+    } else {
+        poly::union(&out)
+    }
+}
+
 /// `c`'s copper: per class group its adds less its cuts, the
 /// union of the groups, less every cutout (as `Conductor::contains`).
 /// `stubs`: lands drawn as their stub slot's pad instead ([`stub_lands`]).
@@ -240,24 +323,45 @@ fn solid_region(s: &Solid, stubs: &[(Pad, Pad)]) -> Result<Region, PolyError> {
 /// # Errors
 /// A polygon boolean fails.
 pub fn region_of(c: &Conductor, stubs: &[(Pad, Pad)]) -> Result<Region, PolyError> {
-    let groups = c.solids.iter().map(|s| s.group).max().map_or(0, |g| g + 1);
-    let of = |g: u32, role: Role| -> Result<Region, PolyError> {
-        let mut out: Region = Vec::new();
-        for s in c.solids.iter().filter(|s| s.group == g && s.role == role) {
-            out.extend(solid_region(s, stubs)?);
-        }
-        poly::union(&out)
-    };
-    let mut all: Region = Vec::new();
-    for g in 0..groups {
-        all.extend(poly::difference(&of(g, Role::Add)?, &of(g, Role::Cut)?)?);
+    let mut stub_map: std::collections::HashMap<[i64; 2], Pad> =
+        std::collections::HashMap::with_capacity(stubs.len());
+    for &(orig, repl) in stubs {
+        stub_map.entry(centre_key(orig.centre)).or_insert(repl);
     }
+    let groups = c.solids.iter().map(|s| s.group).max().map_or(0, |g| g + 1);
+    let mut all: Region = Vec::new();
+    let mut non_empty_groups = 0usize;
+    for g in 0..groups {
+        let adds = role_region(c, g, Role::Add, &stub_map)?;
+        if adds.is_empty() {
+            continue;
+        }
+        let cuts = role_region(c, g, Role::Cut, &stub_map)?;
+        let part = if cuts.is_empty() {
+            adds
+        } else {
+            poly::difference(&adds, &cuts)?
+        };
+        if !part.is_empty() {
+            non_empty_groups += 1;
+            all.extend(part);
+        }
+    }
+    let united = if non_empty_groups <= 1 {
+        all
+    } else {
+        poly::union(&all)?
+    };
     let mut cutouts: Region = Vec::new();
     for s in c.solids.iter().filter(|s| s.role == Role::Cutout) {
         let rings: Vec<Vec<[f64; 2]>> = s.shape.loops.iter().map(|l| ring(l)).collect();
         cutouts.extend(poly::even_odd(&rings)?);
     }
-    poly::difference(&poly::union(&all)?, &poly::union(&cutouts)?)
+    if cutouts.is_empty() {
+        Ok(united)
+    } else {
+        poly::difference(&united, &poly::union(&cutouts)?)
+    }
 }
 
 /// Bytes a conductor's region booleans hold at most per input vertex
@@ -271,7 +375,7 @@ fn region_bytes(c: &Conductor) -> u64 {
         .solids
         .iter()
         .flat_map(|s| s.shape.loops.iter())
-        .map(|l| ring(l).len())
+        .map(|l| ring_len(l))
         .sum();
     vertices as u64 * REGION_BYTES_PER_VERTEX
 }
@@ -285,19 +389,6 @@ fn component_pads(c: &Conductor) -> impl Iterator<Item = Pad> + '_ {
         .iter()
         .filter(|s| s.group == PAD_GROUP && s.role == Role::Add)
         .map(|s| pad_of(&s.shape))
-}
-
-/// Whether a via land at `p` is a stub slot of a via-in-pad: a through via
-/// whose centre is an SMD pin's centre (the pin on a layer below this one,
-/// `below`) forms one padstack with the pin, which carries no pad of its
-/// own on the layers between its entries. There the land is no record of
-/// its own, and the drill clamp gives the slot its round of the finished
-/// drill; above an F.Cu pin no metal layer lies between, so its lands
-/// stay. Only a through via merges this way: a blind via's stack keeps a
-/// land per layer (the caller's
-/// [`Drill::through`](crate::board::pins::Drill) check).
-fn stub_slot(p: &Pad, below: &[Pad]) -> bool {
-    below.iter().any(|q| q.centre == p.centre)
 }
 
 /// `c`'s pad records before merging: the import's pin pads (`own`, else
@@ -319,6 +410,40 @@ fn records(c: &Conductor, own: Option<&[(Pad, PadForm)]>) -> Vec<((Pad, PadForm)
         .collect()
 }
 
+/// Returns `Some(max_finished_nm)` if at least one through drill sits within
+/// `DRILL_AT_NM` of `centre`.
+fn through_drill_diameter(
+    drill_grid: &std::collections::HashMap<[i64; 2], Vec<&crate::board::pins::Drill>>,
+    centre: [f64; 2],
+) -> Option<f64> {
+    let [gx, gy] = drill_cell(centre);
+    let (mut has_through, mut max_d) = (false, 0.0f64);
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            for &d in drill_grid.get(&[gx + dx, gy + dy]).into_iter().flatten() {
+                if (centre[0] - d.centre[0]).hypot(centre[1] - d.centre[1]) <= DRILL_AT_NM {
+                    has_through |= d.through;
+                    max_d = max_d.max(d.finished_nm);
+                }
+            }
+        }
+    }
+    has_through.then_some(max_d)
+}
+
+fn comp_pads_by_centre(
+    all: &[((Pad, PadForm), bool)],
+) -> std::collections::HashMap<[i64; 2], Vec<(Pad, PadForm)>> {
+    let mut map: std::collections::HashMap<[i64; 2], Vec<(Pad, PadForm)>> =
+        std::collections::HashMap::new();
+    for &(pf, comp) in all {
+        if comp {
+            map.entry(centre_key(pf.0.centre)).or_default().push(pf);
+        }
+    }
+    map
+}
+
 /// The via lands among `all` that are stub slots ([`stub_slot`]) of a
 /// through via's merged pin stack, each with its slot pad: the padstack's
 /// 1e-5 m pad raised to the finished drill, a round at the merged
@@ -331,31 +456,37 @@ fn stubs_of(
     below: &[Pad],
     drills: &[&crate::board::pins::Drill],
 ) -> Vec<(Pad, Pad)> {
-    let pad_here = |l: &(Pad, PadForm)| {
-        all.iter()
-            .any(|q| q.1 && q.0.0.centre == l.0.centre && !same_pad(q.0, *l))
-    };
-    all.iter()
-        .filter(|q| !q.1 && !pad_here(&q.0) && stub_slot(&q.0.0, below))
-        .filter_map(|&((p, _), _)| {
-            let at: Vec<_> = drills
-                .iter()
-                .filter(|d| {
-                    (p.centre[0] - d.centre[0]).hypot(p.centre[1] - d.centre[1]) <= DRILL_AT_NM
-                })
-                .collect();
-            // only a through via's merged stack has the default land
-            at.iter().any(|d| d.through).then_some(())?;
-            let d = at.iter().map(|d| d.finished_nm).reduce(f64::max)?;
-            Some((
-                p,
+    if below.is_empty() || drills.is_empty() {
+        return Vec::new();
+    }
+    let below_set: std::collections::HashSet<[i64; 2]> =
+        below.iter().map(|q| centre_key(q.centre)).collect();
+    let comp_by_centre = comp_pads_by_centre(all);
+    let mut drill_grid: std::collections::HashMap<[i64; 2], Vec<&crate::board::pins::Drill>> =
+        std::collections::HashMap::with_capacity(drills.len());
+    for &d in drills {
+        drill_grid.entry(drill_cell(d.centre)).or_default().push(d);
+    }
+    let mut out = Vec::new();
+    for &(pf, comp) in all {
+        let key = centre_key(pf.0.centre);
+        let differs_here = comp_by_centre
+            .get(&key)
+            .is_some_and(|v| v.iter().any(|&q| !same_pad(q, pf)));
+        if comp || !below_set.contains(&key) || differs_here {
+            continue;
+        }
+        if let Some(max_d) = through_drill_diameter(&drill_grid, pf.0.centre) {
+            out.push((
+                pf.0,
                 Pad {
-                    centre: p.centre,
-                    r: 0.5 * d,
+                    centre: pf.0.centre,
+                    r: 0.5 * max_d,
                 },
-            ))
-        })
-        .collect()
+            ));
+        }
+    }
+    out
 }
 
 /// Whether two pad records are the same pad: same shape class, sizes and
@@ -373,77 +504,80 @@ fn same_pad(a: (Pad, PadForm), b: (Pad, PadForm)) -> bool {
 /// `c`'s pins on its layer (rank `rank` in the stack), each with whether it
 /// differs from the via land at its centre: a pin identical to the land is
 /// no padstack entry of its own.
-fn pin_entries(
+fn pin_entries_from(
     c: &Conductor,
     own: Option<&[(Pad, PadForm)]>,
+    recs: &[((Pad, PadForm), bool)],
     rank: usize,
 ) -> Vec<(usize, Pad, bool)> {
     let here: Vec<Pad> = match own {
         Some(o) => o.iter().map(|p| p.0).collect(),
         None => component_pads(c).collect(),
     };
-    let recs = records(c, own);
-    let differs = |p: &Pad| {
-        let pin = recs.iter().filter(|q| q.1 && q.0.0.centre == p.centre);
-        let land = recs.iter().filter(|q| !q.1 && q.0.0.centre == p.centre);
-        !pin.into_iter()
-            .any(|a| land.clone().any(|b| same_pad(a.0, b.0)))
-    };
-    here.iter().map(|p| (rank, *p, differs(p))).collect()
+    let mut pins_at: std::collections::HashMap<[i64; 2], Vec<(Pad, PadForm)>> =
+        std::collections::HashMap::new();
+    let mut lands_at: std::collections::HashMap<[i64; 2], Vec<(Pad, PadForm)>> =
+        std::collections::HashMap::new();
+    for &(pf, comp) in recs {
+        if comp {
+            pins_at.entry(centre_key(pf.0.centre)).or_default().push(pf);
+        } else {
+            lands_at
+                .entry(centre_key(pf.0.centre))
+                .or_default()
+                .push(pf);
+        }
+    }
+    here.iter()
+        .map(|&p| {
+            let key = centre_key(p.centre);
+            let same = pins_at.get(&key).is_some_and(|ps| {
+                lands_at
+                    .get(&key)
+                    .is_some_and(|ls| ps.iter().any(|&a| ls.iter().any(|&b| same_pad(a, b))))
+            });
+            (rank, p, !same)
+        })
+        .collect()
 }
 
-/// `c`'s stub slots (`stubs_of`): each land and the pad that replaces it,
-/// in the pad records and in the copper ([`region_of`]).
-#[must_use]
-pub fn stub_lands(
-    c: &Conductor,
-    own: Option<&[(Pad, PadForm)]>,
-    below: &[Pad],
-    drills: &[&crate::board::pins::Drill],
-) -> Vec<(Pad, Pad)> {
-    stubs_of(&records(c, own), below, drills)
-}
-
-/// `c`'s layer pads: component pads and every via land.
-/// `own`: this layer's pin pads as the import makes them (one per pin,
-/// [`pin_pad`]); `None`: each pad-class solid as a pad.
-/// `drills`: this layer's drilled padstack slots, whose records the drill
-/// clamp sets (`clamp_to_drills`). `below`: the net's pin pads on the
-/// layers below this one (`stub_slot`).
-#[must_use]
-pub fn pads_of(
-    c: &Conductor,
-    below: &[Pad],
-    own: Option<&[(Pad, PadForm)]>,
+/// `c`'s layer pads from precomputed `all` records and `stubs`.
+fn pads_from_records(
+    all: &[((Pad, PadForm), bool)],
+    stubs: &[(Pad, Pad)],
     drills: &[&crate::board::pins::Drill],
 ) -> Vec<Pad> {
-    let all = records(c, own);
-    let stubs = stubs_of(&all, below, drills);
-    let all = all.iter().map(|&((p, form), component)| {
-        match stubs.iter().find(|q| q.0.centre == p.centre) {
-            Some(q) => ((q.1, PadForm::Round), false),
+    let mut stub_map: std::collections::HashMap<[i64; 2], Pad> =
+        std::collections::HashMap::with_capacity(stubs.len());
+    for &(orig, repl) in stubs {
+        stub_map.entry(centre_key(orig.centre)).or_insert(repl);
+    }
+    let mut out: Vec<((Pad, PadForm), bool, bool)> = Vec::with_capacity(all.len());
+    let mut pos: std::collections::HashMap<[i64; 2], usize> =
+        std::collections::HashMap::with_capacity(all.len());
+    for &((p, form), component) in all {
+        let ((p, form), component) = match stub_map.get(&centre_key(p.centre)) {
+            Some(&repl) => ((repl, PadForm::Round), false),
             None => ((p, form), component),
-        }
-    });
-    // one pad per centre (a via in a pad is one layer pad): the component
-    // pad's size where the layer has one, else the smaller land; whether
-    // a via's land is there too
-    let mut out: Vec<((Pad, PadForm), bool, bool)> = Vec::new();
-    for ((p, form), component) in all {
-        match out.iter_mut().find(|q| q.0.0.centre == p.centre) {
-            Some(q) if q.1 == component => {
+        };
+        let key = centre_key(p.centre);
+        if let Some(&idx) = pos.get(&key) {
+            let q = &mut out[idx];
+            if q.1 == component {
                 if p.r < q.0.0.r {
                     q.0.1 = form;
                 }
                 q.0.0.r = q.0.0.r.min(p.r);
+            } else if component {
+                *q = ((p, form), true, true);
+            } else {
+                q.2 = true;
             }
-            Some(q) if component => *q = ((p, form), true, true),
-            Some(q) => q.2 = true,
-            None => out.push(((p, form), component, !component)),
+        } else {
+            pos.insert(key, out.len());
+            out.push(((p, form), component, !component));
         }
     }
-    // every pin's pad is a pad record, a pad over a via land at the same
-    // centre being one record
     let mut kept: Vec<(Pad, PadForm)> = out.into_iter().map(|q| q.0).collect();
     clamp_to_drills(&mut kept, drills);
     kept.into_iter().map(|q| q.0).collect()
@@ -557,31 +691,44 @@ pub fn layers(
     let any = !pins.is_empty();
     let own_of = |s: &str, n: &str| of(&own, any, s, n);
     // per net, its pins with their layer's rank in the stack (`names`
-    // is in stack order, top first)
+    // is in stack order, top first); build `records` once per layer
     let rank_of = |s: &str| names.iter().position(|x| x.0 == s).unwrap_or(0);
-    // and whether each differs from the via land at its centre (a pin
-    // identical to the land is no padstack entry of its own)
+    let all_recs: Vec<Vec<((Pad, PadForm), bool)>> = names
+        .iter()
+        .zip(conductors)
+        .map(|((s, n), c)| records(c, own_of(s, n)))
+        .collect();
     let mut ranked: std::collections::HashMap<&str, Vec<(usize, Pad, bool)>> = Default::default();
-    for ((s, n), c) in names.iter().zip(conductors) {
-        let entries = pin_entries(c, own_of(s, n), rank_of(s));
+    for (((s, n), c), recs) in names.iter().zip(conductors).zip(&all_recs) {
+        let entries = pin_entries_from(c, own_of(s, n), recs, rank_of(s));
         ranked.entry(n.as_str()).or_default().extend(entries);
+    }
+    let mut unique_diff: std::collections::HashMap<&str, Vec<(usize, Pad)>> = Default::default();
+    for (&n, v) in &ranked {
+        let mut counts: std::collections::HashMap<[i64; 2], u32> = Default::default();
+        for &(_, p, diff) in v {
+            if diff {
+                *counts.entry(centre_key(p.centre)).or_default() += 1;
+            }
+        }
+        unique_diff.insert(
+            n,
+            v.iter()
+                .filter(|&&(.., p, diff)| diff && counts.get(&centre_key(p.centre)) == Some(&1))
+                .map(|&(r, p, _)| (r, p))
+                .collect(),
+        );
     }
     let below_of = |s: &str, n: &str| -> Vec<Pad> {
         let r = rank_of(s);
-        // the via's one pin entry below this layer; two pins that differ
-        // from the land make a stack of three entries, with no stubs
-        ranked.get(n).map_or_else(Vec::new, |v| {
-            v.iter()
-                .filter(|q| q.0 > r && q.2)
-                .filter(|q| v.iter().filter(|o| o.2 && o.1.centre == q.1.centre).count() == 1)
-                .map(|q| q.1)
-                .collect()
+        unique_diff.get(n).map_or_else(Vec::new, |v| {
+            v.iter().filter(|q| q.0 > r).map(|q| q.1).collect()
         })
     };
     let stubs: Vec<Vec<(Pad, Pad)>> = names
         .iter()
-        .zip(conductors)
-        .map(|((s, n), c)| stub_lands(c, own_of(s, n), &below_of(s, n), drills_of(s, n)))
+        .zip(&all_recs)
+        .map(|((s, n), recs)| stubs_of(recs, &below_of(s, n), drills_of(s, n)))
         .collect();
     let jobs: Vec<(&Conductor, &[(Pad, Pad)])> = conductors
         .iter()
@@ -595,20 +742,15 @@ pub fn layers(
     });
     names
         .iter()
-        .zip(conductors)
+        .zip(all_recs.iter().zip(&stubs))
         .zip(regions)
-        .map(|(((slice, net), c), copper)| {
+        .map(|(((slice, net), (recs, st)), copper)| {
             let copper = copper?;
             Ok(Layer {
                 slice: slice.clone(),
                 net: net.clone(),
                 copper,
-                pads: pads_of(
-                    c,
-                    &below_of(slice, net),
-                    own_of(slice, net),
-                    drills_of(slice, net),
-                ),
+                pads: pads_from_records(recs, st, drills_of(slice, net)),
             })
         })
         .collect()

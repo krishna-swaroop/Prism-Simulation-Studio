@@ -52,6 +52,7 @@ pub(crate) fn pad_ports(
     ),
     lookup: &crate::solve::StackFn<'_>,
     barrels: &[Post],
+    threads: usize,
 ) -> Result<Ports, String> {
     let shift = usize::from(
         layers
@@ -61,7 +62,14 @@ pub(crate) fn pad_ports(
     let pads = crate::padport::shifted(&m.pad_ports, shift);
     let nets: Vec<&str> = layers.iter().map(|l| l.net.as_str()).collect();
     let slices: Vec<&str> = layers.iter().map(|l| l.slice.as_str()).collect();
-    let built = crate::padport::build((cells, s), &pads, (&nets, &slices), lookup, barrels);
+    let built = crate::padport::build(
+        (cells, s),
+        &pads,
+        (&nets, &slices),
+        lookup,
+        barrels,
+        threads,
+    );
     if !built.shorted.is_empty() {
         return Err(format!(
             "a port between shorted contacts (no cavity between its sides): {}",
@@ -136,7 +144,13 @@ pub(crate) fn layout(
     let depth = crate::board::distant::depths_in(&board.stack, &m.layers)?;
     let mut barrels = barrels_of(m, &stacks, &depth);
     let ds = crate::board::distant::stacks(board, &m.layers)?;
-    crate::distant::add(&mut layers, &mut stacks, &mut barrels, &ds, budget)?;
+    crate::distant::add(
+        &mut layers,
+        &mut stacks,
+        &mut barrels,
+        &ds,
+        (threads, budget),
+    )?;
     Ok((layers, stacks, barrels))
 }
 

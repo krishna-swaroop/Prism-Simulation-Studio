@@ -1,5 +1,7 @@
 //! Sparse right-hand sides (port excitations).
 
+use rslab::SparseRhs;
+
 use super::SparseError;
 use crate::Complex64;
 
@@ -11,10 +13,7 @@ const ZERO: Complex64 = Complex64::new(0.0, 0.0);
 /// Repeated rows within a column add up.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SparseColumns {
-    n: usize,
-    col_ptr: Vec<usize>,
-    rows: Vec<usize>,
-    values: Vec<Complex64>,
+    rhs: SparseRhs<Complex64>,
 }
 
 impl SparseColumns {
@@ -37,24 +36,20 @@ impl SparseColumns {
             }
             col_ptr.push(rows.len());
         }
-        Ok(Self {
-            n,
-            col_ptr,
-            rows,
-            values,
-        })
+        let rhs = SparseRhs::new(n, col_ptr, rows, values)?;
+        Ok(Self { rhs })
     }
 
     /// Rows `n`.
     #[must_use]
     pub fn n(&self) -> usize {
-        self.n
+        self.rhs.n()
     }
 
     /// Columns.
     #[must_use]
     pub fn ncols(&self) -> usize {
-        self.col_ptr.len() - 1
+        self.rhs.ncols()
     }
 
     /// Column `c`: its rows and values.
@@ -63,21 +58,13 @@ impl SparseColumns {
     /// If `c ≥ ncols`.
     #[must_use]
     pub fn column(&self, c: usize) -> (&[usize], &[Complex64]) {
-        let range = self.col_ptr[c]..self.col_ptr[c + 1];
-        (&self.rows[range.clone()], &self.values[range])
+        self.rhs.column(c)
     }
 
     /// The dense column-major `n × ncols` matrix.
     #[must_use]
     pub fn to_dense(&self) -> Vec<Complex64> {
-        let mut out = vec![ZERO; self.n * self.ncols()];
-        for c in 0..self.ncols() {
-            let (rows, values) = self.column(c);
-            for (&r, &v) in rows.iter().zip(values) {
-                out[c * self.n + r] += v;
-            }
-        }
-        out
+        self.rhs.to_dense()
     }
 
     /// `Bᵀ X` (row-major `ncols × k`) for dense column-major `X` (`n × k`).
@@ -85,14 +72,20 @@ impl SparseColumns {
     #[must_use]
     pub fn transpose_times(&self, x: &[Complex64], k: usize) -> Vec<Complex64> {
         let p = self.ncols();
+        let n = self.n();
         let mut out = vec![ZERO; p * k];
         for i in 0..p {
             let (rows, values) = self.column(i);
             for j in 0..k {
-                let xj = &x[j * self.n..(j + 1) * self.n];
+                let xj = &x[j * n..(j + 1) * n];
                 out[i * k + j] = rows.iter().zip(values).map(|(&r, &v)| v * xj[r]).sum();
             }
         }
         out
+    }
+
+    /// The underlying rslab sparse right-hand side.
+    pub(crate) fn as_rslab(&self) -> &SparseRhs<Complex64> {
+        &self.rhs
     }
 }

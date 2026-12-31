@@ -323,17 +323,17 @@ fn opens(n: &mut Net) -> usize {
     k
 }
 
-/// A depth-first search of a graph for its biconnected blocks.
+/// A depth-first search of a CSR graph for its biconnected blocks.
 struct BlockSearch<'a> {
-    /// Per node, its neighbours and the edges to them.
-    adj: &'a [Vec<(u32, usize)>],
+    head: &'a [u32],
+    edges: &'a [(u32, u32)],
     /// Per node, when it was reached (0: not yet) and the earliest node its
     /// subtree reaches back to.
     disc: Vec<u32>,
     low: Vec<u32>,
     time: u32,
     /// The edges followed and not yet in a block.
-    open: Vec<usize>,
+    open: Vec<u32>,
     /// Per edge, its block; and the number of blocks closed.
     block: Vec<u32>,
     closed: u32,
@@ -349,7 +349,7 @@ impl BlockSearch<'_> {
 
     /// Follows edge `e` from `v` to `w`; returns whether it reached `w`
     /// for the first time.
-    fn follow(&mut self, v: usize, w: usize, e: usize) -> bool {
+    fn follow(&mut self, v: usize, w: usize, e: u32) -> bool {
         if self.disc[w] == 0 {
             self.open.push(e);
             self.enter(w);
@@ -365,13 +365,13 @@ impl BlockSearch<'_> {
     /// Leaves `v`, all its edges followed, for `u` it was reached from by
     /// edge `by`; closes the block hanging at `u` when `v`'s subtree
     /// reaches no further back.
-    fn leave(&mut self, v: usize, u: usize, by: usize) {
+    fn leave(&mut self, v: usize, u: usize, by: u32) {
         self.low[u] = self.low[u].min(self.low[v]);
         if self.low[v] < self.disc[u] {
             return;
         }
         while let Some(e) = self.open.pop() {
-            self.block[e] = self.closed;
+            self.block[e as usize] = self.closed;
             if e == by {
                 break;
             }
@@ -382,21 +382,22 @@ impl BlockSearch<'_> {
     /// Searches the component of `s`.
     fn search(&mut self, s: usize) {
         self.enter(s);
-        let adj = self.adj;
-        // (node, edge it was entered by, next adjacency index)
-        let mut stack: Vec<(usize, usize, usize)> = vec![(s, usize::MAX, 0)];
+        // (node, edge it was entered by, next adjacency index in edges)
+        let mut stack: Vec<(u32, u32, u32)> = vec![(s as u32, u32::MAX, self.head[s])];
         while let Some(top) = stack.last_mut() {
-            let (v, by, i) = *top;
-            if let Some(&(w, e)) = adj[v].get(i) {
-                top.2 += 1;
-                if e != by && self.follow(v, w as usize, e) {
-                    stack.push((w as usize, e, 0));
+            let (v, by, idx) = *top;
+            let end = self.head[v as usize + 1];
+            if idx < end {
+                top.2 = idx + 1;
+                let (w, e) = self.edges[idx as usize];
+                if e != by && self.follow(v as usize, w as usize, e) {
+                    stack.push((w, e, self.head[w as usize]));
                 }
                 continue;
             }
             stack.pop();
             if let Some(&(u, _, _)) = stack.last() {
-                self.leave(v, u, by);
+                self.leave(v as usize, u as usize, by);
             }
         }
     }
@@ -405,13 +406,29 @@ impl BlockSearch<'_> {
 /// Biconnected blocks of the de-duplicated branch graph: each node pair's
 /// block and the articulation points.
 fn blocks(nodes: usize, pairs: &[[u32; 2]]) -> (Vec<u32>, Vec<bool>) {
-    let mut adj: Vec<Vec<(u32, usize)>> = vec![Vec::new(); nodes];
-    for (e, &[a, b]) in pairs.iter().enumerate() {
-        adj[a as usize].push((b, e));
-        adj[b as usize].push((a, e));
+    let mut head = vec![0u32; nodes + 1];
+    for &[a, b] in pairs {
+        head[a as usize + 1] += 1;
+        head[b as usize + 1] += 1;
     }
+    for i in 0..nodes {
+        head[i + 1] += head[i];
+    }
+    let mut cursor = head[..nodes].to_vec();
+    let mut edges = vec![(0u32, 0u32); head[nodes] as usize];
+    for (e, &[a, b]) in pairs.iter().enumerate() {
+        let eu = e as u32;
+        let pa = cursor[a as usize] as usize;
+        cursor[a as usize] += 1;
+        edges[pa] = (b, eu);
+        let pb = cursor[b as usize] as usize;
+        cursor[b as usize] += 1;
+        edges[pb] = (a, eu);
+    }
+    drop(cursor);
     let mut search = BlockSearch {
-        adj: &adj,
+        head: &head,
+        edges: &edges,
         disc: vec![0; nodes],
         low: vec![0; nodes],
         time: 0,
@@ -419,8 +436,8 @@ fn blocks(nodes: usize, pairs: &[[u32; 2]]) -> (Vec<u32>, Vec<bool>) {
         block: vec![u32::MAX; pairs.len()],
         closed: 0,
     };
-    for (s, edges) in adj.iter().enumerate() {
-        if search.disc[s] == 0 && !edges.is_empty() {
+    for s in 0..nodes {
+        if search.disc[s] == 0 && head[s] < head[s + 1] {
             search.search(s);
         }
     }
@@ -446,20 +463,26 @@ fn articulations(nodes: usize, pairs: &[[u32; 2]], block: &[u32]) -> Vec<bool> {
 }
 
 /// The distinct node pairs the branches `br` join (ascending within each,
-/// in the order they first appear), and each pair's index.
-fn distinct_pairs(br: &[(Br, [u32; 2])]) -> (Vec<[u32; 2]>, HashMap<[u32; 2], usize>) {
-    let mut id: HashMap<[u32; 2], usize> = HashMap::new();
+/// in the order they first appear), and each branch's pair index (`u32::MAX`
+/// for self-loops).
+fn distinct_pairs(br: &[(Br, [u32; 2])]) -> (Vec<[u32; 2]>, Vec<u32>) {
+    let mut id: HashMap<[u32; 2], u32> = HashMap::with_capacity(br.len() / 2);
     let mut pairs: Vec<[u32; 2]> = Vec::new();
+    let mut br_pair = Vec::with_capacity(br.len());
     for (_, [a, b]) in br {
-        if a != b {
+        if a == b {
+            br_pair.push(u32::MAX);
+        } else {
             let key = [*a.min(b), *a.max(b)];
-            id.entry(key).or_insert_with(|| {
+            let pid = *id.entry(key).or_insert_with(|| {
+                let p = pairs.len() as u32;
                 pairs.push(key);
-                pairs.len() - 1
+                p
             });
+            br_pair.push(pid);
         }
     }
-    (pairs, id)
+    (pairs, br_pair)
 }
 
 /// Each node's lowest-numbered block (`u32::MAX`: in none).
@@ -479,7 +502,7 @@ fn lowest_blocks(nodes: usize, pairs: &[[u32; 2]], block: &[u32]) -> Vec<u32> {
 fn cut(n: &mut Net) -> (usize, Vec<u32>) {
     n.canonical();
     let br = n.branches();
-    let (pairs, id) = distinct_pairs(&br);
+    let (pairs, br_pair) = distinct_pairs(&br);
     let nodes = n.nodes();
     let (block, art) = blocks(nodes, &pairs);
     let lowest = lowest_blocks(nodes, &pairs, &block);
@@ -494,11 +517,11 @@ fn cut(n: &mut Net) -> (usize, Vec<u32>) {
             next - 1
         })
     };
-    for (b, [p, q]) in br {
-        let blk = if p == q {
+    for ((b, [p, q]), pid) in br.into_iter().zip(br_pair) {
+        let blk = if pid == u32::MAX {
             lowest[p as usize]
         } else {
-            block[id[&[p.min(q), p.max(q)]]]
+            block[pid as usize]
         };
         n.set_terminals(b, [at(p, blk), at(q, blk)]);
     }
@@ -625,21 +648,20 @@ fn merges(n: &mut Net) -> usize {
 fn chains(n: &Net, only: &dyn Fn(Br) -> bool) -> (Vec<(Br, [u32; 2])>, Vec<u32>) {
     let br = n.branches();
     let d = n.degrees(&br);
-    let mut at: Vec<Vec<usize>> = vec![Vec::new(); n.nodes()];
-    for (i, (_, [a, b])) in br.iter().enumerate() {
-        at[*a as usize].push(i);
-        if a != b {
-            at[*b as usize].push(i);
-        }
-    }
+    let mut first = vec![u32::MAX; n.nodes()];
     let mut uf: Vec<u32> = (0..br.len() as u32).collect();
-    for v in 0..n.nodes() {
-        if let [i, j] = at[v][..]
-            && d[v] == 2
-            && only(br[i].0)
-            && only(br[j].0)
-        {
-            join(&mut uf, i as u32, j as u32);
+    for (i, &(kind, [a, b])) in br.iter().enumerate() {
+        let iu = i as u32;
+        for v in if a == b { [a, u32::MAX] } else { [a, b] } {
+            if v == u32::MAX || d[v as usize] != 2 {
+                continue;
+            }
+            let slot = &mut first[v as usize];
+            if *slot == u32::MAX {
+                *slot = iu;
+            } else if only(br[*slot as usize].0) && only(kind) {
+                join(&mut uf, *slot, iu);
+            }
         }
     }
     (br, uf)
@@ -648,34 +670,58 @@ fn chains(n: &Net, only: &dyn Fn(Br) -> bool) -> (Vec<(Br, [u32; 2])>, Vec<u32>)
 /// The two ends of a class of branches (each end a terminal appearing
 /// once), or `None` for a loop.
 fn ends(members: &[[u32; 2]]) -> Option<[u32; 2]> {
-    let mut count: HashMap<u32, u32> = HashMap::new();
-    for t in members {
-        for v in t {
-            *count.entry(*v).or_default() += 1;
+    let mut verts: Vec<u32> = Vec::with_capacity(members.len() * 2);
+    for &[a, b] in members {
+        verts.push(a);
+        verts.push(b);
+    }
+    verts.sort_unstable();
+    let mut odd = [0u32; 2];
+    let mut n_odd = 0usize;
+    let mut i = 0;
+    while i < verts.len() {
+        let v = verts[i];
+        let start = i;
+        while i < verts.len() && verts[i] == v {
+            i += 1;
+        }
+        if i - start == 1 {
+            if n_odd == 2 {
+                return None;
+            }
+            odd[n_odd] = v;
+            n_odd += 1;
         }
     }
-    let mut odd: Vec<u32> = count
-        .into_iter()
-        .filter(|x| x.1 == 1)
-        .map(|x| x.0)
-        .collect();
-    odd.sort_unstable();
-    match odd[..] {
-        [a, b] => Some([a, b]),
-        _ => None,
-    }
+    (n_odd == 2).then_some(odd)
 }
 
 /// Branch classes as lists of branch indices, ascending, the classes in
 /// the order of their first branch (so the merged branches, and the
 /// nodal matrix's sums, come out the same every run).
 fn classes(uf: &mut [u32]) -> Vec<Vec<usize>> {
-    let mut by: HashMap<u32, Vec<usize>> = HashMap::new();
+    let mut counts = vec![0u32; uf.len()];
     for i in 0..uf.len() {
-        by.entry(find(uf, i as u32)).or_default().push(i);
+        let r = find(uf, i as u32) as usize;
+        counts[r] += 1;
     }
-    let mut out: Vec<Vec<usize>> = by.into_values().filter(|c| c.len() > 1).collect();
-    out.sort_unstable_by_key(|c| c[0]);
+    let mut gid = vec![u32::MAX; uf.len()];
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    for i in 0..uf.len() {
+        let r = find(uf, i as u32) as usize;
+        if counts[r] <= 1 {
+            continue;
+        }
+        let g = if gid[r] == u32::MAX {
+            let idx = out.len();
+            gid[r] = idx as u32;
+            out.push(Vec::with_capacity(counts[r] as usize));
+            idx
+        } else {
+            gid[r] as usize
+        };
+        out[g].push(i);
+    }
     out
 }
 
@@ -687,11 +733,11 @@ fn series(n: &mut Net) -> (usize, usize) {
     for class in classes(&mut uf) {
         let terms: Vec<[u32; 2]> = class.iter().map(|&i| br[i].1).collect();
         let Some(e) = ends(&terms) else { continue };
-        let mut vals = Vec::new();
+        let mut vals = Vec::with_capacity(class.len());
         for &i in &class {
             if let Br::One(k) = br[i].0 {
                 n.ones[k].live = false;
-                vals.push(n.ones[k].v.clone());
+                vals.push(std::mem::replace(&mut n.ones[k].v, Val::Zero));
             }
         }
         before += vals.len();
@@ -707,26 +753,32 @@ fn series(n: &mut Net) -> (usize, usize) {
 
 /// One-ports on one node pair combined; returns (combined, groups).
 fn parallel(n: &mut Net) -> (usize, usize) {
-    let mut by: HashMap<[u32; 2], Vec<usize>> = HashMap::new();
-    for (k, o) in n.ones.iter().enumerate().filter(|x| x.1.live) {
-        if o.t[0] != o.t[1] {
-            by.entry([o.t[0].min(o.t[1]), o.t[0].max(o.t[1])])
-                .or_default()
-                .push(k);
-        }
-    }
+    let mut pairs: Vec<([u32; 2], usize)> = n
+        .ones
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.live && o.t[0] != o.t[1])
+        .map(|(k, o)| ([o.t[0].min(o.t[1]), o.t[0].max(o.t[1])], k))
+        .collect();
+    pairs.sort_unstable();
     let (mut before, mut after) = (0, 0);
-    let mut groups: Vec<([u32; 2], Vec<usize>)> =
-        by.into_iter().filter(|x| x.1.len() > 1).collect();
-    groups.sort_unstable_by_key(|g| g.0);
-    for (t, ks) in groups {
-        before += ks.len();
+    let mut i = 0;
+    while i < pairs.len() {
+        let t = pairs[i].0;
+        let start = i;
+        while i < pairs.len() && pairs[i].0 == t {
+            i += 1;
+        }
+        if i - start <= 1 {
+            continue;
+        }
+        before += i - start;
         after += 1;
-        let vals = ks
+        let vals = pairs[start..i]
             .iter()
-            .map(|&k| {
+            .map(|&(_, k)| {
                 n.ones[k].live = false;
-                n.ones[k].v.clone()
+                std::mem::replace(&mut n.ones[k].v, Val::Zero)
             })
             .collect();
         n.ones.push(One {
@@ -771,15 +823,23 @@ fn absorb(n: &mut Net) -> (usize, usize) {
         if ones.is_empty() || windings.is_empty() {
             continue;
         }
-        let y = Val::series(ones.iter().map(|&k| n.ones[k].v.clone()).collect());
-        for &k in &ones {
-            n.ones[k].live = false;
-            joins.push(n.ones[k].t);
-        }
+        let y = Val::series(
+            ones.iter()
+                .map(|&k| {
+                    n.ones[k].live = false;
+                    joins.push(n.ones[k].t);
+                    std::mem::replace(&mut n.ones[k].v, Val::Zero)
+                })
+                .collect(),
+        );
         absorbed += ones.len();
-        let share = windings.len() as f64;
-        for (k, side) in windings {
-            n.trs[k].y[side] = Some(Val::Scale(share, Box::new(y.clone())));
+        if let [(k, side)] = windings[..] {
+            n.trs[k].y[side] = Some(y);
+        } else {
+            let share = windings.len() as f64;
+            for (k, side) in windings {
+                n.trs[k].y[side] = Some(Val::Scale(share, Box::new(y.clone())));
+            }
         }
     }
     for [a, b] in joins {
@@ -796,7 +856,7 @@ fn absorb(n: &mut Net) -> (usize, usize) {
 
 /// The kept transformers as two-ports (ratio one: the series of what each
 /// winding absorbed), or the number left unabsorbed.
-fn two_ports(n: &Net) -> Result<Vec<([u32; 4], Val)>, usize> {
+fn two_ports(n: &mut Net) -> Result<Vec<([u32; 4], Val)>, usize> {
     let left = n
         .trs
         .iter()
@@ -806,9 +866,15 @@ fn two_ports(n: &Net) -> Result<Vec<([u32; 4], Val)>, usize> {
         return Err(left);
     }
     Ok(n.trs
-        .iter()
+        .iter_mut()
         .filter(|t| t.live)
-        .map(|t| (t.t, Val::series(t.y.iter().flatten().cloned().collect())))
+        .map(|t| {
+            let ys = [t.y[0].take(), t.y[1].take()]
+                .into_iter()
+                .flatten()
+                .collect();
+            (t.t, Val::series(ys))
+        })
         .collect())
 }
 
@@ -827,7 +893,8 @@ pub fn prepare(x: Input) -> Result<Output, String> {
     series(&mut n);
     parallel(&mut n);
     absorb(&mut n);
-    let twos = two_ports(&n).map_err(|k| format!("{k} section transformers left unabsorbed"))?;
+    let twos =
+        two_ports(&mut n).map_err(|k| format!("{k} section transformers left unabsorbed"))?;
     let alias: Vec<u32> = alias.iter().map(|&v| find(&mut n.uf, v)).collect();
     let (index, unknowns) = grounds::references(&n, &twos);
     let steps = (0..n.posts.len())

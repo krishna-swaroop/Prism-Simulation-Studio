@@ -56,6 +56,8 @@ pub(crate) struct Built {
     pub(crate) loads: Loads,
     /// The setup's variants: each name and its parts ([`variants`]).
     pub(crate) variants: Vec<(String, Loads)>,
+    /// Values assumed of the board geometry/stack, computed before dropping `Board`.
+    pub(crate) assumed: Vec<prism_geometry::gaps::Assumption>,
 }
 
 /// Runs the engine setup `setup` on `bytes`.
@@ -74,9 +76,12 @@ pub(crate) fn solve(
             return Err("setup: no freqs".into());
         }
         ctl.begin(Stage::Board)?;
-        let bundle = EngineBundle::open(bytes).map_err(|e| e.to_string())?;
-        let board = Board::of(&bundle)?;
-        finish(setup, &board, (build(setup, &board, ctl)?, t0), ctl)
+        let built = {
+            let bundle = EngineBundle::open(bytes).map_err(|e| e.to_string())?;
+            let board = Board::of(&bundle)?;
+            build(setup, &board, ctl)?
+        };
+        finish(setup, (built, t0), ctl)
     })
 }
 
@@ -137,14 +142,29 @@ fn with_run<T>(
 fn build(setup: &Setup, board: &Board<'_>, ctl: &Ctl<'_>) -> Result<Built, String> {
     let m = crate::stages::model(setup, board)?;
     ctl.begin(Stage::Layout)?;
-    let (layers, stacks, barrels): Layout =
+    let (layers, stacks, mut barrels): Layout =
         crate::stages::layout(&m, board, (ctl.threads, ctl.budget))?;
     ctl.begin(Stage::Cells)?;
     let window = crate::stages::root_window(board);
     let (cells, mut s) = crate::stages::grid((&layers, &barrels), window, ctl.threads)?;
+    let dropped_barrels = crate::contact::retain_in_cells(&cells, &mut barrels);
+    if dropped_barrels > 0 {
+        ctl.warnings.borrow_mut().push(format!(
+            "cells: {dropped_barrels} via barrel(s) outside the board outline were left out"
+        ));
+    }
+    crate::bem::clear_cache();
     let lookup = |i: usize, j: usize| stacks.get(&(i.min(j), i.max(j))).cloned();
     ctl.begin(Stage::Ports)?;
-    let ports = crate::stages::pad_ports(&m, (&cells, &mut s, &layers), &lookup, &barrels)?;
+    let ports = crate::stages::pad_ports(
+        &m,
+        (&cells, &mut s, &layers),
+        &lookup,
+        &barrels,
+        ctl.threads,
+    )?;
+    // Leaf-level overlap cavities are only used by pathgraph/grouptie during Ports.
+    s.own = Vec::new();
     let mut warn = Vec::new();
     let fitted = Fitted {
         rails: &setup.rails,
@@ -153,6 +173,7 @@ fn build(setup: &Setup, board: &Board<'_>, ctl: &Ctl<'_>) -> Result<Built, Strin
     };
     let loads = crate::stages::loads_of(fitted, board, &ports.names, &mut warn)?;
     let variants = variants(setup, board, &ports.names, &loads)?;
+    let assumed = crate::assumed::values(&board.geometry, m.plating_assumed)?;
     ctl.warnings.borrow_mut().extend(warn);
     Ok(Built {
         m,
@@ -164,6 +185,7 @@ fn build(setup: &Setup, board: &Board<'_>, ctl: &Ctl<'_>) -> Result<Built, Strin
         s,
         loads,
         variants,
+        assumed,
     })
 }
 
@@ -205,64 +227,77 @@ fn leaves_by_level(cells: &crate::cells::Cells) -> [usize; 12] {
 }
 
 /// The circuit, the sweep and the outcome.
-fn finish(
-    setup: &Setup,
-    board: &Board<'_>,
-    (b, t0): (Built, Instant),
-    ctl: &Ctl<'_>,
-) -> Result<Outcome, String> {
+fn finish(setup: &Setup, (b, t0): (Built, Instant), ctl: &Ctl<'_>) -> Result<Outcome, String> {
     let Built {
         m,
         layers,
         stacks,
         ports,
         barrels,
-        cells,
+        mut cells,
         s,
         loads,
         variants,
+        assumed,
     } = b;
-    // the copper is in the cells now: not held through the sweep
-    drop(layers);
+    // the copper and board model are in the cells now: not held through the sweep
+    let validity = validity_hz(&m);
+    drop((layers, m));
     let lookup = |i: usize, j: usize| stacks.get(&(i.min(j), i.max(j))).cloned();
+    // counted before trimming and releasing the model
+    let cell_count = cells.leaves.len();
+    let by_level = leaves_by_level(&cells);
+    let coarse_count = cells.coarse.len();
+    cells.trim_for_circuit();
+    let port_count = ports.posts.len();
+    let barrel_count = barrels.len();
+    let pad_port_steps: std::collections::BTreeMap<String, usize> = ports
+        .names
+        .iter()
+        .cloned()
+        .zip(ports.chains.iter().map(|c| c.0.len()))
+        .collect();
+    let (set_names, var_sets): (Vec<String>, Vec<Loads>) = variants.into_iter().unzip();
+    let sets: Vec<Loads> = std::iter::once(loads).chain(var_sets).collect();
     ctl.begin(Stage::Circuit)?;
-    let c = crate::stages::circuit(
-        (&cells, &s),
-        (&ports.posts, &barrels),
-        ports.chains.clone(),
-        &lookup,
-        (None, &loads.loaded()),
-    )?;
-    // counted before the sweep releases the model
-    let counts = Counts {
-        unknowns: c.unknowns(),
-        cells: cells.leaves.len(),
-        leaves_with_metal_by_level: leaves_by_level(&cells),
-        coarse: cells.coarse.len(),
-        via_groups: c.via_groups(),
-        shunts: s.shunts.len(),
-        ports: ports.posts.len(),
-        barrels: barrels.len(),
-        pad_port_steps: ports
-            .names
-            .iter()
-            .cloned()
-            .zip(ports.chains.iter().map(|c| c.0.len()))
-            .collect(),
-    };
-    ctl.begin(Stage::Sweep)?;
-    let tick = ticker(ctl.obs);
-    let (set_names, sets): (Vec<String>, Vec<Loads>) = variants.into_iter().unzip();
-    let sets: Vec<Loads> = std::iter::once(loads).chain(sets).collect();
-    let (freqs, mut z) = crate::sweep::swept(
-        (&setup.freqs, setup.resolve),
-        &c,
-        (cells, s),
-        (&ports.posts, &barrels),
-        &ports.chains,
-        &lookup,
-        (&sets, &tick, (ctl.threads, ctl.budget)),
-    )?;
+    let (counts, freqs, mut z) =
+        sim_numerics::sparse::with_pool(ctl.threads, || -> Result<_, String> {
+            let c = crate::stages::circuit(
+                (&cells, &s),
+                (&ports.posts, &barrels),
+                ports.chains.clone(),
+                &lookup,
+                (None, &sets[0].loaded()),
+            )?;
+            let counts = Counts {
+                unknowns: c.unknowns(),
+                cells: cell_count,
+                leaves_with_metal_by_level: by_level,
+                coarse: coarse_count,
+                via_groups: c.via_groups(),
+                shunts: s.shunts.len(),
+                ports: port_count,
+                barrels: barrel_count,
+                pad_port_steps,
+            };
+            ctl.begin(Stage::Sweep)?;
+            let tick = ticker(ctl.obs);
+            let mut sweep_warnings = Vec::new();
+            let (freqs, z) = crate::sweep::swept(
+                (&setup.freqs, setup.resolve),
+                c,
+                (cells, s),
+                (&ports.posts, &barrels),
+                &ports.chains,
+                &lookup,
+                (
+                    (&sets, &tick, (ctl.threads, ctl.budget)),
+                    &mut sweep_warnings,
+                ),
+            )?;
+            ctl.warnings.borrow_mut().extend(sweep_warnings);
+            Ok((counts, freqs, z))
+        })?;
     let kept: Vec<&str> = sets[0]
         .open()
         .iter()
@@ -280,9 +315,9 @@ fn finish(
         z,
         counts,
         seconds: t0.elapsed().as_secs_f64(),
-        assumed: crate::assumed::values(&board.geometry, m.plating_assumed)?,
+        assumed,
         warnings: ctl.warnings.borrow().clone(),
-        validity_hz: validity_hz(&m),
+        validity_hz: validity,
         variants,
     })
 }

@@ -57,8 +57,8 @@ impl Pieces {
     /// Joins what a DC path on `terms` holds at one voltage. Returns
     /// whether the path still ties three or more pieces, to be seen again
     /// once others have joined.
-    fn hold(&mut self, terms: &[(u32, f64)]) -> bool {
-        let mut on: Vec<(u32, f64)> = Vec::with_capacity(terms.len());
+    fn hold(&mut self, terms: &[(u32, f64)], on: &mut Vec<(u32, f64)>) -> bool {
+        on.clear();
         for &(n, s) in terms {
             let p = self.find(n);
             match on.iter_mut().find(|x| x.0 == p) {
@@ -111,13 +111,26 @@ pub(crate) fn pieces(
         Kind::Shunt { .. } => false,
         _ => true,
     };
-    let paths = branches.iter().filter(|b| conducts(&b.1));
-    let mut rest: Vec<&[(u32, f64)]> = vias.to_vec();
-    rest.extend(paths.map(|b| b.0.as_slice()));
+    let mut rest: Vec<&[(u32, f64)]> = Vec::new();
+    let mut on: Vec<(u32, f64)> = Vec::with_capacity(8);
+    for t in vias.iter().copied().chain(
+        branches
+            .iter()
+            .filter(|b| conducts(&b.1))
+            .map(|b| b.0.as_slice()),
+    ) {
+        if let [(a, sa), (b, sb)] = *t
+            && sa == -sb
+        {
+            p.join(a, b);
+        } else if p.hold(t, &mut on) {
+            rest.push(t);
+        }
+    }
     // each pass joins more, until the paths left tie nothing further
     loop {
         let before = rest.len();
-        rest.retain(|t| p.hold(t));
+        rest.retain(|t| p.hold(t, &mut on));
         if rest.len() == before {
             break;
         }
