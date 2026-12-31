@@ -105,7 +105,8 @@ pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
         .with_slots(&slots, slot_terms)
         .with_rims(rim_terms);
     let z = sys.sweep(&columns, freqs, s.threads).map_err(text)?;
-    let z = from_pads(m, z, (freqs, s.threads))?;
+    let every: Vec<usize> = (0..m.chains.len()).collect();
+    let z = from_pads(m, (z, &every), (freqs, s.threads))?;
     Ok(Outcome {
         parts: m.parts.iter().map(|p| p.0.clone()).collect(),
         z,
@@ -121,10 +122,15 @@ pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
 /// The chains' matrix with what lies above the first plane, by part.
 fn from_pads(
     m: &Model,
-    z: Vec<CMatrix>,
+    (z, kept): (Vec<CMatrix>, &[usize]),
     (freqs, threads): (&[f64], usize),
 ) -> Result<Vec<CMatrix>, String> {
-    let nodes: Vec<Vec<usize>> = m.parts.iter().map(|p| p.1.clone()).collect();
+    let row = |c: &usize| kept.iter().position(|k| k == c);
+    let nodes: Vec<Vec<usize>> = m
+        .parts
+        .iter()
+        .map(|p| p.1.iter().filter_map(row).collect())
+        .collect();
     let paths: Vec<_> = m.zones.iter().map(|z| &z.path).collect();
     let above = solve_all(&paths, threads)?;
     z.into_iter()
@@ -132,12 +138,16 @@ fn from_pads(
         .map(|(mut z, f)| {
             let wall = wall_impedance(PLATING_M, COPPER_SIGMA, std::f64::consts::TAU * f);
             for (c, squares) in port_walls(m).into_iter().enumerate() {
+                let Some(c) = row(&c) else { continue };
                 z.set(c, c, z.get(c, c) + wall * squares);
             }
             for (zone, p) in m.zones.iter().zip(&above) {
                 let own = p.at(std::f64::consts::TAU * f);
-                for (i, &a) in zone.chains.iter().enumerate() {
-                    for (j, &b) in zone.chains.iter().enumerate() {
+                for (i, a) in zone.chains.iter().enumerate() {
+                    for (j, b) in zone.chains.iter().enumerate() {
+                        let (Some(a), Some(b)) = (row(a), row(b)) else {
+                            continue;
+                        };
                         z.set(a, b, z.get(a, b) + own[i * p.n + j]);
                     }
                 }
@@ -306,7 +316,14 @@ pub fn answer(
 /// The circuit's answer at every frequency. Above `top` (Hz) its foils are too
 /// coarse for how current crowds: the loops keep their inductance, and their
 /// resistance grows as the skin gets thinner.
-fn alone(copper: &Circuit, slow: &Slow, (top, freqs): (f64, &[f64])) -> Result<Outcome, String> {
+///
+/// # Errors
+/// Nets that nowhere face.
+pub fn alone(
+    copper: &Circuit,
+    slow: &Slow,
+    (top, freqs): (f64, &[f64]),
+) -> Result<Outcome, String> {
     use std::f64::consts::TAU;
     let one = |&f: &f64| -> Result<CMatrix, String> {
         let common = copper.common(TAU * f).ok_or("the nets nowhere face")?;
@@ -324,7 +341,7 @@ fn alone(copper: &Circuit, slow: &Slow, (top, freqs): (f64, &[f64])) -> Result<O
         top / 1e6
     );
     Ok(Outcome {
-        parts: Vec::new(),
+        parts: (0..slow.parts()).map(|k| k.to_string()).collect(),
         z: freqs.iter().map(one).collect::<Result<_, _>>()?,
         unknowns: slow.branches,
         elements: slow.branches,
@@ -536,14 +553,30 @@ fn solve_sheet(
         };
         (c, strip)
     });
-    let op = sys.operator(&barrels, (columns, &strips.collect()))?;
+    // the lanes of a part's pads are at one voltage
+    let ties: Vec<Vec<usize>> = m
+        .parts
+        .iter()
+        .map(|p| {
+            p.1.iter()
+                .copied()
+                .filter(|c| m.strips.contains_key(c))
+                .collect()
+        })
+        .collect();
+    let tied: std::collections::BTreeSet<usize> = ties
+        .iter()
+        .flat_map(|t| t.iter().skip(1).copied())
+        .collect();
+    let kept: Vec<usize> = (0..m.chains.len()).filter(|c| !tied.contains(c)).collect();
+    let op = sys.operator(&barrels, (columns, &strips.collect(), &ties))?;
     tell(&format!("{} entries", op.pattern.nnz_lower()));
     let z = op.sweep(freqs)?;
     tell("solved");
     let facing = facing(m, &layers, (&plan, &missing));
     let out = Outcome {
         parts: m.parts.iter().map(|p| p.0.clone()).collect(),
-        z: from_pads(m, z, (freqs, threads))?,
+        z: from_pads(m, (z, &kept), (freqs, threads))?,
         unknowns: sys.n(),
         elements: plan.t.len(),
         left_open: 0,

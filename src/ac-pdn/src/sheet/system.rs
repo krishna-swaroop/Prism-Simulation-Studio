@@ -24,6 +24,10 @@ use std::sync::Arc;
 /// A sparse column: `(unknown, value)`.
 pub type Column = Vec<(usize, f64)>;
 
+/// Squares of plating between ports that are tied: next to nothing, for the
+/// factorization to stand on.
+const TIE: f64 = 0.01;
+
 /// Edge unknowns one group of openings may have to be solved on its own, all
 /// with all; larger ones go into the sparse system.
 const ALONE: usize = 3000;
@@ -668,7 +672,7 @@ impl<'a> System<'a> {
     pub fn operator<'b>(
         &'b self,
         barrels: &[Barrel],
-        (mut ports, strips): (Vec<Column>, &BTreeMap<usize, Strip>),
+        (mut ports, strips, ties): (Vec<Column>, &BTreeMap<usize, Strip>, &[Vec<usize>]),
     ) -> Result<Operator<'b>, String> {
         let strips: BTreeMap<usize, (usize, Vec<(On, f64)>)> = strips
             .iter()
@@ -766,6 +770,28 @@ impl<'a> System<'a> {
             );
             add(Weight::Thin, i, b.more);
         }
+        // ports at one voltage: the first is left, and how much of its current
+        // each other takes is an unknown
+        let mut gone = vec![false; ports.len()];
+        for tie in ties {
+            let Some((&first, others)) = tie.split_first() else {
+                continue;
+            };
+            for &k in others {
+                gone[k] = true;
+                let i = n as u32;
+                n += 1;
+                let own = ports[k].iter().copied();
+                let less = ports[first].iter().map(|&(f, v)| (f, -v));
+                for (f, v) in own.chain(less) {
+                    raw.entry(Weight::One).or_default().push((f as u32, i, v));
+                }
+                let little = Weight::Barrel((crate::policy::PLATING_M * 1e9).round() as u32);
+                raw.entry(little).or_default().push((i, i, TIE));
+            }
+        }
+        let mut gone = gone.into_iter();
+        ports.retain(|_| !gone.next().unwrap_or(false));
         tell("together");
         let raw: Vec<(Weight, Vec<(u32, u32, f64)>)> = raw.into_iter().collect();
         let places: Vec<&[(u32, u32, f64)]> = raw.iter().map(|r| &r.1[..]).collect();

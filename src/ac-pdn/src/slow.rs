@@ -138,7 +138,12 @@ impl Slow {
         };
         let elements: Vec<_> = circuit.links.iter().map(|l| l.element).collect();
         let flux = Flux::new(&elements, threads)?;
-        tell("flux");
+        let (near, far) = flux.seen();
+        let n = elements.len();
+        tell(&format!("{n} branches, {near} near pairs, {far} far boxes"));
+        if std::env::var_os("SIZES").is_some() {
+            return Err("sizes only".into());
+        }
         // one node of each piece of copper has no equation
         let piece = circuit.pieces();
         let mut n = 0;
@@ -171,13 +176,14 @@ impl Slow {
             steady: (&steady, &flux.times(&steady, p)),
         };
         let every: Vec<usize> = (0..p).collect();
+        let mut known = Known::default();
         for at in AT {
             let w = at * top;
             let fixed = Fixed::new((circuit, &row), &symbolic, |l| {
                 alone(&circuit.links[l], w) + Complex64::new(0.0, BESIDE * w * own[l])
             })?;
             for some in every.chunks(TOGETHER) {
-                let (found, steps, left) = with.solve(&fixed, w, some)?;
+                let (found, steps, left) = with.solve(&fixed, (w, &known), some)?;
                 if left > CLOSE {
                     let f = w / std::f64::consts::TAU;
                     return Err(format!(
@@ -193,8 +199,9 @@ impl Slow {
                     flows.push(x.iter().map(|v| v.im).collect());
                 }
             }
+            flows = apart(flows);
+            known = Known::new(&flows, &flux);
         }
-        let flows = apart(flows);
         let width = p + flows.len();
         let m = circuit.links.len();
         let mut all = vec![0.0; m * width];
@@ -231,6 +238,12 @@ impl Slow {
             width,
             branches: m,
         })
+    }
+
+    /// How many parts there are.
+    #[must_use]
+    pub fn parts(&self) -> usize {
+        self.parts
     }
 
     /// The parts' matrix at `w` (rad/s), without the voltage all have in
@@ -327,7 +340,7 @@ impl Loaded<'_> {
     fn solve(
         &self,
         fixed: &Fixed,
-        w: f64,
+        (w, known): (f64, &Known),
         some: &[usize],
     ) -> Result<(Vec<Vec<Complex64>>, usize, f64), String> {
         let (q, p) = (some.len(), self.circuit.parts.len());
@@ -339,8 +352,16 @@ impl Loaded<'_> {
                 side.push(-(z * i + Complex64::new(0.0, w * v)));
             }
         }
+        let size: Vec<f64> = {
+            let first = fixed.least(&side, q)?;
+            (0..q).map(|k| norm(&column(&first, k, q))).collect()
+        };
+        // what the flows found so far tell of it
+        let guess = known.best((self.circuit, w), &mut side, q)?;
         let first = fixed.least(&side, q)?;
-        let mut each: Vec<Steps> = (0..q).map(|k| Steps::new(column(&first, k, q))).collect();
+        let mut each: Vec<Steps> = (0..q)
+            .map(|k| Steps::new(column(&first, k, q), size[k]))
+            .collect();
         let mut done = 0;
         while done < STEPS && each.iter().any(|s| s.left > CLOSE) {
             let mut x = vec![ZERO; first.len()];
@@ -359,7 +380,86 @@ impl Loaded<'_> {
             done += 1;
         }
         let left = each.iter().map(|s| s.left).fold(0.0, f64::max);
-        Ok((each.iter().map(Steps::answer).collect(), done, left))
+        let mut found: Vec<Vec<Complex64>> = each.iter().map(Steps::answer).collect();
+        for (k, x) in found.iter_mut().enumerate() {
+            let more = guess.iter().skip(k).step_by(q);
+            x.iter_mut().zip(more).for_each(|(x, g)| *x += g);
+        }
+        Ok((found, done, left))
+    }
+}
+
+/// Flows found so far, at right angles, and what flux they drive: an
+/// element's side by side.
+#[derive(Default)]
+struct Known {
+    width: usize,
+    flows: Vec<f64>,
+    driven: Vec<f64>,
+}
+
+impl Known {
+    fn new(all: &[Vec<f64>], flux: &Flux) -> Self {
+        let width = all.len();
+        let m = all.first().map_or(0, Vec::len);
+        let mut flows = vec![0.0; m * width];
+        for (l, to) in flows.chunks_mut(width.max(1)).enumerate() {
+            to.iter_mut().zip(all).for_each(|(t, f)| *t = f[l]);
+        }
+        Self {
+            width,
+            driven: flux.times(&flows, width),
+            flows,
+        }
+    }
+
+    /// The best answer to `side` among these flows, `q` patterns; what it
+    /// answers is taken off `side`.
+    fn best(
+        &self,
+        (circuit, w): (&Circuit, f64),
+        side: &mut [Complex64],
+        q: usize,
+    ) -> Result<Vec<Complex64>, String> {
+        let n = self.width;
+        let mut out = vec![ZERO; side.len()];
+        if n == 0 {
+            return Ok(out);
+        }
+        let size = n.max(q);
+        let row = |all: &'_ [f64], l: usize| -> Vec<f64> { all[l * n..(l + 1) * n].to_vec() };
+        let full = |l: usize, link: &Link| -> Vec<Complex64> {
+            let z = alone(link, w);
+            let both = row(&self.flows, l).into_iter().zip(row(&self.driven, l));
+            both.map(|(i, v)| z * i + Complex64::new(0.0, w * v))
+                .collect()
+        };
+        let mut a = CMatrix::from_fn(size, |i, j| {
+            Complex64::new(f64::from(u8::from(i == j && i >= n)), 0.0)
+        });
+        let mut b = CMatrix::from_fn(size, |_, _| ZERO);
+        for (l, link) in circuit.links.iter().enumerate() {
+            let (i, v) = (row(&self.flows, l), full(l, link));
+            for x in 0..n {
+                for y in 0..n {
+                    a.set(x, y, a.get(x, y) + v[y] * i[x]);
+                }
+                for k in 0..q {
+                    b.set(x, k, b.get(x, k) + side[l * q + k] * i[x]);
+                }
+            }
+        }
+        let c = a.solve(&b).map_err(text)?;
+        for (l, link) in circuit.links.iter().enumerate() {
+            let (i, v) = (row(&self.flows, l), full(l, link));
+            for k in 0..q {
+                for x in 0..n {
+                    out[l * q + k] += c.get(x, k) * i[x];
+                    side[l * q + k] -= c.get(x, k) * v[x];
+                }
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -374,13 +474,14 @@ struct Steps {
     upper: Vec<Vec<Complex64>>,
     turns: Vec<(f64, Complex64)>,
     side: Vec<Complex64>,
-    /// The residual over the first one.
+    /// The residual over the whole answer's first one, `size`.
     left: f64,
     size: f64,
 }
 
 impl Steps {
-    fn new(mut first: Vec<Complex64>) -> Self {
+    /// For a residual `first` where the whole answer's was `whole`.
+    fn new(mut first: Vec<Complex64>, whole: f64) -> Self {
         let size = norm(&first);
         if size > 0.0 {
             first.iter_mut().for_each(|v| *v /= size);
@@ -390,8 +491,8 @@ impl Steps {
             upper: Vec::new(),
             turns: Vec::new(),
             side: vec![Complex64::new(size, 0.0)],
-            left: if size > 0.0 { 1.0 } else { 0.0 },
-            size,
+            left: if size > 0.0 { size / whole } else { 0.0 },
+            size: whole,
         }
     }
 

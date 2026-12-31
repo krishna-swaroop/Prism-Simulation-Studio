@@ -1,7 +1,7 @@
 //! `answer BUNDLE RAIL REFERENCE PARTS FREQS_HZ [OUT]`: the impedance between a
 //! rail's parts from direct current up. `FREQS_HZ` is a list or
 //! `from:to:count` (log); `WINDOW_MM=x0,y0,x1,y1` takes the circuit's copper
-//! inside alone.
+//! inside alone, `CIRCUIT=1` asks no fields.
 #![allow(clippy::print_stdout, reason = "a command line tool")]
 
 use std::io::Write;
@@ -37,7 +37,15 @@ fn main() -> Result<(), String> {
     let settings = (ac_pdn::sheet::plan::Sizes::default(), 4e-3, threads.min(6));
     let t = std::time::Instant::now();
     let nets = (rail.as_str(), reference.as_str());
-    let r = ac_pdn::rail::answer(&bytes, (nets, &parts), settings, (area, &freqs))?;
+    let r = if std::env::var_os("CIRCUIT").is_some() {
+        let copper = ac_pdn::steady::circuit(&bytes, nets, &parts, area)?;
+        let copper = copper.ok_or("no copper joins the parts")?;
+        let top = std::f64::consts::TAU * copper.top();
+        let slow = ac_pdn::slow::Slow::new(&copper, top, settings.2)?;
+        ac_pdn::rail::alone(&copper, &slow, (copper.top(), &freqs))?
+    } else {
+        ac_pdn::rail::answer(&bytes, (nets, &parts), settings, (area, &freqs))?
+    };
     println!("{:?} in {:.1} s", r.parts, t.elapsed().as_secs_f64());
     if let Some(gap) = r.gap {
         println!("the halves differ by {:.1} %", 100.0 * gap);

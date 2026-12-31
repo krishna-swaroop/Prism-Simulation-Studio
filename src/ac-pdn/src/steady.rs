@@ -30,7 +30,7 @@ mod barrels;
 
 /// Smallest cell, at the parts' pads (m), and halvings from the largest.
 const FINEST: f64 = 0.1e-3;
-const LEVELS: u8 = 3;
+const LEVELS: u8 = 4;
 /// A cell may be as wide as this share of its way to the nearest pad.
 const GROWS: f64 = 0.3;
 /// The same for a cell at a barrel, which current goes round.
@@ -195,7 +195,7 @@ pub fn circuit(
         })
     };
     // the pads of each part, on the one net and on the other
-    let mut boxes: Vec<Rect> = Vec::new();
+    let mut boxes: Vec<(usize, usize, Rect)> = Vec::new();
     let mut found: Vec<[BTreeMap<String, Site>; 2]> =
         parts.iter().map(|_| Default::default()).collect();
     let lowest = model.conductors.iter().skip(1).last().map(|c| &c.key);
@@ -210,7 +210,6 @@ pub fn circuit(
             };
             let Some(n) = mine(key) else { continue };
             let b = c.bounds;
-            boxes.push(b);
             let middle = [
                 0.5 * (b.min_x + b.max_x) / NM,
                 0.5 * (b.min_y + b.max_y) / NM,
@@ -221,6 +220,7 @@ pub fn circuit(
                 0.5 * (b.max_y - b.min_y) / NM,
             ];
             let side = usize::from(plane.net_key != nets.0);
+            boxes.push((n, side, b));
             // of a drilled pad the first slice
             found[n][side].entry(key.clone()).or_insert(Site {
                 middle,
@@ -233,6 +233,10 @@ pub fn circuit(
         .barrels
         .iter()
         .filter_map(|b| Some(b.wall.as_ref()?.bounds))
+        .collect();
+    let boxes: Vec<(Rect, f64)> = boxes
+        .into_iter()
+        .map(|(n, side, b)| (b, finest(found[n][side].len())))
         .collect();
     let mesh = cut(&model, &boxes, &walls)?;
     tell(t0, "mesh");
@@ -326,8 +330,18 @@ fn facing(
     areas.into_iter().map(one).collect()
 }
 
+/// The smallest cell (m) at each of a part's `pads` pads on a net: of many
+/// each has little of the current, and its own surroundings count for less.
+fn finest(pads: usize) -> f64 {
+    match pads {
+        0..4 => FINEST,
+        4..16 => 2.0 * FINEST,
+        _ => 4.0 * FINEST,
+    }
+}
+
 /// The mesh, fine at the parts' pads and wider away from them.
-fn cut(model: &BoardModel, boxes: &[Rect], walls: &[Rect]) -> Result<Mesh, String> {
+fn cut(model: &BoardModel, boxes: &[(Rect, f64)], walls: &[Rect]) -> Result<Mesh, String> {
     let base = FINEST * f64::from(1_u32 << LEVELS);
     let area: f64 = model.planes.iter().map(|p| p.bounds.area() / NM / NM).sum();
     let options = MeshOptions {
@@ -340,17 +354,16 @@ fn cut(model: &BoardModel, boxes: &[Rect], walls: &[Rect]) -> Result<Mesh, Strin
     let (grid, _, _) = shared_grid(model, &options).map_err(text)?;
     let splits = |level: u8, cell: [i64; 2]| {
         let r = cell_rect(&grid, level, cell);
-        let away = boxes
-            .iter()
-            .map(|b| peec_loop::region::gap(b, &r))
-            .fold(f64::INFINITY, f64::min);
         let wide = r.max_x - r.min_x;
         if level >= LEVELS || wide <= FINEST * NM {
             return false;
         }
-        let at_wall = || walls.iter().any(|w| peec_loop::region::gap(w, &r) <= 0.0);
-        let away = away.max(FINEST * NM);
-        wide > GROWS * away || (wide > ROUND * away && at_wall())
+        let at_wall = walls.iter().any(|w| peec_loop::region::gap(w, &r) <= 0.0);
+        let grows = if at_wall { ROUND } else { GROWS };
+        boxes.iter().any(|(b, finest)| {
+            let away = peec_loop::region::gap(b, &r).max(finest * NM);
+            wide > finest * NM && wide > grows * away
+        })
     };
     let mut refined = Refinement::default();
     for (p, plane) in model.planes.iter().enumerate() {
@@ -456,6 +469,8 @@ const LIFT: f64 = 5e-6;
 /// Ends no farther to one side of each other than this (m) are taken as
 /// opposite.
 const ASIDE: f64 = 1e-6;
+/// Nor do those that lie less to one side than this share of their distance.
+const BESIDE: f64 = 0.02;
 
 impl Circuit {
     /// A sheet from `node` along axis `o`, from `from` to `to` (m) there,
@@ -515,6 +530,9 @@ impl Circuit {
             return Ok(());
         };
         let c = 1 - o;
+        if (to[o] - from[o]).abs() < BESIDE * bar.extent(c) {
+            return Ok(());
+        }
         let place = (
             0.5 * (from[c] + to[c]),
             bar.extent(c).max(ASIDE),
@@ -627,12 +645,14 @@ impl Circuit {
                     *best = (near, u, x[o]);
                 }
             }
+            // side by side they are as wide as the pad
+            let wide = 2.0 * pad.site.half[o] / rows.len() as f64;
             for &(near, u, y) in rows.values() {
                 let near = near.max(0.1 * FINEST);
                 let from = middle - way * near;
                 let (mut min, mut max) = ([0.0, 0.0, z], [0.0, 0.0, z]);
                 (min[c], max[c]) = (from.min(middle), from.max(middle));
-                (min[o], max[o]) = (y - 0.5 * FINEST, y + 0.5 * FINEST);
+                (min[o], max[o]) = (y - 0.5 * wide, y + 0.5 * wide);
                 let axis = [Axis::X, Axis::Y][c];
                 let (a, b) = (u as usize, hub);
                 // along the positive axis
@@ -640,7 +660,7 @@ impl Circuit {
                 self.links.push(Link {
                     a,
                     b,
-                    r: SOLDER / (COPPER_SIGMA * COPPER_THICKNESS) * near / FINEST,
+                    r: SOLDER / (COPPER_SIGMA * COPPER_THICKNESS) * near / wide,
                     element: Some(Bar::new(min, max, axis).map_err(text)?.into()),
                     skin: None,
                 });

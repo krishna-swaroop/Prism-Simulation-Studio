@@ -116,15 +116,35 @@ impl Circuit {
                 Some((z, (0..model.planes.len()).filter(on).collect()))
             })
             .collect();
+        // the copper each strip meets, layer by layer; strips that meet the
+        // same are one
+        let mut groups: Vec<(Vec<Option<usize>>, Vec<[f64; 2]>)> = Vec::new();
         for k in 0..STRIPS {
             let (s, c) = (TAU * (k as f64 + 0.5) / STRIPS as f64).sin_cos();
             let on_wall = [centre[0] + drill * c, centre[1] + drill * s];
             let at = [centre[0] / NM + mid * c, centre[1] / NM + mid * s];
+            let meets: Vec<Option<usize>> = layers
+                .iter()
+                .map(|(_, planes)| places.nearest(planes, on_wall))
+                .collect();
+            match groups.iter_mut().find(|g| g.0 == meets) {
+                Some(g) => g.1.push(at),
+                None => groups.push((meets, vec![at])),
+            }
+        }
+        for (meets, strips) in groups {
+            let n = strips.len() as f64;
+            let at = [0, 1].map(|k| strips.iter().map(|s| s[k]).sum::<f64>() / n);
+            // a square as far from itself as the strips are from each other:
+            // along the arc, and the whole ring at last
+            let half = if strips.len() == STRIPS {
+                0.8472 * mid
+            } else {
+                half * n
+            };
             let mut above: Option<(usize, f64)> = None;
-            for (z, planes) in &layers {
-                let Some(f) = places.nearest(planes, on_wall) else {
-                    continue;
-                };
+            for ((z, _), f) in layers.iter().zip(meets) {
+                let Some(f) = f else { continue };
                 let copper = places.mesh.unknown_of[f] as usize;
                 let from = places.mesh.fragments[f].point_m;
                 let node = self.leads(copper, (from, at), (*z, 2.0 * half))?;
@@ -136,7 +156,7 @@ impl Circuit {
                     self.links.push(Link {
                         a,
                         b,
-                        r: rho * (top - z).abs() / area,
+                        r: rho * (top - z).abs() / (n * area),
                         element: Some(Bar::new(min, max, Axis::Z).map_err(text)?.into()),
                         skin: Some(Inner {
                             skin: Skin::wall(t, rho),
