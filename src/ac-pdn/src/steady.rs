@@ -58,6 +58,9 @@ pub struct Inner {
     /// a metre: half for a sheet at mid-height, a third for a tube of even
     /// current.
     pub counted: f64,
+    /// A part's metal lies on its upper face: current has that for nothing
+    /// until it keeps to the lower one.
+    pub covered: bool,
 }
 
 impl Inner {
@@ -67,7 +70,14 @@ impl Inner {
     /// whatever field there is on either face.
     #[must_use]
     pub fn factor(&self, w: f64) -> Complex64 {
-        self.skin.factor(w) - Complex64::new(0.0, w * self.skin.tau() * self.counted)
+        let (one, flux) = (self.skin.factor(w), w * self.skin.tau());
+        // `τ tanh τ` for `τ coth τ`
+        let one = if self.covered {
+            Complex64::new(0.0, flux) / one
+        } else {
+            one
+        };
+        one - Complex64::new(0.0, flux * self.counted)
     }
 }
 
@@ -317,6 +327,7 @@ fn joined(
                 element: b.element,
                 skin: net.skins[k].map(|skin| Inner {
                     skin,
+                    covered: false,
                     counted: match net.origins[k] {
                         dcmesh::Origin::Barrel { .. } => 1.0 / 3.0,
                         _ => 0.5,
@@ -445,12 +456,11 @@ impl Circuit {
         let mut out = Vec::new();
         for l in self.links.drain(..) {
             let flat = |e: &Bar| e.axis() != Axis::Z;
-            let (Some(Element::Bar(b)), Some(inner)) = (
-                l.element
-                    .as_ref()
-                    .filter(|e| matches!(e, Element::Bar(b) if flat(b))),
-                l.skin,
-            ) else {
+            let bar = l
+                .element
+                .filter(|e| matches!(e, Element::Bar(b) if flat(b)));
+            let foil = l.skin.filter(|s| !s.covered);
+            let (Some(Element::Bar(b)), Some(inner)) = (bar, foil) else {
                 out.push(l);
                 continue;
             };
@@ -470,6 +480,7 @@ impl Circuit {
                     skin: Some(Inner {
                         skin: Skin::sheet(t / n as f64, n as f64 / (COPPER_SIGMA * t)),
                         counted: 0.5,
+                        covered: false,
                     }),
                 });
             }
@@ -497,10 +508,12 @@ impl Circuit {
         for pad in pads.iter().flatten() {
             let on: BTreeSet<usize> = pad.spread.iter().map(|s| s.0 as usize).collect();
             let within = |l: &&mut Link| on.contains(&l.a) && on.contains(&l.b);
-            self.links
-                .iter_mut()
-                .filter(within)
-                .for_each(|l| (l.r, l.skin) = (l.r * SOLDER, None));
+            for l in self.links.iter_mut().filter(within) {
+                match &mut l.skin {
+                    Some(skin) => skin.covered = true,
+                    None => l.r *= SOLDER,
+                }
+            }
         }
         for (i, j) in pairs(pads) {
             self.bridge((&pads[0][i], &pads[1][j]), hubs)?;

@@ -67,7 +67,7 @@ fn main() -> Result<(), String> {
             let t = std::time::Instant::now();
             let copper = ac_pdn::steady::circuit(&bytes, (rail, reference), &parts, area)?;
             let copper = copper.ok_or("no direct current between the parts")?;
-            let top = std::f64::consts::TAU * ac_pdn::rail::meeting(&m)?;
+            let top = std::f64::consts::TAU * ac_pdn::rail::meeting(&m)?[1];
             let slow = ac_pdn::slow::Slow::new(&copper, top, threads)?;
             println!(
                 "low frequency on {} branches in {:.2} s",
@@ -101,6 +101,9 @@ fn main() -> Result<(), String> {
         r.worst_circle,
         t0.elapsed().as_secs_f64()
     );
+    if let Some(gap) = r.gap {
+        println!("the halves differ by {:.1} %", 100.0 * gap);
+    }
     if r.left_open > 0 {
         println!("left open: {} openings", r.left_open);
     }

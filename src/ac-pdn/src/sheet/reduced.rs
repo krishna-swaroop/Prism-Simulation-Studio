@@ -40,11 +40,17 @@ impl Space {
     /// Takes in the fields `x`, column-major `n × columns`.
     fn add(&mut self, x: &[Complex64], n: usize, threads: usize) {
         let columns = x.len() / n;
+        // what all ports have in common is far larger than what differs from
+        // one to the next, which is what a loop between two is made of
+        let of = |j: usize, i: usize| match j {
+            0 => x[i],
+            _ => x[j * n + i] - x[(j - 1) * n + i],
+        };
         for (first, basis) in &mut self.kinds {
             let rows = basis.nrows();
             // the real and the imaginary part of each
             let mut new = Mat::from_fn(rows, 2 * columns, |i, j| {
-                let v = x[j / 2 * n + *first + i];
+                let v = of(j / 2, *first + i);
                 if j % 2 == 0 { v.re } else { v.im }
             });
             let size: Vec<f64> = (0..2 * columns).map(|j| new.col(j).norm_l2()).collect();
@@ -473,13 +479,21 @@ impl Small {
     }
 }
 
-/// The largest difference of two port matrices over the entry's own scale.
+/// The largest difference of two port matrices over the entry's own scale:
+/// of the first port, and of what each has besides the one before it.
 pub(super) fn apart(a: &CMatrix, b: &CMatrix, n: usize) -> f64 {
+    let own = |z: &CMatrix, i: usize, j: usize| {
+        let row = |i: usize| match j {
+            0 => z.get(i, 0),
+            _ => z.get(i, j) - z.get(i, j - 1),
+        };
+        if i == 0 { row(0) } else { row(i) - row(i - 1) }
+    };
     let mut worst: f64 = 0.0;
     for i in 0..n {
         for j in 0..n {
-            let scale = (a.get(i, i).norm() * a.get(j, j).norm()).sqrt();
-            worst = worst.max((a.get(i, j) - b.get(i, j)).norm() / scale);
+            let scale = (own(a, i, i).norm() * own(a, j, j).norm()).sqrt();
+            worst = worst.max((own(a, i, j) - own(b, i, j)).norm() / scale);
         }
     }
     worst

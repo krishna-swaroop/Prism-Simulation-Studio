@@ -61,7 +61,7 @@ fn from_dc(name: &str, parts: &[&str], freqs: &[f64]) -> Result<Outcome, String>
     let copper = ac_pdn::steady::circuit(&bytes, ("VDD", "GND"), &names, None)?;
     let copper = copper.ok_or("no way")?;
     let m = board(name, parts)?;
-    let slow = ac_pdn::slow::Slow::new(&copper, TAU * meeting(&m)?, 2)?;
+    let slow = ac_pdn::slow::Slow::new(&copper, TAU * meeting(&m)?[1], 2)?;
     run_from_dc(&m, (sizes, 4e-3, 2), (&slow, freqs))
 }
 

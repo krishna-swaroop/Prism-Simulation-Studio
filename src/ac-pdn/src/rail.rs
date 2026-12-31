@@ -42,6 +42,9 @@ pub struct Outcome {
     pub left_open: usize,
     /// Worst share of a port or barrel circle that bounds its gap (1: all).
     pub worst_circle: f64,
+    /// Largest difference of a loop between two parts as the circuit and the
+    /// fields have it, where both hold; none if only one was asked.
+    pub gap: Option<f64>,
 }
 
 /// The impedance of `m` between its parts at `freqs`.
@@ -106,6 +109,7 @@ pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
         unknowns: sys.n(),
         elements,
         left_open: slots.left_open,
+        gap: None,
         worst_circle: on_ports.into_iter().chain(on_barrels).fold(1.0, f64::min),
     })
 }
@@ -155,33 +159,46 @@ pub fn run_sheet(
     solve_sheet(m, settings, freqs).map(|x| x.0)
 }
 
-/// Largest impedance between parts beside that between the nets, below which
-/// the parts are on common copper.
+/// Largest difference of the two halves where both hold, over the circuit's
+/// own answer, that still is an answer.
 const APART: f64 = 0.5;
 
-/// Skin depths in the thickest copper from which on its two faces are taken
-/// as apart.
+/// Skin depths in the thickest copper up to which the circuit's sheets tell
+/// how current keeps to its faces.
 const DEPTHS: f64 = 2.0;
 
-/// The frequency (Hz) from which the fields between the planes are solved.
+/// The band over which one half goes over into the other, its top over its
+/// bottom.
+const OVERLAP: f64 = 4.0;
+
+/// The band (Hz) in which the circuit and the fields between the planes both
+/// hold: below it the circuit alone is asked, above it the fields.
 ///
 /// # Errors
 /// Planes without order.
-pub fn meeting(m: &Model) -> Result<f64, String> {
+pub fn meeting(m: &Model) -> Result<[f64; 2], String> {
     let layers = sheet::layers::Layers::new(&m.planes, &m.gaps)?;
     let thickest = layers.thickness.iter().copied().fold(0.0, f64::max);
     let depth = thickest / DEPTHS;
-    Ok(1.0 / (std::f64::consts::PI * MU0 * COPPER_SIGMA * depth * depth))
+    let top = 1.0 / (std::f64::consts::PI * MU0 * COPPER_SIGMA * depth * depth);
+    Ok([top / OVERLAP, top])
 }
 
-/// The same from direct current up. The fields are solved where the faces of
-/// copper are apart ([`meeting`]); below, current goes through the foils and
-/// `slow` tells it. What the two differ by where they meet is taken as the
-/// skin effect, which `slow` has for current on one face only: its loss and
-/// its inductance both go with the square of frequency below.
+/// The share of the fields in the answer at `f`: smooth over the logarithm of
+/// frequency, none below the band and all above.
+fn share([low, high]: [f64; 2], f: f64) -> f64 {
+    let x = ((f / low).ln() / (high / low).ln()).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// The same from direct current up. At low frequency current goes through the
+/// foils and `slow` tells it; at high frequency it keeps to their faces and
+/// the fields between them are solved. In the band where both hold
+/// ([`meeting`]) the one goes over into the other, and what they differ by
+/// there is told: [`Outcome::gap`].
 ///
 /// # Errors
-/// As [`run_sheet`], and parts of copper that no direct current joins.
+/// As [`run_sheet`], and halves that do not tell the same board.
 pub fn run_from_dc(
     m: &Model,
     settings: (sheet::plan::Sizes, f64, usize),
@@ -189,9 +206,12 @@ pub fn run_from_dc(
 ) -> Result<Outcome, String> {
     use std::f64::consts::TAU;
     let layers = sheet::layers::Layers::new(&m.planes, &m.gaps)?;
-    let from = meeting(m)?;
-    let mut solved = vec![from];
-    solved.extend(freqs.iter().filter(|f| **f > from));
+    let band = meeting(m)?;
+    let middle = (band[0] * band[1]).sqrt();
+    let mut solved: Vec<f64> = freqs.iter().copied().filter(|f| *f > band[0]).collect();
+    solved.push(middle);
+    solved.sort_by(f64::total_cmp);
+    solved.dedup();
     let (mut out, facing) = solve_sheet(m, settings, &solved)?;
     let common = |w: f64| {
         let one = |&((u, l), area): &((usize, usize), f64)| {
@@ -200,34 +220,50 @@ pub fn run_from_dc(
         };
         facing.iter().map(one).sum::<Complex64>().inv()
     };
-    let w0 = TAU * from;
+    let fields = std::mem::take(&mut out.z);
+    let at = |f: f64| solved.iter().position(|x| *x == f).map(|k| &fields[k]);
     let p = out.parts.len();
-    let loops = CMatrix::from_fn(p, |i, j| out.z[0].get(i, j) - common(w0));
-    // what direct current joins the fields must join too: a rail that hangs
-    // together by tracks on a layer without planes does not in the model
-    let much = (0..p)
-        .flat_map(|i| (0..p).map(move |j| (i, j)))
-        .map(|(i, j)| loops.get(i, j).norm())
-        .fold(0.0, f64::max);
-    if much > APART * common(w0).norm() {
-        return Err("the parts are joined by tracks only, on a layer without planes".into());
+    let low = |f: f64| -> Result<CMatrix, String> {
+        let z = slow.at(TAU * f)?;
+        Ok(CMatrix::from_fn(p, |i, j| z.get(i, j) + common(TAU * f)))
+    };
+    let (one, two) = (low(middle)?, at(middle).ok_or("no field in the band")?);
+    let gap = apart(&one, two);
+    // a rail that hangs together by tracks on a layer without planes does so
+    // in the circuit but not between the planes
+    if gap > APART {
+        return Err(format!(
+            "the fields between the planes and the copper's circuit differ by {:.0} % at {:.1} MHz: \
+             the parts are joined by tracks on a layer without planes",
+            100.0 * gap,
+            middle / 1e6
+        ));
     }
-    let met = slow.at(w0)?;
-    let mut above = std::mem::take(&mut out.z).into_iter().skip(1);
+    out.gap = Some(gap);
     out.z = freqs
         .iter()
-        .map(|&f| {
-            if f > from {
-                return above.next().ok_or("a frequency without a solution".into());
+        .map(|&f| match (share(band, f), at(f)) {
+            (0.0, _) => low(f),
+            (_, None) => Err("a frequency without a solution".into()),
+            (1.0, Some(high)) => Ok(high.clone()),
+            (s, Some(high)) => {
+                let low = low(f)?;
+                let mix = |i, j| low.get(i, j) * (1.0 - s) + high.get(i, j) * s;
+                Ok(CMatrix::from_fn(p, mix))
             }
-            let (z, k) = (slow.at(TAU * f)?, f / from);
-            Ok(CMatrix::from_fn(p, |i, j| {
-                let more = loops.get(i, j) - met.get(i, j);
-                z.get(i, j) + common(TAU * f) + Complex64::new(more.re, more.im * k) * k * k
-            }))
         })
         .collect::<Result<_, String>>()?;
     Ok(out)
+}
+
+/// The largest difference of the loops between any two parts, over the
+/// first's.
+fn apart(one: &CMatrix, two: &CMatrix) -> f64 {
+    let p = one.n();
+    let own = |z: &CMatrix, i, j| z.get(i, i) + z.get(j, j) - z.get(i, j) - z.get(j, i);
+    let pairs = (0..p).flat_map(|i| (i + 1..p).map(move |j| (i, j)));
+    let off = |(i, j)| (own(two, i, j) - own(one, i, j)).norm() / own(one, i, j).norm();
+    pairs.map(off).fold(0.0, f64::max)
 }
 
 /// Area over which two neighbouring layers have copper of different nets, by
@@ -433,6 +469,7 @@ fn solve_sheet(
         elements: plan.t.len(),
         left_open: 0,
         worst_circle: 1.0,
+        gap: None,
     };
     Ok((out, facing))
 }
@@ -501,4 +538,18 @@ fn signed(posts: &[Column], chain: &[(usize, f64)]) -> Column {
         }
     }
     sum.into_iter().filter(|(_, v)| v.norm() > 0.0).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::share;
+
+    #[test]
+    fn one_half_goes_over_into_the_other() {
+        let band = [4e6, 16e6];
+        assert_eq!((share(band, 1e6), share(band, 4e6)), (0.0, 0.0));
+        assert_eq!((share(band, 16e6), share(band, 1e9)), (1.0, 1.0));
+        assert!((share(band, 8e6) - 0.5).abs() < 1e-12);
+        assert!(share(band, 6e6) < share(band, 7e6));
+    }
 }
