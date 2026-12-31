@@ -177,7 +177,13 @@ impl Slow {
                 alone(&circuit.links[l], w) + Complex64::new(0.0, BESIDE * w * own[l])
             })?;
             for some in every.chunks(TOGETHER) {
-                let (found, steps) = with.solve(&fixed, w, some)?;
+                let (found, steps, left) = with.solve(&fixed, w, some)?;
+                if left > CLOSE {
+                    let f = w / std::f64::consts::TAU;
+                    return Err(format!(
+                        "the copper's currents at {f:.1e} Hz do not settle: {left:.1e} is left after {steps} steps"
+                    ));
+                }
                 tell(&format!(
                     "{:.1e} Hz in {steps} steps",
                     w / std::f64::consts::TAU
@@ -316,13 +322,14 @@ impl Loaded<'_> {
     }
 
     /// What the flow at `w` has besides the steady one, for the parts `some`:
-    /// GMRES among flows without a source, all parts' steps in one go.
+    /// GMRES among flows without a source, all parts' steps in one go. With the
+    /// steps taken and the largest residual left.
     fn solve(
         &self,
         fixed: &Fixed,
         w: f64,
         some: &[usize],
-    ) -> Result<(Vec<Vec<Complex64>>, usize), String> {
+    ) -> Result<(Vec<Vec<Complex64>>, usize, f64), String> {
         let (q, p) = (some.len(), self.circuit.parts.len());
         let mut side = Vec::with_capacity(self.circuit.links.len() * q);
         for (l, link) in self.circuit.links.iter().enumerate() {
@@ -351,7 +358,8 @@ impl Loaded<'_> {
             }
             done += 1;
         }
-        Ok((each.iter().map(Steps::answer).collect(), done))
+        let left = each.iter().map(|s| s.left).fold(0.0, f64::max);
+        Ok((each.iter().map(Steps::answer).collect(), done, left))
     }
 }
 

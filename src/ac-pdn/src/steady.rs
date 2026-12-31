@@ -84,13 +84,21 @@ pub struct Circuit {
     pub area: Vec<f64>,
 }
 
+/// Where a pad is.
+#[derive(Clone, Copy)]
+struct Site {
+    middle: [f64; 3],
+    /// Half its width each way (m).
+    half: [f64; 2],
+    /// On the board's lowest layer: its part hangs below.
+    under: bool,
+}
+
 /// A pad.
 struct Pad {
     /// Its unknowns, the share each takes and where they are.
     spread: Vec<(u32, f64, [f64; 2])>,
-    middle: [f64; 3],
-    /// Half its width each way (m).
-    half: [f64; 2],
+    site: Site,
 }
 
 /// The copper of `nets` with `parts` on it, that inside `area` (m) if there
@@ -109,7 +117,7 @@ pub fn circuit(
     let geometry = bundle.geometry().map_err(text)?;
     let both: BTreeSet<String> = [nets.0.to_string(), nets.1.to_string()].into();
     let (model, _) = board_model::planes::build(&geometry, &both, TOLERANCE).map_err(text)?;
-    let model = match area {
+    let mut model = match area {
         None => model,
         Some([lo, hi]) => {
             let window = Window {
@@ -128,6 +136,10 @@ pub fn circuit(
             cropped(&model, &window).map_err(text)?.0
         }
     };
+    // a stackup that leaves a foil's thickness out must not lose its skin
+    for c in &mut model.conductors {
+        c.thickness_m.get_or_insert(COPPER_THICKNESS);
+    }
     tell(t0, "copper");
     let mine = |key: &str| -> Option<usize> {
         parts.iter().position(|p| {
@@ -140,9 +152,11 @@ pub fn circuit(
     };
     // the pads of each part, on the one net and on the other
     let mut boxes: Vec<Rect> = Vec::new();
-    let mut found: Vec<[BTreeMap<String, ([f64; 3], [f64; 2])>; 2]> =
+    let mut found: Vec<[BTreeMap<String, Site>; 2]> =
         parts.iter().map(|_| Default::default()).collect();
+    let lowest = model.conductors.iter().skip(1).last().map(|c| &c.key);
     for plane in &model.planes {
+        let under = lowest == Some(&plane.slice_key);
         let z = -model
             .conductor(&plane.slice_key)
             .map_or(0.0, |c| c.mid_depth_m);
@@ -153,7 +167,7 @@ pub fn circuit(
             let Some(n) = mine(key) else { continue };
             let b = c.bounds;
             boxes.push(b);
-            let at = [
+            let middle = [
                 0.5 * (b.min_x + b.max_x) / NM,
                 0.5 * (b.min_y + b.max_y) / NM,
                 z,
@@ -164,7 +178,11 @@ pub fn circuit(
             ];
             let side = usize::from(plane.net_key != nets.0);
             // of a drilled pad the first slice
-            found[n][side].entry(key.clone()).or_insert((at, half));
+            found[n][side].entry(key.clone()).or_insert(Site {
+                middle,
+                half,
+                under,
+            });
         }
     }
     let walls: Vec<Rect> = model
@@ -200,18 +218,14 @@ pub fn circuit(
     }
     let mut pads: Vec<[Vec<Pad>; 2]> = Vec::new();
     for sides in found {
-        let one = |side: BTreeMap<String, ([f64; 3], [f64; 2])>| -> Vec<Pad> {
-            let all = side.into_iter().filter_map(|(key, (middle, half))| {
+        let one = |side: BTreeMap<String, Site>| -> Vec<Pad> {
+            let all = side.into_iter().filter_map(|(key, site)| {
                 let spread = mesh.pad_spread.get(&key)?.iter().map(|&(u, w)| {
                     let [x, y, a] = place[u as usize];
                     (u, w, [x / a, y / a])
                 });
                 let spread: Vec<_> = spread.collect();
-                (!spread.is_empty()).then_some(Pad {
-                    spread,
-                    middle,
-                    half,
-                })
+                (!spread.is_empty()).then_some(Pad { spread, site })
             });
             all.collect()
         };
@@ -498,13 +512,16 @@ impl Circuit {
     /// the middle of the gap a current to each cell at the pad's near edge.
     /// Every one starts where the cell has its own current.
     fn bridge(&mut self, (p, q): (&Pad, &Pad), hubs: [usize; 2]) -> Result<(), String> {
-        let gap = |c: usize| (p.middle[c] - q.middle[c]).abs() - p.half[c] - q.half[c];
+        let gap = |c: usize| {
+            (p.site.middle[c] - q.site.middle[c]).abs() - p.site.half[c] - q.site.half[c]
+        };
         let c = usize::from(gap(1) > gap(0));
         let o = 1 - c;
-        let sign = (p.middle[c] - q.middle[c]).signum();
-        let middle = 0.5 * (q.middle[c] + sign * q.half[c] + p.middle[c] - sign * p.half[c]);
-        let z = p.middle[2].max(q.middle[2]);
-        let z = if z < -0.3e-3 { z - LIFT } else { z + LIFT };
+        let sign = (p.site.middle[c] - q.site.middle[c]).signum();
+        let middle = 0.5
+            * (q.site.middle[c] + sign * q.site.half[c] + p.site.middle[c] - sign * p.site.half[c]);
+        let z = p.site.middle[2].max(q.site.middle[2]);
+        let z = if p.site.under { z - LIFT } else { z + LIFT };
         for (pad, hub, way) in [(p, hubs[0], -sign), (q, hubs[1], sign)] {
             // per row of cells the one nearest the other pad
             let mut rows: BTreeMap<i64, (f64, u32, f64)> = BTreeMap::new();
@@ -545,7 +562,7 @@ fn pairs(pads: &[Vec<Pad>; 2]) -> Vec<(usize, usize)> {
     let mut all: Vec<(f64, usize, usize)> = Vec::new();
     for (i, p) in pads[0].iter().enumerate() {
         for (j, q) in pads[1].iter().enumerate() {
-            let d = [0, 1, 2].map(|k| p.middle[k] - q.middle[k]);
+            let d = [0, 1, 2].map(|k| p.site.middle[k] - q.site.middle[k]);
             all.push((d[0].hypot(d[1]) + d[2].abs(), i, j));
         }
     }
@@ -578,8 +595,11 @@ mod tests {
     fn pad(u: u32, x: f64) -> Pad {
         Pad {
             spread: vec![(u, 1.0, [x, 0.0])],
-            middle: [x, 0.0, 0.0],
-            half: [0.25e-3, 0.3e-3],
+            site: Site {
+                middle: [x, 0.0, 0.0],
+                half: [0.25e-3, 0.3e-3],
+                under: false,
+            },
         }
     }
 

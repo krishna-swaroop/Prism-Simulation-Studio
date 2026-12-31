@@ -334,33 +334,12 @@ fn solve_sheet(
         }
     };
     let touching = layers.touching((&plan, &missing), (&m.conductors, &m.planes));
-    if show {
-        tell(&format!(
-            "{} points where nets touch {:?}",
+    if let Some((l, at)) = touching.first() {
+        let [x, y] = at.map(|v| v * 1e3);
+        return Err(format!(
+            "copper of two nets touches at {} points, the first at {x:.2}, {y:.2} mm on copper layer {}",
             touching.len(),
-            &touching[..touching.len().min(3)]
-        ));
-    }
-    if show {
-        let mut n = 0;
-        let mut at = Vec::new();
-        for l in 0..layers.len() {
-            for t in (0..plan.t.len()).filter(|&t| !missing[l][t]) {
-                let c = plan.centre(t);
-                let mut nets: Vec<&str> = (0..m.conductors.len())
-                    .filter(|&k| layers.of[k] == l && m.conductors[k].contains(c))
-                    .map(|k| m.planes[k].1.as_str())
-                    .collect();
-                nets.dedup();
-                if nets.len() > 1 {
-                    n += 1;
-                    at.push((l, c.map(|x| (x * 1e5).round() / 100.0)));
-                }
-            }
-        }
-        tell(&format!(
-            "{n} triangles of two nets {:?}",
-            &at[..at.len().min(4)]
+            l + 1
         ));
     }
     let mut held = vec![(Vec::new(), Vec::new()); layers.len()];
