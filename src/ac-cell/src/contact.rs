@@ -203,6 +203,16 @@ impl Finder {
     }
 }
 
+/// Filters `barrels` to those whose centre falls inside `cells`, returning how
+/// many off-outline barrels were dropped.
+pub(crate) fn retain_in_cells(cells: &Cells, barrels: &mut Vec<Post>) -> usize {
+    let before = barrels.len();
+    if let Some(finder) = Finder::new(cells) {
+        barrels.retain(|b| finder.locate(cells, b.centre).is_some());
+    }
+    before - barrels.len()
+}
+
 /// Each post's two nodes.
 pub(crate) fn place(
     cells: &Cells,
@@ -216,7 +226,14 @@ pub(crate) fn place(
         let leaf = finder
             .as_ref()
             .map_or_else(|| locate(cells, p.centre), |f| f.locate(cells, p.centre))
-            .ok_or_else(|| SparseError::Backend("post outside the cells".into()))?;
+            .ok_or_else(|| {
+                let kind = if k < ports { "port" } else { "barrel" };
+                SparseError::Backend(format!(
+                    "{kind} post at ({:.3}, {:.3}) mm outside the cells",
+                    p.centre[0] * 1e3,
+                    p.centre[1] * 1e3
+                ))
+            })?;
         let n = |l: usize| s.node.get(&(leaf, l)).copied();
         // a barrel's ends: each the nearest-centred leaf holding its layer;
         // a winding's: its leaf's nodes, or the step's own centre nodes
@@ -297,4 +314,81 @@ pub(crate) fn flood(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cells::Cell;
+    use board_model::poly::Rect;
+
+    fn one_cell() -> Cells {
+        let rect = Rect {
+            min_x: 0.0,
+            min_y: 0.0,
+            max_x: 10e6,
+            max_y: 10e6,
+        };
+        let leaf = Cell {
+            rect,
+            m: [0.0, -0.01, 0.01, 0.0],
+            level: 1,
+            copper: Vec::new(),
+            g: Vec::new(),
+            len: Vec::new(),
+            area: Vec::new(),
+            forms: Vec::new(),
+            parent_keys: None,
+        };
+        Cells {
+            leaves: vec![leaf],
+            coarse: Vec::new(),
+            nodes: Vec::new(),
+            min_area: 0.0,
+            rank: Vec::new(),
+        }
+    }
+
+    fn post_at(x_m: f64, y_m: f64) -> Post {
+        Post {
+            centre: [x_m, y_m],
+            r: 0.1e-3,
+            layers: [0, 1],
+            wall: Some((1e-3, 5.8e7)),
+            span: [0.0, 1e-3],
+            planes: None,
+        }
+    }
+
+    #[test]
+    fn off_outline_barrels_are_filtered_and_outside_ports_name_position() {
+        let cells = one_cell();
+        let mut barrels = vec![post_at(0.005, 0.005), post_at(0.005, 0.015)];
+        let dropped = retain_in_cells(&cells, &mut barrels);
+        assert_eq!((dropped, barrels.len()), (1, 1));
+
+        let s = Structure {
+            node: HashMap::new(),
+            nodes: 0,
+            own: Vec::new(),
+            shunts: Vec::new(),
+            fixed: Vec::new(),
+            tie_steps: Vec::new(),
+            sn: crate::network::SectionNet {
+                node4: HashMap::new(),
+                emitted: Vec::new(),
+                chain: Vec::new(),
+                arms: Vec::new(),
+                joins: Vec::new(),
+                adapters: Vec::new(),
+            },
+        };
+        let err = place(&cells, &s, &[post_at(0.025, 0.015)], 1)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("25.000") && err.contains("15.000"),
+            "expected coordinates in error, got: {err}"
+        );
+    }
 }
