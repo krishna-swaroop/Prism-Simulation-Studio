@@ -150,8 +150,13 @@ fn build(setup: &Setup, board: &Board<'_>, ctl: &Ctl<'_>) -> Result<Built, Strin
     crate::bem::clear_cache();
     let lookup = |i: usize, j: usize| stacks.get(&(i.min(j), i.max(j))).cloned();
     ctl.begin(Stage::Ports)?;
-    let ports =
-        crate::stages::pad_ports(&m, (&cells, &mut s, &layers), &lookup, &barrels, ctl.threads)?;
+    let ports = crate::stages::pad_ports(
+        &m,
+        (&cells, &mut s, &layers),
+        &lookup,
+        &barrels,
+        ctl.threads,
+    )?;
     // Leaf-level overlap cavities are only used by pathgraph/grouptie during Ports.
     s.own = Vec::new();
     let mut warn = Vec::new();

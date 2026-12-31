@@ -137,10 +137,7 @@ fn cutoff_radius(h: f64, own: f64, r: f64) -> f64 {
 #[must_use]
 pub fn groups(posts: &[Post], first: usize) -> Vec<Vec<usize>> {
     let vs = vias(posts, first);
-    let own: Vec<f64> = vs
-        .iter()
-        .map(|v| rod(v.span[1] - v.span[0], v.r))
-        .collect();
+    let own: Vec<f64> = vs.iter().map(|v| rod(v.span[1] - v.span[0], v.r)).collect();
     let rad: Vec<f64> = vs
         .iter()
         .zip(&own)
@@ -221,10 +218,8 @@ fn cuts(posts: &[Post], group: &[usize]) -> Option<Vec<f64>> {
         m.dedup();
         m
     };
-    let intervals: Vec<Vec<[i64; 2]>> = z
-        .windows(2)
-        .map(|w| members(0.5 * (w[0] + w[1])))
-        .collect();
+    let intervals: Vec<Vec<[i64; 2]>> =
+        z.windows(2).map(|w| members(0.5 * (w[0] + w[1]))).collect();
     Some(
         (1..z.len().saturating_sub(1))
             .filter(|&k| {

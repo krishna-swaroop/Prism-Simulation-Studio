@@ -153,7 +153,11 @@ impl Factorization {
     /// # Errors
     /// [`SparseError::PatternMismatch`], [`SparseError::Singular`],
     /// [`SparseError::NumericallyBroken`] or a backend error.
-    pub fn refactor(&mut self, symbolic: &SymbolicAnalysis, a: &SymMatrix) -> Result<(), SparseError> {
+    pub fn refactor(
+        &mut self,
+        symbolic: &SymbolicAnalysis,
+        a: &SymMatrix,
+    ) -> Result<(), SparseError> {
         if !Arc::ptr_eq(&symbolic.pattern, a.pattern()) && symbolic.pattern != *a.pattern() {
             return Err(SparseError::PatternMismatch);
         }

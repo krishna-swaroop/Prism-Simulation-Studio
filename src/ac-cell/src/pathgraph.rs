@@ -189,7 +189,8 @@ fn push_verticals(
     let r = cells.leaves[k].rect;
     let cell_area = (r.max_x - r.min_x) * (r.max_y - r.min_y) * 1e-18;
     for cav in s.own.get(k).into_iter().flatten() {
-        let (Some(&a), Some(&b)) = (centre.get(&(k, cav.upper)), centre.get(&(k, cav.lower))) else {
+        let (Some(&a), Some(&b)) = (centre.get(&(k, cav.upper)), centre.get(&(k, cav.lower)))
+        else {
             continue;
         };
         let dh = *h_cache

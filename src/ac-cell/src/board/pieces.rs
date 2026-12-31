@@ -274,9 +274,7 @@ fn read_rail_hole(
         acc.items.push((h.index, out));
         return Ok(());
     }
-    if plated
-        && let Some(net_key) = h.net_key.as_ref().filter(|n| own.contains(*n))
-    {
+    if plated && let Some(net_key) = h.net_key.as_ref().filter(|n| own.contains(*n)) {
         let drill = board_model::lower::lower(&h.shape, &h.affine, TOLERANCE_NM)
             .map_err(|e| e.to_string())?;
         let radius_m = hole_perimeter_m(&drill) / std::f64::consts::TAU;
@@ -326,13 +324,19 @@ fn collect_pad_contacts(
         .binding_of(s.index)
         .iter()
         .filter(|e| e.source_kind == BindingSourceKind::Pad)
-        .filter_map(|e| Some(format!("{}.{}", e.refdes.as_deref()?, e.pad_number.as_deref()?)))
+        .filter_map(|e| {
+            Some(format!(
+                "{}.{}",
+                e.refdes.as_deref()?,
+                e.pad_number.as_deref()?
+            ))
+        })
         .collect();
     if pad_keys.is_empty() {
         return Ok(());
     }
-    let region = board_model::lower::lower(&s.shape, &s.affine, TOLERANCE_NM)
-        .map_err(|e| e.to_string())?;
+    let region =
+        board_model::lower::lower(&s.shape, &s.affine, TOLERANCE_NM).map_err(|e| e.to_string())?;
     if board_model::poly::region_bounds(&region).is_some() {
         for key in pad_keys {
             acc.pad_contacts.push((
@@ -450,7 +454,14 @@ pub(crate) fn read_for_rail(
                 MaterialOperation::HoleOperation(h) => h.index,
             };
             if seen.insert(idx) {
-                process_rail_op(geometry, &op, own, &conductors, &mut acc, &mut plating_assumed)?;
+                process_rail_op(
+                    geometry,
+                    &op,
+                    own,
+                    &conductors,
+                    &mut acc,
+                    &mut plating_assumed,
+                )?;
             }
         }
     }

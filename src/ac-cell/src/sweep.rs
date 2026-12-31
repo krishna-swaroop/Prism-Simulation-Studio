@@ -177,7 +177,9 @@ fn sweep_resolved<'a>(
     let solve = |batch: &[At]| -> Result<Vec<Point>, String> {
         let mut solved: Vec<(usize, Point)> = Vec::with_capacity(batch.len());
         for (key, items) in group_by_key(batch) {
-            let ci = prepared.get(&key).ok_or("sweep: missing prepared circuit")?;
+            let ci = prepared
+                .get(&key)
+                .ok_or("sweep: missing prepared circuit")?;
             solved.extend(solve_group(ci, &key, &items, ctx)?);
         }
         solved.sort_unstable_by_key(|(idx, _)| *idx);
@@ -217,9 +219,25 @@ pub(crate) fn swept<'a>(
         .collect();
     let groups = group_by_key(&at);
     let mut points = if !resolve {
-        sweep_sequential((groups, base, &stamped), Some(c), (cells, s), (ports, barrels), chains, lookup, ctx)?
+        sweep_sequential(
+            (groups, base, &stamped),
+            Some(c),
+            (cells, s),
+            (ports, barrels),
+            chains,
+            lookup,
+            ctx,
+        )?
     } else {
-        sweep_resolved((&at, &groups, base, &stamped), c, (cells, s), (ports, barrels), chains, lookup, ctx)?
+        sweep_resolved(
+            (&at, &groups, base, &stamped),
+            c,
+            (cells, s),
+            (ports, barrels),
+            chains,
+            lookup,
+            ctx,
+        )?
     };
     let freqs = points.iter().map(|p| p.at.0).collect();
     let mut by_set: BySet = vec![Vec::with_capacity(points.len()); sets.len()];

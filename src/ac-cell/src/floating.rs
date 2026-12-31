@@ -113,11 +113,12 @@ pub(crate) fn pieces(
     };
     let mut rest: Vec<&[(u32, f64)]> = Vec::new();
     let mut on: Vec<(u32, f64)> = Vec::with_capacity(8);
-    for t in vias
-        .iter()
-        .copied()
-        .chain(branches.iter().filter(|b| conducts(&b.1)).map(|b| b.0.as_slice()))
-    {
+    for t in vias.iter().copied().chain(
+        branches
+            .iter()
+            .filter(|b| conducts(&b.1))
+            .map(|b| b.0.as_slice()),
+    ) {
         if let [(a, sa), (b, sb)] = *t
             && sa == -sb
         {

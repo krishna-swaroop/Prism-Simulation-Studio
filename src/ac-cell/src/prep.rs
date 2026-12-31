@@ -88,12 +88,11 @@ fn holder_of(s: &Structure) -> std::collections::HashMap<usize, ([usize; 2], boo
 #[must_use]
 pub(crate) fn plates(s: &Structure) -> Vec<([usize; 2], bool)> {
     let holder = holder_of(s);
-    let mut plates: Vec<([usize; 2], bool)> = s
-        .sn
-        .joins
-        .iter()
-        .filter_map(|j| holder.get(&j.layer).copied())
-        .collect();
+    let mut plates: Vec<([usize; 2], bool)> =
+        s.sn.joins
+            .iter()
+            .filter_map(|j| holder.get(&j.layer).copied())
+            .collect();
     plates.sort_unstable();
     plates.dedup();
     plates
@@ -328,7 +327,14 @@ fn push_cell_branches(
             if is_short {
                 ties.push(j.nodes);
             } else {
-                push_one(j.nodes, Kind::Lateral { pair, upper, k: j.k });
+                push_one(
+                    j.nodes,
+                    Kind::Lateral {
+                        pair,
+                        upper,
+                        k: j.k,
+                    },
+                );
             }
         }
     }
@@ -372,10 +378,8 @@ pub(crate) fn passes(x: &Parts) -> Result<Prep, SparseError> {
             .flat_map(|([u, v], _)| [(u.clone(), 1.0), (v.clone(), -1.0)])
             .collect();
     let raw_groups = crate::vias::groups(x.posts, x.ports);
-    let mut strings: Vec<(Vec<usize>, bool)> = raw_groups
-        .iter()
-        .map(|g| (g.clone(), false))
-        .collect();
+    let mut strings: Vec<(Vec<usize>, bool)> =
+        raw_groups.iter().map(|g| (g.clone(), false)).collect();
     strings.extend(x.chains.iter().map(|(p, _)| (p.clone(), true)));
     let dc = leaves.iter().map(Leaf::conducts).collect();
     let out = crate::circuit::prepare(crate::circuit::Input {

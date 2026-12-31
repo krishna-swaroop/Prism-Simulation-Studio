@@ -54,10 +54,8 @@ fn full_rect_side(
     floor: f64,
 ) -> Option<(f64, f64, f64)> {
     let pr = full_rect?;
-    let covers = pr.min_x <= h.min_x
-        && pr.max_x >= h.max_x
-        && pr.min_y <= h.min_y
-        && pr.max_y >= h.max_y;
+    let covers =
+        pr.min_x <= h.min_x && pr.max_x >= h.max_x && pr.min_y <= h.min_y && pr.max_y >= h.max_y;
     let (hw, hh) = (h.max_x - h.min_x, h.max_y - h.min_y);
     if !covers || hw <= 6.0 || hh <= 6.0 {
         return None;
@@ -67,7 +65,11 @@ fn full_rect_side(
         return Some((0.0, 0.0, 0.0));
     }
     let len = if axis == crate::bem::Axis::X { hw } else { hh };
-    let g = if side.is_multiple_of(2) { hh / hw } else { hw / hh };
+    let g = if side.is_multiple_of(2) {
+        hh / hw
+    } else {
+        hw / hh
+    };
     Some((g, len, raw_a.min(h0_area)))
 }
 

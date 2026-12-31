@@ -34,8 +34,8 @@ mod conduct;
 mod form;
 mod runs;
 
-pub use conduct::conductances;
 pub(crate) use conduct::axis_int_rect;
+pub use conduct::conductances;
 pub use form::{Form, form_of, int_box};
 use runs::{cavity_through, covered_here, node_keys, runs, slice_state};
 
@@ -387,7 +387,10 @@ fn clip_one_poly(p: &Polygon, rect: &Rect, out: &mut Vec<Piece>) {
                 max_x: ix1,
                 max_y: iy1,
             };
-            out.push((vec![vec![[ix0, iy0], [ix1, iy0], [ix1, iy1], [ix0, iy1]]], Some(r)));
+            out.push((
+                vec![vec![[ix0, iy0], [ix1, iy0], [ix1, iy1], [ix0, iy1]]],
+                Some(r),
+            ));
         }
         return;
     }

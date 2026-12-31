@@ -146,7 +146,11 @@ fn sections(x: &Input, ids: &mut Ids) -> Result<Sections, PolyError> {
                 ids.get(Key::Centre(e as u32, t as u16)),
                 ids.get(Key::Centre(e as u32, b as u16)),
             );
-            let r1 = layer_r.get(t).copied().unwrap_or(0.0).max(layer_r.get(b).copied().unwrap_or(0.0));
+            let r1 = layer_r
+                .get(t)
+                .copied()
+                .unwrap_or(0.0)
+                .max(layer_r.get(b).copied().unwrap_or(0.0));
             let bracket = if r1 > 0.0 {
                 // `r2`: from the overlap less the layers between
                 (cav.r2 / r1).ln() / std::f64::consts::TAU - crate::solve::ADAPTER_SECTION
@@ -235,7 +239,8 @@ fn join_owners(
         [crate::distant::ABOVE, crate::distant::BELOW].contains(&x.layers[l].net.as_str());
     for (z, zs) in [(ox, sd), (oy, sd + 2)] {
         if perfect {
-            out.ties.push([ids.get(Key::Side(z as u32, l as u16, zs as u8)), edge]);
+            out.ties
+                .push([ids.get(Key::Side(z as u32, l as u16, zs as u8)), edge]);
         } else if let Some(k) = plane_factor(x.em.cells[z], zs, l) {
             out.laterals.push(Lateral {
                 nodes: [ids.get(Key::Side(z as u32, l as u16, zs as u8)), edge],
