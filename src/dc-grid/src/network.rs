@@ -77,6 +77,30 @@ pub fn fragment_sheets(mesh: &Mesh, sheet_of_plane: &[f64], factor: Option<&[f64
         .collect()
 }
 
+/// Per-fragment positive coarse-to-fine conductances of a hanging face,
+/// skipping any fine fragment merged into the coarse unknown.
+pub(crate) fn hanging_face_conductances(
+    mesh: &Mesh,
+    sheet_of_fragment: &[f64],
+    face: &Hanging,
+) -> Vec<(u32, f64)> {
+    let c = face.coarse as usize;
+    let uc = mesh.unknown_of[c];
+    let sheet_c = sheet_of_fragment[c];
+    face.fine
+        .iter()
+        .filter_map(|&(fk, _)| {
+            let fki = fk as usize;
+            if mesh.unknown_of[fki] == uc {
+                return None;
+            }
+            let n = mesh.neighbours[c].iter().find(|n| n.other == fk)?;
+            let g = conductance(sheet_c, n.alpha_out, sheet_of_fragment[fki], n.alpha_in);
+            Some((fk, g))
+        })
+        .collect()
+}
+
 /// [`conductor_branches_with_share`] with a sheet resistance per fragment
 /// ([`fragment_sheets`]).
 #[must_use]
@@ -106,78 +130,122 @@ pub fn conductor_branches_by_fragment(
         positive[branch.a as usize] += branch.conductance_s;
         positive[branch.b as usize] += branch.conductance_s;
     }
-    let sheets: Vec<f64> = mesh
+    let live: Vec<(u32, Vec<(u32, f64)>)> = mesh
         .hanging
         .iter()
-        .map(|face| sheet_of_fragment[face.coarse as usize])
+        .map(|face| {
+            let fine = hanging_face_conductances(mesh, sheet_of_fragment, face);
+            (mesh.unknown_of[face.coarse as usize], fine)
+        })
         .collect();
-    let hanging = corrections(&mesh.hanging, &sheets, &mesh.unknown_of, &positive, share);
+    // Subtract each hanging face's own coarse-to-fine branches when sizing the
+    // negative corrections: a dead-end coarse or fine sliver whose only links
+    // are on the hanging face would otherwise have its Schur complement
+    // annihilated, creating a singular dipole mode.
+    let mut face_pos = vec![0.0f64; mesh.unknowns as usize];
+    for (uc, fine) in &live {
+        if fine.len() < 2 {
+            continue;
+        }
+        for &(fk, g) in fine {
+            face_pos[*uc as usize] += g;
+            face_pos[mesh.unknown_of[fk as usize] as usize] += g;
+        }
+    }
+    let external: Vec<f64> = positive
+        .iter()
+        .zip(&face_pos)
+        .map(|(&p, &fp)| (p - fp).max(0.0))
+        .collect();
+    let hanging = corrections_from_actual(&live, &mesh.unknown_of, &external, share);
     branches.extend(hanging);
     branches
 }
 
-/// Share of an unknown's positive conductance that a hanging face's
+/// Share of an unknown's external positive conductance that a hanging face's
 /// negative corrections may take from it.
 pub const HANGING_CORRECTION_SHARE: f64 = 0.5;
 
-/// The negative fine-to-fine branches of every hanging face
-/// ([`crate::mesh::Hanging`]), from each face's sheet resistance, the
-/// unknown of each fragment and each unknown's positive conductance.
-///
-/// A fine fragment that is a thin sliver of copper can have so little
-/// conductance of its own that the face's negative corrections outweigh it:
-/// the system is then indefinite and its solution unphysical (a floating
-/// sliver at kilovolts). The corrections are scaled so that, summed over
-/// every face an unknown borders, they take at most `share` (by default
-/// [`HANGING_CORRECTION_SHARE`]) of its positive conductance. A fragment on
-/// a corner, or a merged contact node, borders several faces; a cap per
-/// face let their corrections add up past the unknown's own conductance.
-/// Each face keeps one scale, the smallest its unknowns allow, so its
-/// correction stays a weighted mean; a regular face keeps it whole.
-fn corrections(
-    hanging: &[Hanging],
-    sheets: &[f64],
+fn face_correction_branches(
+    uc: u32,
+    fine: &[(u32, f64)],
     unknown_of: &[u32],
-    positive: &[f64],
+    raw: &mut [f64],
+) -> Vec<Branch> {
+    let total: f64 = fine.iter().map(|f| f.1).sum();
+    if fine.len() < 2 || total <= 0.0 {
+        return Vec::new();
+    }
+    let mut branches = Vec::new();
+    for (k, &(fk, gk)) in fine.iter().enumerate() {
+        let a = unknown_of[fk as usize];
+        for &(fl, gl) in &fine[k + 1..] {
+            let b = unknown_of[fl as usize];
+            if a == b {
+                continue;
+            }
+            let g = gk * gl / total;
+            raw[a as usize] += g;
+            raw[b as usize] += g;
+            if let Some(slot) = raw.get_mut(uc as usize) {
+                *slot += g;
+            }
+            branches.push(Branch {
+                a,
+                b,
+                conductance_s: -g,
+            });
+        }
+    }
+    branches
+}
+
+/// Negative fine-to-fine correction branches computed from actual per-fragment
+/// coarse-to-fine conductances `live` (`(coarse_unknown, [(fine_frag, g)])`),
+/// capped against each participating unknown's external positive conductance.
+fn corrections_from_actual(
+    live: &[(u32, Vec<(u32, f64)>)],
+    unknown_of: &[u32],
+    external: &[f64],
     share: f64,
 ) -> Vec<Branch> {
-    let mut faces: Vec<Vec<Branch>> = Vec::with_capacity(hanging.len());
-    let mut raw = vec![0.0f64; positive.len()];
-    for (face, &sheet) in hanging.iter().zip(sheets) {
-        let total: f64 = face.fine.iter().map(|f| f.1).sum::<f64>() / sheet;
-        let mut branches = Vec::new();
-        for (k, &(fk, gk)) in face.fine.iter().enumerate() {
-            for &(fl, gl) in &face.fine[k + 1..] {
-                let (a, b) = (unknown_of[fk as usize], unknown_of[fl as usize]);
-                if a != b {
-                    let g = (gk / sheet) * (gl / sheet) / total;
-                    raw[a as usize] += g;
-                    raw[b as usize] += g;
-                    branches.push(Branch {
-                        a,
-                        b,
-                        conductance_s: -g,
-                    });
-                }
-            }
+    let mut faces: Vec<(u32, Vec<Branch>)> = Vec::with_capacity(live.len());
+    let mut raw = vec![0.0f64; external.len()];
+    for (uc, fine) in live {
+        let branches = face_correction_branches(*uc, fine, unknown_of, &mut raw);
+        if !branches.is_empty() {
+            faces.push((*uc, branches));
         }
-        faces.push(branches);
     }
+    scale_corrections(faces, &raw, external, share)
+}
+
+fn scale_corrections(
+    faces: Vec<(u32, Vec<Branch>)>,
+    raw: &[f64],
+    external: &[f64],
+    share: f64,
+) -> Vec<Branch> {
     let allowed = |u: u32| {
-        let taken = raw[u as usize];
+        let idx = u as usize;
+        let taken = raw.get(idx).copied().unwrap_or(0.0);
         if taken > 0.0 {
-            (share * positive[u as usize] / taken).min(1.0)
+            (share * external.get(idx).copied().unwrap_or(0.0) / taken).min(1.0)
         } else {
             1.0
         }
     };
-    let mut out = Vec::with_capacity(faces.iter().map(Vec::len).sum());
-    for mut branches in faces {
-        let scale = branches
-            .iter()
-            .flat_map(|b| [allowed(b.a), allowed(b.b)])
-            .fold(1.0f64, f64::min)
-            .max(0.0);
+    let mut out = Vec::with_capacity(faces.iter().map(|(_, b)| b.len()).sum());
+    for (uc, mut branches) in faces {
+        let mut scale = if (uc as usize) < external.len() {
+            allowed(uc)
+        } else {
+            1.0
+        };
+        for b in &branches {
+            scale = scale.min(allowed(b.a)).min(allowed(b.b));
+        }
+        scale = scale.max(0.0);
         if scale < 1.0 {
             for branch in &mut branches {
                 branch.conductance_s *= scale;
@@ -186,6 +254,32 @@ fn corrections(
         out.extend(branches);
     }
     out
+}
+
+/// The negative fine-to-fine branches of every hanging face
+/// ([`crate::mesh::Hanging`]), from each face's sheet resistance, the
+/// unknown of each fragment and each unknown's positive conductance.
+#[cfg(test)]
+fn corrections(
+    hanging: &[Hanging],
+    sheets: &[f64],
+    unknown_of: &[u32],
+    positive: &[f64],
+    share: f64,
+) -> Vec<Branch> {
+    let live: Vec<(u32, Vec<(u32, f64)>)> = hanging
+        .iter()
+        .zip(sheets)
+        .map(|(face, &sheet)| {
+            let uc = unknown_of
+                .get(face.coarse as usize)
+                .copied()
+                .unwrap_or(u32::MAX);
+            let fine = face.fine.iter().map(|&(fk, gk)| (fk, gk / sheet)).collect();
+            (uc, fine)
+        })
+        .collect();
+    corrections_from_actual(&live, unknown_of, positive, share)
 }
 
 /// The assembled system in merged triplet form.
