@@ -14,7 +14,7 @@
     "contracts/setup.tsp": "5a2c4a459e568bc5048684089906455a2603cd0a0c82801669e8ae0af7db0a08",
     "contracts/sidecars.tsp": "ce1345d04141d49488fa65dcdfa80f8d1d81efb80bfa40f8c85b280b8848b18d",
     "contracts/studio.tsp": "468e58b97b06b1ff6ad8c7ec2ab92f4c39bc388e470c72b4471a65495f325318",
-    "package-lock.json": "589a4f4760ea64aaba3dc6856735ba08370b1501254a0827186d20ffaabc03da",
+    "package-lock.json": "bb43acd270149e91b0f83bef72abfebddae0f388e05469096c0e7c703ab2200a",
     "package.json": "c3770b5c62f351f61bdf8d4aaf3d047f0cc8cf2be69c8aa2e527529ebd439b39",
     "scripts/clean-generated.mjs": "1165a0d691c74094edbb63bfcf1da76169e46b39cb631eec6fbe9cbcd006da31",
     "scripts/generated-manifest.mjs": "5ffa09b74765dedb91569d2dc1e3396b44be646bd83d867b675718bb0ab89b10",
