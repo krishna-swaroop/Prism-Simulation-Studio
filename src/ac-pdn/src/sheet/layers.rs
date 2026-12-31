@@ -341,9 +341,16 @@ impl Layers {
     }
 
     /// Per layer, whether each triangle lacks copper there. Triangles that no
-    /// copper edge parts are alike, so one of them is asked.
+    /// copper edge parts are alike, so one of them is asked. Where a gap
+    /// between two nets is too narrow for the mesh to follow both its edges
+    /// they would be one piece: there each is asked, and stands by itself.
     #[must_use]
-    pub fn missing(&self, plan: &Plan, conductors: &[Conductor]) -> Vec<Vec<bool>> {
+    pub fn missing(
+        &self,
+        plan: &Plan,
+        (conductors, planes): (&[Conductor], &[(String, String)]),
+        threads: usize,
+    ) -> Vec<Vec<bool>> {
         let mut part = vec![NONE; plan.t.len()];
         let mut largest: Vec<usize> = Vec::new();
         for first in 0..plan.t.len() {
@@ -371,18 +378,63 @@ impl Layers {
             }
             largest.push(best);
         }
-        (0..self.len())
-            .map(|l| {
-                let mine: Vec<&Conductor> = (0..conductors.len())
-                    .filter(|&k| self.of[k] == l)
-                    .map(|k| &conductors[k])
-                    .collect();
-                let open: Vec<bool> = largest
+        let every: Vec<usize> = (0..self.len()).collect();
+        crate::kernel::cut::par_map_items(&every, threads, &|&l| {
+            let mine: Vec<usize> = (0..conductors.len()).filter(|&k| self.of[k] == l).collect();
+            let net = |t: usize| {
+                let on = mine
                     .iter()
-                    .map(|&t| !mine.iter().any(|c| c.contains(plan.centre(t))))
-                    .collect();
-                part.iter().map(|&n| open[n as usize]).collect()
-            })
-            .collect()
+                    .find(|&&k| conductors[k].contains(plan.centre(t)));
+                on.map(|&k| planes[k].1.as_str())
+            };
+            let whole: Vec<Option<&str>> = largest.iter().map(|&t| net(t)).collect();
+            let mut out: Vec<bool> = part.iter().map(|&n| whole[n as usize].is_none()).collect();
+            // one net on the layer cannot meet another
+            if mine.iter().all(|&k| planes[k].1 == planes[mine[0]].1) {
+                return out;
+            }
+            let each: Vec<Option<&str>> = (0..out.len())
+                .map(|t| if out[t] { None } else { net(t) })
+                .collect();
+            // the nets that meet at each corner
+            let mut at: BTreeMap<u32, Vec<&str>> = BTreeMap::new();
+            for (t, net) in each.iter().enumerate() {
+                for v in plan.t[t] {
+                    let nets = at.entry(v).or_default();
+                    nets.extend(net.filter(|n| !nets.contains(n)));
+                }
+            }
+            let strip = |t: usize| !out[t] && each[t].is_none();
+            let mut seen = vec![false; out.len()];
+            let mut open = Vec::new();
+            for first in (0..out.len()).filter(|&t| strip(t)) {
+                if std::mem::replace(&mut seen[first], true) {
+                    continue;
+                }
+                let (mut some, mut k) = (vec![first], 0);
+                let mut nets: Vec<&str> = Vec::new();
+                while let Some(&t) = some.get(k) {
+                    k += 1;
+                    for v in plan.t[t] {
+                        for n in &at[&v] {
+                            if !nets.contains(n) {
+                                nets.push(n);
+                            }
+                        }
+                    }
+                    for o in plan.t2e[t].into_iter().flat_map(|e| plan.e2t[e as usize]) {
+                        if o != NONE && strip(o as usize) && !seen[o as usize] {
+                            seen[o as usize] = true;
+                            some.push(o as usize);
+                        }
+                    }
+                }
+                if nets.len() > 1 {
+                    open.extend(some);
+                }
+            }
+            open.into_iter().for_each(|t| out[t] = true);
+            out
+        })
     }
 }

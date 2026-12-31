@@ -163,6 +163,10 @@ pub fn run_sheet(
 /// own answer, that still is an answer.
 const APART: f64 = 0.5;
 
+/// Share of its capacitance's impedance below which a rail is joined to its
+/// reference.
+const JOINED: f64 = 0.2;
+
 /// Skin depths in the thickest copper up to which the circuit's sheets tell
 /// how current keeps to its faces.
 const DEPTHS: f64 = 2.0;
@@ -228,6 +232,14 @@ pub fn run_from_dc(
         Ok(CMatrix::from_fn(p, |i, j| z.get(i, j) + common(TAU * f)))
     };
     let (one, two) = (low(middle)?, at(middle).ok_or("no field in the band")?);
+    // seen from a part two nets that nothing joins are a capacitor
+    let (alone, seen) = (common(TAU * middle).norm(), two.get(0, 0).norm());
+    if seen < JOINED * alone {
+        return Err(format!(
+            "the two nets are joined in the fields: {seen:.1e} ohm between them, their \
+             capacitance alone has {alone:.1e}"
+        ));
+    }
     let gap = apart(&one, two);
     // a rail that hangs together by tracks on a layer without planes does so
     // in the circuit but not between the planes
@@ -359,7 +371,7 @@ fn solve_sheet(
     let mut more: Vec<([f64; 2], f64)> = Vec::new();
     let (plan, mut missing) = loop {
         let plan = sheet::plan::Plan::new(&edges, &circles, &more, &sizes)?;
-        let missing = layers.missing(&plan, &m.conductors);
+        let missing = layers.missing(&plan, (&m.conductors, &m.planes), threads);
         // where a layer has no copper, cells no wider than its cavities let
         // the field between two planes be told
         let before = more.len();

@@ -27,7 +27,7 @@
 use crate::kernel::curve::{Curve, Pt, dist};
 use crate::kernel::cut::par_map_items;
 use crate::kernel::shape::Conductor;
-use crate::material::wall_impedance;
+use crate::material::{through_impedance, wall_impedance};
 use crate::policy::{COPPER_SIGMA, MU0};
 use faer::linalg::solvers::Solve;
 use faer::{Mat, Side};
@@ -71,8 +71,8 @@ pub struct PathZ {
     pub n: usize,
     /// H, row-major.
     pub inductance: Vec<f64>,
-    /// Squares of copper face: the pads and tracks, the barrels, the plane.
-    pub squares: [Vec<f64>; 3],
+    /// Squares of copper face by what the current there meets, as [`Loss`].
+    pub squares: [Vec<f64>; 6],
     thickness: [f64; 2],
 }
 
@@ -80,11 +80,14 @@ impl PathZ {
     /// `Z(ω)`, row-major.
     #[must_use]
     pub fn at(&self, w: f64) -> Vec<Complex64> {
-        // two faces share a pad's thickness
+        let own = wall_impedance(self.thickness[0], COPPER_SIGMA, w);
         let face = [
-            wall_impedance(0.5 * self.thickness[0], COPPER_SIGMA, w),
+            own,
             wall_impedance(crate::policy::PLATING_M, COPPER_SIGMA, w),
             wall_impedance(self.thickness[1], COPPER_SIGMA, w),
+            through_impedance(self.thickness[0], COPPER_SIGMA, w),
+            // `tanh` for `coth`: the other face is held by the part's metal
+            Complex64::new(0.0, w * MU0) / (COPPER_SIGMA * own),
         ];
         (0..self.n * self.n)
             .map(|i| {
@@ -97,6 +100,19 @@ impl PathZ {
             })
             .collect()
     }
+}
+
+/// What the current of a face meets: the copper above the plane, a barrel's
+/// plating, the plane, the current on its copper's other face, a pad's copper
+/// under the part soldered on, and that part's own metal on the pad's upper
+/// face, which costs nothing here.
+enum Loss {
+    Copper,
+    Barrel,
+    Plane,
+    Other,
+    Pad,
+    Part,
 }
 
 /// Grid steps across the smallest pad.
@@ -924,15 +940,55 @@ impl System {
         g: &Geometry,
         (x, holes, flux): (&Mat<f64>, &Aperture, &[Vec<f64>]),
         threads: usize,
-    ) -> [Vec<f64>; 3] {
+    ) -> [Vec<f64>; 6] {
         let k = self.crossing;
         let drives: usize = self.drives.iter().map(Vec::len).sum();
         let nb = self.strips.len() - drives;
-        let mut out = [vec![0.0; k * k], vec![0.0; k * k], vec![0.0; k * k]];
-        for e in 0..nb {
+        let mut out: [Vec<f64>; 6] = std::array::from_fn(|_| vec![0.0; k * k]);
+        let place = |s: &Strip| {
+            let at = [s.lo[0], s.lo[1], s.hi[0], s.hi[1]].map(f64::to_bits);
+            (s.along, at)
+        };
+        // a cell's two faces
+        let mut pair = BTreeMap::new();
+        for e in (0..nb).filter(|&e| self.kinds[e] == ON_PAD) {
+            pair.entry(place(&self.strips[e]))
+                .or_insert_with(Vec::new)
+                .push(e);
+        }
+        let covered = |s: &Strip| {
+            let at = [0, 1].map(|k| 0.5 * (s.lo[k] + s.hi[k]) / MM);
+            let mut pads = path.sides.iter().flat_map(|s| &s.pads);
+            pads.any(|p| (0..2).all(|k| p[0][k] < at[k] && at[k] < p[1][k]))
+        };
+        let mut add = |to: Loss, (e, f): (usize, usize)| {
             let q = self.strips[e].length() / self.strips[e].width();
+            let to = &mut out[to as usize];
             for ij in 0..k * k {
-                out[usize::from(self.kinds[e])][ij] += q * x[(e, ij / k)] * x[(e, ij % k)];
+                to[ij] += q * x[(e, ij / k)] * x[(f, ij % k)];
+            }
+        };
+        for e in (0..nb).filter(|&e| self.kinds[e] != ON_PAD) {
+            add(Loss::Barrel, (e, e));
+        }
+        for faces in pair.into_values() {
+            let lower = faces
+                .iter()
+                .copied()
+                .min_by(|&a, &b| self.strips[a].at.abs().total_cmp(&self.strips[b].at.abs()));
+            let Some(lower) = lower else { continue };
+            if covered(&self.strips[lower]) {
+                for &a in &faces {
+                    let to = if a == lower { Loss::Pad } else { Loss::Part };
+                    add(to, (a, a));
+                }
+                continue;
+            }
+            for &a in &faces {
+                add(Loss::Copper, (a, a));
+                for &b in faces.iter().filter(|b| **b != a) {
+                    add(Loss::Other, (a, b));
+                }
             }
         }
         let current = |e: usize, i: usize| {
@@ -965,14 +1021,14 @@ impl System {
         };
         let spots = faces.spots(g, 4.0 * path.height * MM + 0.2);
         for part in par_map_items(&spots, threads, &|s| faces.loss(s)) {
-            for (o, v) in out[2].iter_mut().zip(part) {
+            for (o, v) in out[Loss::Plane as usize].iter_mut().zip(part) {
                 *o += v;
             }
         }
         // the rims of the hole and of the land, round which each current goes
         for (i, (_, [_, land, hole])) in faces.feet.iter().enumerate() {
             if hole > land {
-                out[2][i * k + i] +=
+                out[Loss::Plane as usize][i * k + i] +=
                     path.thickness[1] * MM / std::f64::consts::TAU * (1.0 / land + 1.0 / hole);
             }
         }
@@ -1360,7 +1416,16 @@ mod tests {
             thickness: [35e-6; 2],
         };
         let z = p.solve(4).unwrap_or_else(|e| panic!("{e}"));
-        (z.inductance[0] * 1e12, z.squares.iter().map(|s| s[0]).sum())
+        // the reference's pads are bare
+        let faces = [
+            Loss::Copper,
+            Loss::Barrel,
+            Loss::Plane,
+            Loss::Pad,
+            Loss::Part,
+        ];
+        let squares = faces.map(|k| z.squares[k as usize][0]);
+        (z.inductance[0] * 1e12, squares.iter().sum())
     }
 
     fn ph(height: f64, cavity: f64, hole: Option<(f64, f64)>) -> f64 {
