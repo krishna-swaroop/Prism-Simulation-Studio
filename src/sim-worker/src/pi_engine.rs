@@ -597,6 +597,13 @@ fn judge(
         redundant_db: pl.s.redundant_db,
     };
     let mut found = findings::impedance(&check);
+    let rail_loads: Vec<(&str, usize, &str)> =
+        pl.a.loads
+            .iter()
+            .enumerate()
+            .map(|(k, l)| (l.id.as_str(), k, l.rail.as_str()))
+            .collect();
+    found.extend(findings::isolated_ports(&bare, &rail_loads));
     found.extend(pl.unregulated(models).into_iter().map(|part| {
         let warn = findings::Severity::Warn;
         let mut f = findings::Finding::new("impedance", "unmodelled_regulator", warn);

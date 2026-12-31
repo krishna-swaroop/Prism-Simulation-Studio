@@ -227,6 +227,54 @@ pub fn impedance(c: &Check<'_>) -> Vec<Finding> {
     out
 }
 
+/// A load whose lowest-frequency bare impedance exceeds its rail's median by
+/// more than this factor (and sits above [`ISOLATED_FLOOR_OHM`]) is likely
+/// disconnected from the rail's copper.
+const ISOLATED_RATIO: f64 = 10.0;
+const ISOLATED_FLOOR_OHM: f64 = 10.0;
+
+/// Flags any load whose lowest-frequency bare impedance sits far above its
+/// same-rail peers, pointing to an island or broken connection on the rail.
+#[must_use]
+pub fn isolated_ports(bare: &Evaluation, loads: &[(&str, usize, &str)]) -> Vec<Finding> {
+    let Some(&f0) = bare.freqs.first() else {
+        return Vec::new();
+    };
+    let mut by_rail: std::collections::BTreeMap<&str, Vec<(&str, f64)>> =
+        std::collections::BTreeMap::new();
+    for &(name, port, rail) in loads {
+        let Some(&(_, z)) = bare.curve(port, port).first() else {
+            continue;
+        };
+        let mag = z.norm();
+        if mag.is_finite() {
+            by_rail.entry(rail).or_default().push((name, mag));
+        }
+    }
+    let mut out = Vec::new();
+    for entries in by_rail.into_values() {
+        if entries.len() < 2 {
+            continue;
+        }
+        let mut mags: Vec<f64> = entries.iter().map(|(_, z)| *z).collect();
+        mags.sort_by(f64::total_cmp);
+        let med = mags[(mags.len() - 1) / 2];
+        let limit = (med * ISOLATED_RATIO).max(ISOLATED_FLOOR_OHM);
+        for (name, z) in entries {
+            if z > limit {
+                let mut f = Finding::new("impedance", "isolated_port", Severity::Warn);
+                f.load = Some(name.to_owned());
+                f.at_hz = Some(f0);
+                f.value_ohm = Some(z);
+                f.limit_ohm = Some(med);
+                f.objects = vec![name.to_owned()];
+                out.push(f);
+            }
+        }
+    }
+    out
+}
+
 /// Plane noise findings: a load on a mode's antinode, and the strongest
 /// couplings (`names` the observed ports' names).
 #[must_use]
@@ -255,4 +303,33 @@ pub fn plane_noise(
         out.push(f);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::impedance::Complex64;
+    use crate::impedance::evaluate::evaluate;
+    use crate::impedance::extraction::Extraction;
+
+    #[test]
+    fn isolated_ports_flags_capacitively_cut_off_load_against_rail_peers() {
+        let zero = Complex64::new(0.0, 0.0);
+        let peer = Complex64::new(200.0, -3.3e4);
+        let cut = Complex64::new(2.0e6, -3.3e8);
+        let x = Extraction {
+            names: vec!["U1".into(), "U2".into(), "U6".into()],
+            freqs: vec![1e3],
+            z: vec![vec![peer, zero, zero, zero, peer, zero, zero, zero, cut]],
+        };
+        let bare = evaluate(&x, &[0, 1, 2], &[]).expect("bare evaluation");
+        let found = isolated_ports(
+            &bare,
+            &[("U1", 0, "3V3"), ("U2", 1, "3V3"), ("U6", 2, "3V3")],
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].kind, "isolated_port");
+        assert_eq!(found[0].load.as_deref(), Some("U6"));
+        assert_eq!(found[0].severity, Severity::Warn);
+    }
 }
