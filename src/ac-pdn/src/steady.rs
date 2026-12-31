@@ -24,11 +24,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::policy::{COPPER_SIGMA, COPPER_THICKNESS, PLATING_M};
 
+mod barrels;
+
 /// Smallest cell, at the parts' pads (m), and halvings from the largest.
 const FINEST: f64 = 0.1e-3;
 const LEVELS: u8 = 3;
 /// A cell may be as wide as this share of its way to the nearest pad.
 const GROWS: f64 = 0.3;
+/// The same for a cell at a barrel, which current goes round.
+const ROUND: f64 = 0.1;
+/// Sheets each foil is taken as, so that its current can keep to one face.
+const SHEETS: usize = 2;
 /// Lowering tolerance (nm).
 const TOLERANCE: f64 = 1e3;
 
@@ -161,7 +167,12 @@ pub fn circuit(
             found[n][side].entry(key.clone()).or_insert((at, half));
         }
     }
-    let mesh = cut(&model, &boxes)?;
+    let walls: Vec<Rect> = model
+        .barrels
+        .iter()
+        .filter_map(|b| Some(b.wall.as_ref()?.bounds))
+        .collect();
+    let mesh = cut(&model, &boxes, &walls)?;
     tell(t0, "mesh");
     let sheet = |key: &str| {
         let t = model.conductor(key).and_then(|c| c.thickness_m);
@@ -209,18 +220,18 @@ pub fn circuit(
     if pads.iter().flatten().any(Vec::is_empty) {
         return Ok(None);
     }
-    joined(&mesh, &net, &pads)
+    joined((&model, &mesh, &plating), &net, &pads)
 }
 
 /// The mesh, fine at the parts' pads and wider away from them.
-fn cut(model: &BoardModel, boxes: &[Rect]) -> Result<Mesh, String> {
+fn cut(model: &BoardModel, boxes: &[Rect], walls: &[Rect]) -> Result<Mesh, String> {
     let base = FINEST * f64::from(1_u32 << LEVELS);
     let area: f64 = model.planes.iter().map(|p| p.bounds.area() / NM / NM).sum();
     let options = MeshOptions {
         budget: (area / (base * base)).ceil().max(1.0) as u64,
         accuracy_level: 8,
         pads: PadAssociation::Majority,
-        vias: ViaContact::Wall,
+        vias: ViaContact::Apart,
         contact: PadContact::Distributed,
     };
     let (grid, _, _) = shared_grid(model, &options).map_err(text)?;
@@ -230,7 +241,13 @@ fn cut(model: &BoardModel, boxes: &[Rect]) -> Result<Mesh, String> {
             .iter()
             .map(|b| peec_loop::region::gap(b, &r))
             .fold(f64::INFINITY, f64::min);
-        level < LEVELS && (r.max_x - r.min_x) > GROWS * away.max(FINEST * NM)
+        let wide = r.max_x - r.min_x;
+        if level >= LEVELS || wide <= FINEST * NM {
+            return false;
+        }
+        let at_wall = || walls.iter().any(|w| peec_loop::region::gap(w, &r) <= 0.0);
+        let away = away.max(FINEST * NM);
+        wide > GROWS * away || (wide > ROUND * away && at_wall())
     };
     let mut refined = Refinement::default();
     for (p, plane) in model.planes.iter().enumerate() {
@@ -270,7 +287,7 @@ fn find(up: &mut [usize], mut x: usize) -> usize {
 /// The mesh's branches and the parts, or none if a part has no way
 /// to another.
 fn joined(
-    mesh: &Mesh,
+    (model, mesh, plating): (&BoardModel, &Mesh, &Plating),
     net: &dcmesh::Extracted,
     pads: &[[Vec<Pad>; 2]],
 ) -> Result<Option<Circuit>, String> {
@@ -300,10 +317,19 @@ fn joined(
     for (f, &u) in mesh.fragments.iter().zip(&mesh.unknown_of) {
         out.area[u as usize] += f.area_m2;
     }
+    let origins = net.net.branches.iter().zip(&net.origins);
+    for (k, (_, origin)) in origins.filter(|b| b.0.r > 0.0).enumerate() {
+        if let dcmesh::Origin::Link { from, to, side } = origin {
+            let at = |f: u32| mesh.fragments[f as usize].point_m;
+            out.aside(k, (at(*from), at(*to)), usize::from(side.is_x()))?;
+        }
+    }
+    out.barrels(model, mesh, plating)?;
     for sides in pads {
         out.part(sides)?;
     }
     out.area.resize(out.nodes, 0.0);
+    out.layered(SHEETS)?;
     let root = out.pieces();
     let roots = out.parts[0].map(|x| root[x]);
     if roots[0] == roots[1] {
@@ -315,10 +341,129 @@ fn joined(
 
 /// Resistance of a pad's copper with a part soldered on, over its own.
 const SOLDER: f64 = 1e-3;
+/// Resistance of the way from a piece of copper to a barrel (ohm): the mesh
+/// has it.
+const LEAD: f64 = 1e-6;
 /// Height of a part's current over the pads (m).
 const LIFT: f64 = 5e-6;
 
+/// Ends no farther to one side of each other than this (m) are taken as
+/// opposite.
+const ASIDE: f64 = 1e-6;
+
 impl Circuit {
+    /// A sheet from `node` along axis `o`, from `from` to `to` (m) there,
+    /// around `middle` on the other and `wide` across: the node at its end.
+    fn across(
+        &mut self,
+        node: usize,
+        (o, from, to): (usize, f64, f64),
+        (middle, wide, z): (f64, f64, f64),
+        r: f64,
+    ) -> Result<usize, String> {
+        if (to - from).abs() < ASIDE {
+            return Ok(node);
+        }
+        let (mut min, mut max) = ([0.0, 0.0, z], [0.0, 0.0, z]);
+        (min[o], max[o]) = (from.min(to), from.max(to));
+        (min[1 - o], max[1 - o]) = (middle - 0.5 * wide, middle + 0.5 * wide);
+        let end = self.nodes;
+        self.nodes += 1;
+        // along the positive axis
+        let (a, b) = if to > from { (node, end) } else { (end, node) };
+        self.links.push(Link {
+            a,
+            b,
+            r,
+            element: Some(
+                Bar::new(min, max, [Axis::X, Axis::Y][o])
+                    .map_err(text)?
+                    .into(),
+            ),
+            skin: None,
+        });
+        Ok(end)
+    }
+
+    /// From the copper `node` stands for to a strip of a barrel's wall.
+    fn leads(
+        &mut self,
+        node: usize,
+        (from, to): ([f64; 2], [f64; 2]),
+        (z, wide): (f64, f64),
+    ) -> Result<usize, String> {
+        let turn = self.across(node, (0, from[0], to[0]), (from[1], wide, z), LEAD)?;
+        self.across(turn, (1, from[1], to[1]), (to[0], wide, z), LEAD)
+    }
+
+    /// Link `k` leads from one point to another that lies to one side too, on
+    /// axis `o`: that way has its flux as well. Left out, a loop would not
+    /// close, and read low by what is missing.
+    fn aside(
+        &mut self,
+        k: usize,
+        (from, to): ([f64; 2], [f64; 2]),
+        o: usize,
+    ) -> Result<(), String> {
+        let Some(Element::Bar(bar)) = self.links[k].element else {
+            return Ok(());
+        };
+        let c = 1 - o;
+        let place = (
+            0.5 * (from[c] + to[c]),
+            bar.extent(c).max(ASIDE),
+            bar.centre()[2],
+        );
+        let r = self.links[k].r * SOLDER;
+        let (end, next) = (self.links[k].b, self.nodes);
+        // from the link's own end on, turned round: the new node is the link's
+        if self.across(end, (o, to[o], from[o]), place, r)? == next {
+            self.links[k].b = next;
+        }
+        Ok(())
+    }
+
+    /// Each piece of foil as `n` sheets that share its ends.
+    fn layered(&mut self, n: usize) -> Result<(), String> {
+        if n < 2 {
+            return Ok(());
+        }
+        let mut out = Vec::new();
+        for l in self.links.drain(..) {
+            let flat = |e: &Bar| e.axis() != Axis::Z;
+            let (Some(Element::Bar(b)), Some(inner)) = (
+                l.element
+                    .as_ref()
+                    .filter(|e| matches!(e, Element::Bar(b) if flat(b))),
+                l.skin,
+            ) else {
+                out.push(l);
+                continue;
+            };
+            // mu0 sigma t^2 and r w / l = 1 / (sigma t)
+            let t = (inner.skin.tau() / (crate::policy::MU0 * COPPER_SIGMA)).sqrt();
+            let (c, axis) = (b.centre(), b.axis());
+            let half = [0, 1, 2].map(|k| 0.5 * b.extent(k));
+            for k in 0..n {
+                let z = c[2] + ((k as f64 + 0.5) / n as f64 - 0.5) * t;
+                let lo = [c[0] - half[0], c[1] - half[1], z];
+                let hi = [c[0] + half[0], c[1] + half[1], z];
+                out.push(Link {
+                    a: l.a,
+                    b: l.b,
+                    r: l.r * n as f64,
+                    element: Some(Bar::new(lo, hi, axis).map_err(text)?.into()),
+                    skin: Some(Inner {
+                        skin: Skin::sheet(t / n as f64, n as f64 / (COPPER_SIGMA * t)),
+                        counted: 0.5,
+                    }),
+                });
+            }
+        }
+        self.links = out;
+        Ok(())
+    }
+
     /// Per node the first node of the copper it is on.
     #[must_use]
     pub fn pieces(&self) -> Vec<usize> {
@@ -451,6 +596,72 @@ mod tests {
         let [first, second] = c.parts[0];
         assert_eq!((on[0], on[1]), (on[first], on[second]));
         assert_ne!(on[0], on[1]);
+        Ok(())
+    }
+
+    /// Way from `a` to `b` by the elements passed, along each axis.
+    fn way(c: &Circuit, a: usize, b: usize) -> Option<[f64; 3]> {
+        let mut at: BTreeMap<usize, [f64; 3]> = [(a, [0.0; 3])].into();
+        for _ in 0..c.links.len() {
+            for l in &c.links {
+                let Some(Element::Bar(e)) = l.element else {
+                    continue;
+                };
+                let k = [Axis::X, Axis::Y, Axis::Z]
+                    .iter()
+                    .position(|x| *x == e.axis())?;
+                for (from, to, sign) in [(l.a, l.b, 1.0), (l.b, l.a, -1.0)] {
+                    if let (Some(mut p), false) = (at.get(&from).copied(), at.contains_key(&to)) {
+                        p[k] += sign * e.extent(k);
+                        at.insert(to, p);
+                    }
+                }
+            }
+        }
+        at.get(&b).copied()
+    }
+
+    #[test]
+    fn a_link_leads_to_a_point_beside_its_axis() -> Result<(), String> {
+        for (from, to) in [([0.0, 0.0], [1e-3, 0.4e-3]), ([0.0, 0.0], [1e-3, -0.4e-3])] {
+            let bar = Bar::new([0.0, 0.0, 0.0], [1e-3, 0.2e-3, 0.0], Axis::X).map_err(text)?;
+            let mut c = Circuit {
+                links: vec![Link {
+                    a: 0,
+                    b: 1,
+                    r: 1e-3,
+                    element: Some(bar.into()),
+                    skin: None,
+                }],
+                nodes: 2,
+                parts: Vec::new(),
+                area: vec![1.0; 2],
+            };
+            c.aside(0, (from, to), 1)?;
+            c.layered(2)?;
+            let p = way(&c, 0, 1).ok_or("no way")?;
+            assert!(
+                (p[0] - to[0]).abs() < 1e-12 && (p[1] - to[1]).abs() < 1e-12,
+                "{p:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_barrel_is_reached_by_way_of_its_own_side() -> Result<(), String> {
+        let mut c = Circuit {
+            links: Vec::new(),
+            nodes: 1,
+            parts: Vec::new(),
+            area: vec![1.0],
+        };
+        let end = c.leads(0, ([1e-3, 2e-3], [0.7e-3, 2.4e-3]), (0.0, 0.1e-3))?;
+        let p = way(&c, 0, end).ok_or("no way")?;
+        assert!(
+            (p[0] + 0.3e-3).abs() < 1e-12 && (p[1] - 0.4e-3).abs() < 1e-12,
+            "{p:?}"
+        );
         Ok(())
     }
 

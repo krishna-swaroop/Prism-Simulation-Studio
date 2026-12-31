@@ -118,6 +118,8 @@ pub enum ViaContact {
     /// Only fragments on the drill wall join the node; the land's spreading
     /// resistance is meshed (`pad_to_barrel: annular-ring`).
     Wall,
+    /// None: the caller joins them, and may do so round the wall.
+    Apart,
 }
 
 impl ViaContact {
@@ -126,6 +128,7 @@ impl ViaContact {
         match self {
             Self::Land => "ideal",
             Self::Wall => "annular-ring",
+            Self::Apart => "apart",
         }
     }
 
@@ -484,7 +487,7 @@ fn associate(
     for (plane_id, plane) in model.planes.iter().enumerate() {
         let plane_id = u32::try_from(plane_id).unwrap_or(u32::MAX);
         for (index, contact) in plane.contacts.iter().enumerate() {
-            if matches!(contact.kind, ContactKind::Via(_)) && options.vias == ViaContact::Wall {
+            if matches!(contact.kind, ContactKind::Via(_)) && options.vias != ViaContact::Land {
                 continue;
             }
             let key = (u64::from(plane_id) << 32) | index as u64;
