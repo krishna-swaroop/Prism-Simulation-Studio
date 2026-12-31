@@ -364,12 +364,15 @@ fn regulators(
         let part = named.split_once(':').map_or(named.as_str(), |x| x.1);
         let t = a.vrm_terminal.as_ref().and_then(terminal);
         let found = t.and_then(|t| at_terminal(part, t, on)).or_else(|| {
-            on.of(part).map(|rail| PortSpec {
-                part: part.to_owned(),
-                rail,
-                role: Role::Regulator,
-                pins: None,
-            })
+            on.touches(part, on.reference)
+                .then(|| on.of(part))
+                .flatten()
+                .map(|rail| PortSpec {
+                    part: part.to_owned(),
+                    rail,
+                    role: Role::Regulator,
+                    pins: None,
+                })
         });
         let missing = || {
             let what = format!("{named}: this regulator has no pad on the check's rails");
@@ -388,7 +391,7 @@ fn regulators(
         let rail = on.nets.get(i)?;
         let port = at_terminal(part, terminal(&s.terminal)?, on);
         port.filter(|p| p.rail == *rail).or_else(|| {
-            on.touches(part, rail).then(|| PortSpec {
+            (on.touches(part, rail) && on.touches(part, on.reference)).then(|| PortSpec {
                 part: part.to_owned(),
                 rail: rail.clone(),
                 role: Role::Regulator,
@@ -821,6 +824,24 @@ mod tests {
             names(&p2),
             [("U1", Role::Load), ("U1 output", Role::Regulator)]
         );
+    }
+
+    #[test]
+    fn source_without_reference_pad_does_not_create_shorted_regulator_port() {
+        // A series pass element (e.g. MOSFET load switch) has pads on VIN and VOUT, none on GND.
+        let parts: &[(&str, &[&str])] = &[
+            ("Q1", &["VIN", "VOUT", "VOUT", "GATE"]),
+            ("U1", &["VOUT", "GND"]),
+            ("C1", &["VOUT", "GND"]),
+        ];
+        let check = json!({"id": "z", "kind": "pi-ac", "rails": ["vout"],
+            "loads": [{"id": "u1", "part": "U1", "rail": "vout"}]});
+        let tree = json!({
+            "terminals": [{"id": "q1-out", "positive": ["main:Q1.1", "main:Q1.2"], "reference": []}],
+            "sources": [{"id": "s", "rail": "vout", "terminal": "q1-out", "component": "main:Q1"}]
+        });
+        let p = planned(check, &["VOUT"], parts, tree).unwrap();
+        assert_eq!(names(&p), [("U1", Role::Load), ("C1", Role::Site)]);
     }
 
     #[test]
