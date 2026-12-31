@@ -176,9 +176,9 @@ pub fn meeting(m: &Model) -> Result<f64, String> {
 
 /// The same from direct current up. The fields are solved where the faces of
 /// copper are apart ([`meeting`]); below, current goes through the foils and
-/// `slow` tells it. What the two differ by where they meet is taken as
-/// inductance near the parts, which stays, and as loss that goes with the
-/// square of frequency.
+/// `slow` tells it. What the two differ by where they meet is taken as the
+/// skin effect, which `slow` has for current on one face only: its loss and
+/// its inductance both go with the square of frequency below.
 ///
 /// # Errors
 /// As [`run_sheet`], and parts of copper that no direct current joins.
@@ -223,7 +223,7 @@ pub fn run_from_dc(
             let (z, k) = (slow.at(TAU * f)?, f / from);
             Ok(CMatrix::from_fn(p, |i, j| {
                 let more = loops.get(i, j) - met.get(i, j);
-                z.get(i, j) + common(TAU * f) + Complex64::new(more.re * k * k, more.im * k)
+                z.get(i, j) + common(TAU * f) + Complex64::new(more.re, more.im * k) * k * k
             }))
         })
         .collect::<Result<_, String>>()?;
