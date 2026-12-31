@@ -7,7 +7,7 @@ use super::plan::{NONE, Plan};
 use super::reduced;
 use crate::kernel::curve::{Pt, cross, sub};
 use crate::kernel::cut::par_map_items;
-use crate::material::{Series, wall_impedance};
+use crate::material::{Series, through_impedance, wall_impedance};
 use crate::policy::{COPPER_SIGMA, MU0};
 use crate::terms::{Term, TermBuilder};
 use faer::linalg::triangular_solve::{
@@ -26,7 +26,7 @@ pub type Column = Vec<(usize, f64)>;
 
 /// Edge unknowns one group of openings may have to be solved on its own, all
 /// with all; larger ones go into the sparse system.
-const ALONE: usize = 6000;
+const ALONE: usize = 3000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Weight {
@@ -46,6 +46,12 @@ pub(super) enum Weight {
     /// [`Self::Face`] where a shape's own current meets the even one: less by
     /// as [`Self::Crowd`] is less than `1 / jωμ₀`.
     Meet(usize, usize, i32),
+    /// Between the cavities above and below a layer: `(above, layer, below)`,
+    /// the layers that bound them. The current on one face of its foil has a
+    /// field on the other.
+    Through(usize, usize, usize),
+    /// What that changes in the cavity above (`true`) or below alone.
+    Back(usize, usize, usize, bool),
     /// A barrel's voltage and current.
     One,
     /// `−Z_wall` of a barrel, by its plating in nm.
@@ -116,6 +122,16 @@ struct Few {
     ports: Vec<(usize, u32, f64)>,
     /// `(weight, voltage unknown, voltage unknown, value)`.
     voltages: Vec<(Weight, u32, u32, f64)>,
+    /// The field on the group's edges (row) of each shape.
+    shapes: Mat<f64>,
+}
+
+/// Edges whose field is that of a few shapes: the edges' places beyond the
+/// unknowns, the shapes' among them.
+pub(super) struct Told {
+    pub edges: usize,
+    pub shapes: usize,
+    pub of: Mat<f64>,
 }
 
 pub struct System<'a> {
@@ -520,7 +536,6 @@ impl<'a> System<'a> {
             width,
         }: &Strip,
     ) -> Vec<(On, f64)> {
-        let width = INSIDE * width;
         let d = sub(b, a);
         let long = d[0].hypot(d[1]);
         let e = [d[0] / long, d[1] / long];
@@ -617,11 +632,11 @@ impl<'a> System<'a> {
     ///
     /// # Errors
     /// An opening whose matrix is not positive definite.
-    pub fn operator(
-        &self,
+    pub fn operator<'b>(
+        &'b self,
         barrels: &[Barrel],
         (mut ports, strips): (Vec<Column>, &BTreeMap<usize, Strip>),
-    ) -> Result<Operator<'a>, String> {
+    ) -> Result<Operator<'b>, String> {
         let strips: BTreeMap<usize, (usize, Vec<(On, f64)>)> = strips
             .iter()
             .map(|(&p, s)| (p, (s.layer, self.along(s))))
@@ -676,8 +691,18 @@ impl<'a> System<'a> {
         parts.extend(large.iter().map(|g| self.alone(g, &strips, self.threads)));
         tell("openings");
         let mut n = self.n;
-        for part in parts {
+        let mut told: Vec<Told> = Vec::new();
+        let mut beyond: HashMap<On, u32> = HashMap::new();
+        for (part, g) in parts.into_iter().zip(small.iter().chain(&large)) {
             let part = part?;
+            told.push(Told {
+                edges: beyond.len(),
+                shapes: n,
+                of: part.shapes,
+            });
+            for &on in &g.edges {
+                beyond.insert(on, beyond.len() as u32);
+            }
             let at = |k: u32| n as u32 + k;
             for &(w, i, j, v) in &part.own {
                 raw.entry(w).or_default().push((at(i), at(j), v));
@@ -724,15 +749,82 @@ impl<'a> System<'a> {
         let terms = par_map_items(&raw, self.threads, &one);
         let terms = terms.into_iter().collect::<Result<Vec<_>, String>>()?;
         drop(raw);
+        let main = terms.len();
+        let mut terms = terms;
+        beyond.values_mut().for_each(|e| *e += n as u32);
+        told.iter_mut().for_each(|t| t.edges += n);
+        terms.extend(self.through(n + beyond.len(), &beyond)?);
         tell("terms");
         Ok(Operator {
+            system: self,
             layers: self.layers,
             pattern,
+            main,
+            told,
             terms,
             ports,
             kinds: vec![0, self.n - self.edge.len(), first_barrel],
             threads: self.threads,
         })
+    }
+
+    /// What the currents on a foil's two faces have in common, on the unknowns
+    /// and, beyond them, the edges the shapes tell.
+    fn through(&self, n: usize, beyond: &HashMap<On, u32>) -> Result<Vec<(Weight, Term)>, String> {
+        let mut raw: BTreeMap<Weight, HashMap<(u32, u32), f64>> = BTreeMap::new();
+        for t in 0..self.plan.t.len() {
+            let m = mass(self.plan.corners(t));
+            let rise = |c: Cavity| {
+                let mut x = self.rises(c, t);
+                x.extend(self.turns(c, t).filter_map(|(k, e, s)| {
+                    let at = self.edge.get(&e).or_else(|| beyond.get(&e))?;
+                    Some((k, *at, s))
+                }));
+                x
+            };
+            for l in (0..self.layers.len()).filter(|&l| self.state[l][t] == State::Copper) {
+                let sides = (self.beside(l, t, false), self.beside(l, t, true));
+                let (Some(a), Some(b)) = sides else { continue };
+                if a.straight || b.straight {
+                    continue;
+                }
+                let (x, y) = (rise(a), rise(b));
+                let at = (a.upper, l, b.lower);
+                let both = raw.entry(Weight::Through(at.0, at.1, at.2)).or_default();
+                for &(k, f, u) in &x {
+                    for &(q, g, v) in &y {
+                        // the pair stands for its mirror too
+                        let twice = if f == g { 2.0 } else { 1.0 };
+                        *both.entry((f.min(g), f.max(g))).or_default() += twice * u * v * m[k][q];
+                    }
+                }
+                for (x, above) in [(x, true), (y, false)] {
+                    let own = raw
+                        .entry(Weight::Back(at.0, at.1, at.2, above))
+                        .or_default();
+                    for &(k, f, u) in &x {
+                        for &(q, g, v) in x.iter().filter(|y| f <= y.1) {
+                            *own.entry((f, g)).or_default() += u * v * m[k][q];
+                        }
+                    }
+                }
+            }
+        }
+        let raw: Vec<(Weight, Vec<(u32, u32, f64)>)> = raw
+            .into_iter()
+            .map(|(w, all)| (w, all.into_iter().map(|((i, j), v)| (i, j, v)).collect()))
+            .collect();
+        let one = |(w, v): &(Weight, Vec<(u32, u32, f64)>)| {
+            let pattern = SymPattern::from_lists(n, &[&v[..]], 1).map_err(text)?;
+            let mut t = TermBuilder::new(Arc::new(pattern));
+            for &(i, j, x) in v {
+                t.add(i as usize, j as usize, x).map_err(text)?;
+            }
+            Ok((*w, t.finish()))
+        };
+        par_map_items(&raw, self.threads, &one)
+            .into_iter()
+            .collect()
     }
 
     fn capacitance(&self, raw: &mut BTreeMap<Weight, Vec<(u32, u32, f64)>>) {
@@ -1031,6 +1123,7 @@ impl<'a> System<'a> {
             drives: Vec::new(),
             ports: Vec::new(),
             voltages: Vec::new(),
+            shapes: Mat::zeros(0, 0),
         };
         for (c, _, _, series) in &drives {
             let ((a, b), h) = *c;
@@ -1105,6 +1198,7 @@ impl<'a> System<'a> {
             out.voltages
                 .extend(volts.map(|((f, e), v)| (weight, f, e, v)));
         }
+        out.shapes = shapes;
         tell("rest");
         Ok(out)
     }
@@ -1313,6 +1407,67 @@ impl<'a> System<'a> {
             }
         }
         out
+    }
+
+    /// What crowding costs in the groups too large to be solved on their own,
+    /// for `m` patterns of all unknowns: `row` has an unknown's part in those
+    /// from some on. What the even current's loss changes by, by weight, and
+    /// per group the loss of its field's own current.
+    pub(super) fn crowded<'r>(
+        &self,
+        m: usize,
+        row: &dyn Fn(usize) -> (usize, &'r [f64]),
+    ) -> (Vec<(Weight, Mat<f64>)>, Vec<Mat<f64>>) {
+        let (mut out, mut owns) = (Vec::new(), Vec::new());
+        for g in self.groups.iter().filter(|g| self.sparse(g)) {
+            let name: HashMap<On, usize> =
+                g.edges.iter().enumerate().map(|(i, &x)| (x, i)).collect();
+            let mut shapes = Mat::<f64>::zeros(g.edges.len(), m);
+            for (i, e) in g.edges.iter().enumerate() {
+                let (from, all) = row(self.edge[e] as usize);
+                (from..).zip(all).for_each(|(j, &v)| shapes[(i, j)] = v);
+            }
+            let corners = |c: &(usize, u32)| Cell::new(self.plan.corners(c.1 as usize));
+            let cells: Vec<Cell> = g.cells.iter().map(corners).collect();
+            let turns: Vec<Vec<(usize, f64)>> = g
+                .cells
+                .iter()
+                .map(|&(l, t)| {
+                    let own = self.fields(l, t as usize);
+                    own.map(|(_, e, s)| (name[&e], s)).collect()
+                })
+                .collect();
+            let mut own = Mat::<f64>::zeros(m, m);
+            self.walls(g, &through(&turns, &shapes), &mut own);
+            for ((l, c), part) in self.faces(g, (&cells, &turns, &shapes, &name), self.threads) {
+                own += &part.own;
+                let mut all = &part.even + &part.meet + part.meet.transpose();
+                let mut both = |v: &[f64], f: u32| {
+                    let (from, r) = row(f as usize);
+                    for (j, &b) in (from..).zip(r).filter(|x| *x.1 != 0.0) {
+                        for (i, &a) in v.iter().enumerate() {
+                            all[(i, j)] += a * b;
+                            all[(j, i)] += a * b;
+                        }
+                    }
+                };
+                for (&f, v) in part.met.iter().chain(&part.mixed) {
+                    both(v, f);
+                }
+                // the voltages among themselves, by the first of each pair
+                let mut by: BTreeMap<u32, Vec<f64>> = BTreeMap::new();
+                for (&(f, e), &v) in &part.voltages {
+                    let to = by.entry(f).or_insert_with(|| vec![0.0; m]);
+                    let v = if f == e { 0.5 * v } else { v };
+                    let (from, r) = row(e as usize);
+                    to[from..].iter_mut().zip(r).for_each(|(a, b)| *a += v * b);
+                }
+                by.iter().for_each(|(&f, v)| both(v, f));
+                out.push((Weight::Face(l, c), all));
+            }
+            owns.push(own);
+        }
+        (out, owns)
     }
 
     /// The loss right at the copper edges. There the current on both faces
@@ -1710,9 +1865,14 @@ fn text(e: impl std::fmt::Display) -> String {
 
 /// `A(ω) = Σ θ(ω) A_t`.
 pub struct Operator<'a> {
+    system: &'a System<'a>,
     layers: &'a Layers,
     pub pattern: Arc<SymPattern>,
+    /// The first `main` are factored; the others, small beside them, are on
+    /// patterns of their own that reach the edges of `told`.
     terms: Vec<(Weight, Term)>,
+    main: usize,
+    told: Vec<Told>,
     ports: Vec<Column>,
     /// First unknown of each kind: voltages, fields, barrel currents.
     kinds: Vec<usize>,
@@ -1751,10 +1911,146 @@ impl Operator<'_> {
                 let more = self.weight(Weight::Crowd(l, n), w) / self.weight(Weight::Flux, w);
                 self.weight(Weight::Face(l, c), w) * more
             }
+            Weight::Through(a, l, b) | Weight::Back(a, l, b, _) => {
+                let (up, down) = (z(a, l), z(l, b));
+                let m = through_impedance(self.layers.thickness[l], COPPER_SIGMA, w);
+                // two cavities' own series matrix, turned round
+                let both = m / (up * down - m * m);
+                match k {
+                    Weight::Back(_, _, _, true) => both * m / up,
+                    Weight::Back(..) => both * m / down,
+                    _ => both,
+                }
+            }
             Weight::One => Complex64::new(1.0, 0.0),
             Weight::Barrel(t) => -wall_impedance(f64::from(t) * 1e-9, COPPER_SIGMA, w),
             Weight::Thin => Complex64::new(0.0, -w * MU0),
         }
+    }
+
+    /// The terms that are not factored, times `x` (a column per port).
+    fn besides(&self, w: f64, x: &[Complex64], columns: usize) -> Vec<Complex64> {
+        let n = self.n();
+        let whole = n + self.told.iter().map(|t| t.of.nrows()).sum::<usize>();
+        let mut out = vec![Complex64::new(0.0, 0.0); n * columns];
+        let theta: Vec<Complex64> = self.terms[self.main..]
+            .iter()
+            .map(|t| self.weight(t.0, w))
+            .collect();
+        for (x, out) in x.chunks(n).zip(out.chunks_mut(n)) {
+            let mut from = x.to_vec();
+            from.resize(whole, Complex64::new(0.0, 0.0));
+            for t in &self.told {
+                for (k, c) in t.of.col_iter().enumerate() {
+                    let v = x[t.shapes + k];
+                    from[t.edges..]
+                        .iter_mut()
+                        .zip(c.iter())
+                        .for_each(|(f, c)| *f += v * c);
+                }
+            }
+            let mut to = vec![Complex64::new(0.0, 0.0); whole];
+            for ((_, t), theta) in self.terms[self.main..].iter().zip(&theta) {
+                for (_, i, j, v) in t.entries() {
+                    to[i] += theta * from[j] * v;
+                    if i != j {
+                        to[j] += theta * from[i] * v;
+                    }
+                }
+            }
+            out.copy_from_slice(&to[..n]);
+            for t in &self.told {
+                for (k, c) in t.of.col_iter().enumerate() {
+                    let all = c.iter().zip(&to[t.edges..]);
+                    out[t.shapes + k] += all.map(|(c, v)| v * c).sum::<Complex64>();
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether some openings are solved without what crowding costs.
+    pub(super) fn is_crowded(&self) -> bool {
+        self.system.groups.iter().any(|g| self.system.sparse(g))
+    }
+
+    /// [`System::crowded`] on a space of `m` patterns, with its weight at each
+    /// of `freqs`. A field's energy and the loss of the currents its own flux
+    /// drives are diagonal together, as [`Weight::Crowd`] has it.
+    ///
+    /// # Errors
+    /// A matrix without eigenvalues.
+    pub(super) fn crowded<'r>(
+        &self,
+        (m, freqs): (usize, &[f64]),
+        row: &(dyn Fn(usize) -> (usize, &'r [f64]) + Sync),
+    ) -> Result<Vec<(Vec<Complex64>, Mat<f64>)>, String> {
+        let at = |f: &dyn Fn(f64) -> Complex64| -> Vec<Complex64> {
+            freqs.iter().map(|x| f(std::f64::consts::TAU * x)).collect()
+        };
+        let (even, owns) = self.system.crowded(m, row);
+        let mut out: Vec<_> = even
+            .into_iter()
+            .map(|(k, d)| (at(&|w| self.weight(k, w)), d))
+            .collect();
+        let flux = self.terms.iter().find(|t| t.0 == Weight::Flux);
+        let groups = self.system.groups.iter().filter(|g| self.system.sparse(g));
+        for (g, own) in groups.zip(owns) {
+            let Some((_, flux)) = flux else { continue };
+            let mine: std::collections::HashSet<usize> = g
+                .edges
+                .iter()
+                .map(|e| self.system.edge[e] as usize)
+                .collect();
+            // the flux's energy on the space
+            let place: HashMap<usize, usize> =
+                mine.iter().enumerate().map(|(k, &e)| (e, k)).collect();
+            let on = {
+                let mut on = Mat::<f64>::zeros(place.len(), m);
+                for (&e, &k) in &place {
+                    let (from, r) = row(e);
+                    (from..).zip(r).for_each(|(j, &v)| on[(k, j)] = v);
+                }
+                on
+            };
+            let entries: Vec<(usize, usize, f64)> = flux
+                .entries()
+                .filter_map(|(_, i, j, v)| Some((*place.get(&i)?, *place.get(&j)?, v)))
+                .collect();
+            let far = columns(place.len(), m, self.threads, &|j, to: &mut [f64]| {
+                let x: Vec<f64> = on.col(j).iter().copied().collect();
+                for &(a, b, v) in &entries {
+                    to[a] += v * x[b];
+                    if a != b {
+                        to[b] += v * x[a];
+                    }
+                }
+            });
+            let energy = times(&on, &far, self.threads);
+            let (s, u) = eigen(&energy, self.threads)?;
+            let least = STILL * s.iter().copied().fold(0.0, f64::max);
+            let kept: Vec<usize> = (0..m).filter(|&i| s[i] > least).collect();
+            let one = Mat::from_fn(m, kept.len(), |i, k| u[(i, kept[k])] / s[kept[k]].sqrt());
+            let lost = times(&one, &product(&own, &one, self.threads), self.threads);
+            let (rates, turn) = eigen(&lost, self.threads)?;
+            // the space's flux by shapes of energy one
+            let shapes = product(&energy, &product(&one, &turn, self.threads), self.threads);
+            let t = self.layers.thickness[g.cells[0].0];
+            for (k, rate) in rates.iter().enumerate() {
+                let free = |w: f64| Complex64::new(0.0, w * MU0);
+                let theta = at(&|w| {
+                    let wall = wall_impedance(t, COPPER_SIGMA, w);
+                    (free(w) + wall * rate.max(0.0)).inv() - free(w).inv()
+                });
+                let c = shapes.col(k);
+                out.push((theta, Mat::from_fn(m, m, |i, j| c[i] * c[j])));
+            }
+        }
+        Ok(out)
+    }
+
+    pub(super) fn told(&self) -> &[Told] {
+        &self.told
     }
 
     pub(super) fn terms(&self) -> &[(Weight, Term)] {
@@ -1835,7 +2131,7 @@ impl Operator<'_> {
     /// A frequency whose system does not factor.
     pub fn sweep(&self, freqs: &[f64]) -> Result<Vec<CMatrix>, String> {
         let show = std::env::var_os("TIMES").is_some();
-        if freqs.len() > FEW && std::env::var_os("FULL").is_none() {
+        if self.is_crowded() || (freqs.len() > FEW && std::env::var_os("FULL").is_none()) {
             return reduced::sweep(self, freqs, &self.kinds, show);
         }
         let all = self.solver()?.fields(freqs);
@@ -1843,9 +2139,10 @@ impl Operator<'_> {
     }
 }
 
-/// Share of its pads' width a strip of current takes: a hair outside of a pad
-/// it would miss some of the voltage, which tells below 10 MHz.
-const INSIDE: f64 = 0.96;
+/// Change of the port matrix that ends the steps by which a foil's two faces
+/// come to feel each other, and the steps at most.
+const SETTLED: f64 = 1e-6;
+const STEPS: usize = 40;
 
 /// Frequencies up to which each is solved in full.
 const FEW: usize = 6;
@@ -1878,19 +2175,40 @@ impl Solver<'_> {
             let w = std::f64::consts::TAU * f;
             let mut a = SymMatrix::zeros(Arc::clone(&self.op.pattern));
             let values = a.values_mut();
-            for (k, t) in &self.op.terms {
+            for (k, t) in &self.op.terms[..self.op.main] {
                 let theta = self.op.weight(*k, w);
                 for (slot, _, _, v) in t.entries() {
                     values[slot] += theta * v;
                 }
             }
-            let x = Factorization::new(&self.symbolic, &a)
-                .and_then(|f| f.solve(&b, ports))
-                .map_err(text)?;
-            let z = |i: usize, j: usize| -> Complex64 {
-                self.ports[i].iter().map(|&(k, v)| v * x[j * n + k]).sum()
+            let factor = Factorization::new(&self.symbolic, &a).map_err(text)?;
+            let mut x = factor.solve(&b, ports).map_err(text)?;
+            let seen = |x: &[Complex64]| {
+                let z = |i: usize, j: usize| -> Complex64 {
+                    self.ports[i].iter().map(|&(k, v)| v * x[j * n + k]).sum()
+                };
+                CMatrix::from_fn(ports, |i, j| 0.5 * (z(i, j) + z(j, i)))
             };
-            Ok((CMatrix::from_fn(ports, |i, j| 0.5 * (z(i, j) + z(j, i))), x))
+            let mut z = seen(&x);
+            // what the factor does not have is small beside it
+            for step in 0.. {
+                let mut side = self.op.besides(w, &x, ports);
+                side.iter_mut().zip(&b).for_each(|(s, b)| *s = b - *s);
+                x = factor.solve(&side, ports).map_err(text)?;
+                let next = seen(&x);
+                let off = reduced::apart(&next, &z, ports);
+                z = next;
+                if std::env::var_os("OPENINGS").is_some() {
+                    eprintln!("  {f:.2e} Hz step {step} moved {off:.1e}");
+                }
+                if off < SETTLED {
+                    break;
+                }
+                if step == STEPS {
+                    return Err(format!("the fields at {f:.1e} Hz do not settle"));
+                }
+            }
+            Ok((z, x))
         };
         par_map_items(freqs, self.at_once, &|f| {
             self.pool.lend(self.inside, || one(f))

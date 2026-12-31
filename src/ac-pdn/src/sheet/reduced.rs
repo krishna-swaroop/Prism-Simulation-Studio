@@ -82,7 +82,7 @@ impl Space {
     }
 
     /// Per unknown its kind and row in it, row-major bases and their places.
-    fn rows(&self) -> Rows {
+    fn rows(&self, op: &Operator) -> Rows {
         let mut at = Vec::new();
         let mut from = 0;
         let bases = self
@@ -96,7 +96,24 @@ impl Space {
                 r
             })
             .collect();
-        Rows { at, bases }
+        let mut out = Rows {
+            at,
+            bases,
+            n: op.n(),
+            told: (0, Vec::new()),
+        };
+        if let Some(first) = op.told().first() {
+            let kind = out.of(first.shapes).0;
+            let (start, basis) = &self.kinds[kind];
+            let mut told = Vec::new();
+            for t in op.told() {
+                let some = basis.subrows(t.shapes - start, t.of.ncols()).to_owned();
+                let of = product(&t.of, &some, op.threads());
+                (0..of.nrows()).for_each(|i| told.extend((0..of.ncols()).map(|j| of[(i, j)])));
+            }
+            out.told = (kind, told);
+        }
+        out
     }
 }
 
@@ -104,10 +121,18 @@ struct Rows {
     /// First unknown, first place in the space, width.
     at: Vec<(usize, usize, usize)>,
     bases: Vec<Vec<f64>>,
+    /// Unknowns; beyond them come the edges that shapes tell, of one kind.
+    n: usize,
+    told: (usize, Vec<f64>),
 }
 
 impl Rows {
     fn of(&self, i: usize) -> (usize, usize, &[f64]) {
+        if i >= self.n {
+            let (k, all) = &self.told;
+            let (_, from, w) = self.at[*k];
+            return (*k, from, &all[(i - self.n) * w..(i - self.n + 1) * w]);
+        }
         let k = self.at.iter().rposition(|a| a.0 <= i).unwrap_or(0);
         let (first, from, w) = self.at[k];
         (
@@ -201,6 +226,9 @@ fn remove(v: &mut [f64], q: &[f64]) {
     v.iter_mut().zip(q).for_each(|(v, q)| *v -= d * q);
 }
 
+/// See [`Small::at`].
+type More = [(Vec<Complex64>, Mat<f64>)];
+
 /// The operator on the space. Its directions are in the order they came, so
 /// a wider space adds rows and leaves the ones there are.
 struct Small {
@@ -225,7 +253,7 @@ impl Small {
     /// `before` is the operator on what the space was: only its new
     /// directions are taken through the terms.
     fn new(op: &Operator, weights: &Weights, space: &Space, before: Option<Self>) -> Self {
-        let (rows, m) = (space.rows(), space.width());
+        let (rows, m) = (space.rows(op), space.width());
         let old: Vec<usize> = match &before {
             Some(b) => b.place.iter().map(Vec::len).collect(),
             None => vec![0; space.kinds.len()],
@@ -371,15 +399,21 @@ impl Small {
         }
     }
 
-    /// The port matrix at each frequency of `weights`.
-    fn at(&self, op: &Operator, weights: &Weights) -> Vec<CMatrix> {
+    /// The port matrix at each frequency of `weights`, with `more` on the
+    /// space: a weight at each frequency and a matrix in the space's order.
+    fn at(&self, op: &Operator, weights: &Weights, more: &More) -> Vec<CMatrix> {
         // few at a time: together they would be larger than the operator
         let every: Vec<usize> = (0..weights.at.ncols() / 2).collect();
         let few = every.chunks(op.threads().max(1));
-        few.flat_map(|f| self.at_few(op, weights, f)).collect()
+        few.flat_map(|f| self.at_few((op, weights, more), f))
+            .collect()
     }
 
-    fn at_few(&self, op: &Operator, weights: &Weights, freqs: &[usize]) -> Vec<CMatrix> {
+    fn at_few(
+        &self,
+        (op, weights, more): (&Operator, &Weights, &More),
+        freqs: &[usize],
+    ) -> Vec<CMatrix> {
         let theta = Mat::from_fn(weights.at.nrows(), 2 * freqs.len(), |q, j| {
             weights.at[(q, 2 * freqs[j / 2] + j % 2)]
         });
@@ -389,6 +423,7 @@ impl Small {
             .map(|r| product(r, &theta, op.threads()))
             .collect();
         let every: Vec<usize> = (0..freqs.len()).collect();
+        let came: Vec<usize> = self.place.iter().flatten().copied().collect();
         par_map_items(&every, op.threads(), &|&f| {
             let mut a = Mat::zeros(self.width, self.width);
             let mut i = 0;
@@ -403,6 +438,13 @@ impl Small {
                     }
                     at += i + 1;
                     i += 1;
+                }
+            }
+            for (theta, d) in more {
+                for (i, &to) in came.iter().enumerate() {
+                    for (j, &from) in came.iter().enumerate() {
+                        a[(to, from)] += theta[freqs[f]] * d[(i, j)];
+                    }
                 }
             }
             self.solve(&mut a)
@@ -432,7 +474,7 @@ impl Small {
 }
 
 /// The largest difference of two port matrices over the entry's own scale.
-fn apart(a: &CMatrix, b: &CMatrix, n: usize) -> f64 {
+pub(super) fn apart(a: &CMatrix, b: &CMatrix, n: usize) -> f64 {
     let mut worst: f64 = 0.0;
     for i in 0..n {
         for j in 0..n {
@@ -528,7 +570,7 @@ pub fn sweep(
         };
         let now_small = Small::new(op, &weights, &space, small.take());
         let t2 = t1.elapsed().as_secs_f64();
-        let now = now_small.at(op, &weights);
+        let now = now_small.at(op, &weights, &[]);
         small = Some(now_small);
         if show {
             eprintln!(
@@ -550,6 +592,16 @@ pub fn sweep(
             );
         }
         if left.is_empty() || (still && checks >= CHECKS) {
+            // the loss that is not in the operator, on the space alone
+            let rows = space.rows(op);
+            let row = |i: usize| {
+                let (_, from, r) = rows.of(i);
+                (from, r)
+            };
+            let more = op.crowded((space.width(), freqs), &row)?;
+            if let (false, Some(small)) = (more.is_empty(), &small) {
+                return Ok(small.at(op, &weights, &more));
+            }
             return Ok(done
                 .into_iter()
                 .zip(now)

@@ -12,6 +12,14 @@ pub fn wall_impedance(t: f64, sigma: f64, w: f64) -> Complex64 {
     plane_surface_impedance(1.0 / sigma, t, w).map_or_else(|_| thick(sigma, w), |z| z.z_self)
 }
 
+/// Field on one face of a conductor of thickness `t` per current on the other,
+/// per square: the direct resistance at low frequency, nothing once the faces
+/// are skin depths apart.
+#[must_use]
+pub fn through_impedance(t: f64, sigma: f64, w: f64) -> Complex64 {
+    plane_surface_impedance(1.0 / sigma, t, w).map_or_else(|_| Complex64::new(0.0, 0.0), |z| z.z_tr)
+}
+
 /// `(1 + j) ρ / δ`: a conductor much thicker than the skin depth.
 fn thick(sigma: f64, w: f64) -> Complex64 {
     let r = (w * MU0 / (2.0 * sigma)).sqrt();

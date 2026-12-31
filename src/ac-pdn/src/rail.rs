@@ -301,7 +301,11 @@ fn solve_sheet(
         }
     };
     let layers = sheet::layers::Layers::new(&m.planes, &m.gaps)?;
-    let on_strips = m.strips.values().flat_map(|s| [s.from, s.to]);
+    // the current's way across a part's gap differs from lane to lane
+    let on_strips = m.strips.values().flat_map(|s| {
+        let at = |x: f64| [0, 1].map(|k| s.from[k] + x * (s.to[k] - s.from[k]));
+        [0.0, 0.3, 0.5, 0.7, 1.0].map(at)
+    });
     sizes.focus = m.posts.iter().map(|p| p.centre).chain(on_strips).collect();
     let local = sheet::plan::Local::new(&sizes);
     let edges = layers.edges(&m.conductors, &local, threads);

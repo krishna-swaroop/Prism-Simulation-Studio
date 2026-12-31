@@ -61,6 +61,13 @@ pub struct Model {
     pub bare: Vec<(String, String)>,
 }
 
+/// Share of its pads' width a part's current takes: a hair outside of a pad
+/// it would miss some of the voltage, which tells below 10 MHz.
+const INSIDE: f64 = 0.96;
+
+/// Lanes that current is cut into.
+const LANES: usize = 6;
+
 /// The current of a part across a layer's gap: from pad to pad, `width` wide.
 #[derive(Clone, Copy, Debug)]
 pub struct Strip {
@@ -790,23 +797,34 @@ impl Builder<'_> {
             let width = wide(&plus[i]).min(wide(&minus[j]));
             group.iter_mut().filter(|g| **g == b).for_each(|g| *g = a);
             let on = plus[i].on;
-            self.ends.push(End {
-                barrel: usize::MAX,
-                plane: on,
-                next: on,
-                hole: 0.0,
-            });
-            out.push(self.chains.len());
-            self.strips.insert(
-                self.chains.len(),
-                Strip {
-                    on,
-                    from,
-                    to,
-                    width,
-                },
-            );
-            self.chains.push(Vec::new());
+            // side by side at one voltage: the current spreads over the pads
+            // as it likes
+            for n in 0..LANES {
+                // narrower to the sides, where current crowds
+                let side = |n: usize| {
+                    let turn = std::f64::consts::PI * n as f64 / LANES as f64;
+                    -0.5 * INSIDE * width * turn.cos()
+                };
+                let (off, wide) = (0.5 * (side(n) + side(n + 1)), side(n + 1) - side(n));
+                let aside = |p: Pt| [p[0] - off * d[1] / l, p[1] + off * d[0] / l];
+                self.ends.push(End {
+                    barrel: usize::MAX,
+                    plane: on,
+                    next: on,
+                    hole: 0.0,
+                });
+                out.push(self.chains.len());
+                self.strips.insert(
+                    self.chains.len(),
+                    Strip {
+                        on,
+                        from: aside(from),
+                        to: aside(to),
+                        width: wide,
+                    },
+                );
+                self.chains.push(Vec::new());
+            }
         }
         out
     }
