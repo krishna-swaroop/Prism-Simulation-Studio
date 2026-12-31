@@ -23,25 +23,30 @@
 //! # Checks
 //!
 //! After every factorisation one fixed pseudo-random right-hand side is
-//! solved.
+//! solved and checked in the symmetrically row-equilibrated frame
+//! `(D A D)(D⁻¹ x) = D b`, where `dᵢ = (maxⱼ |aᵢⱼ|)^{-1/2}` (one-pass
+//! infinity-norm equilibration, matching `rslab`'s scaling and remaining
+//! well-scaled on weak- or zero-diagonal saddle-point rows where
+//! `|aᵢᵢ| ≪ maxⱼ |aᵢⱼ|`).
 //!
-//! - The normwise backward error on the diagonally equilibrated system
-//!   `(D A D)(D⁻¹ x) = D b` with `D = diag(|aᵢᵢ|)^{-1/2}`,
-//!   `‖D(b − A x)‖∞ / (‖D A D‖∞ ‖D⁻¹ x‖∞ + ‖D b‖∞)`, must not exceed
+//! - The equilibrated normwise backward error
+//!   `‖D(b − A x)‖∞ / (‖D A D‖∞ ‖D⁻¹ x‖∞ + ‖D b‖∞)` is compared against
 //!   `γ_3n = 3nu/(1−3nu)` (`u` the unit roundoff; Higham, *Accuracy and
 //!   Stability of Numerical Algorithms*, 2nd ed., Thm 9.4 and §9.4).
-//!   Evaluating it in the equilibrated frame matches `rslab`'s own scaling so
-//!   rows whose magnitudes differ by orders of magnitude do not inflate the
-//!   unscaled residual; a factorisation that suffers element growth still
-//!   exceeds it ([`SparseError::NumericallyBroken`]).
-//! - `‖x‖₁ / ‖b‖₁` is a lower bound on `‖A⁻¹‖₁`, short of it by about `√n`
-//!   where one mode is near singular (the share of a random vector along it),
-//!   so `1 / (‖A‖₁ · bound)` is an upper bound on the reciprocal condition
-//!   number. Below `√n u` the matrix is taken as singular to working
-//!   precision ([`SparseError::Singular`]).
-//!   It is taken on `D A D` with `D = diag(|aᵢᵢ|)^{-1/2}`, so unknowns that
-//!   differ widely in scale (a floating conductor's potential held only by
-//!   its capacitance) do not count as a singular matrix.
+//!   If the unrefined solve exceeds `γ_3n` (which can happen with modest
+//!   Bunch–Kaufman pivot growth or multi-hop scaling mismatch), one step of
+//!   fixed-precision iterative refinement is run on the probe and checked
+//!   against the stricter row-degree bound `γ_{3p}` (`p = max(max_deg, 10)`
+//!   capped at `n`, Higham Thm 12.1 / §12.1): a healthy factor refines to
+//!   working-precision roundoff, while a factor with real element growth or
+//!   corrupted pivots still fails ([`SparseError::NumericallyBroken`]).
+//! - `‖D⁻¹ x‖₁ / ‖D b‖₁` is a lower bound on `‖(D A D)⁻¹‖₁`, short of it by
+//!   about `√n` where one mode is near singular (the share of a random vector
+//!   along it), so `1 / (‖D A D‖∞ · bound)` is an upper bound on the
+//!   reciprocal condition number. Below `√n u` the matrix is taken as singular
+//!   to working precision ([`SparseError::Singular`]). Evaluating it on
+//!   `D A D` ensures unknowns that differ widely in scale (such as a floating
+//!   conductor held only by its capacitance) do not count as singular.
 //!
 //! # Determinism and parallelism
 //!
