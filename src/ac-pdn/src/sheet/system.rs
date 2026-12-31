@@ -592,6 +592,39 @@ impl<'a> System<'a> {
         of(c.upper, -1.0).chain(of(c.lower, 1.0))
     }
 
+    /// The way through the foil of flux through triangle `t` of layer `l`'s
+    /// opening (m). It is the foil's thickness but at copper's edge, which
+    /// flux goes round: a plate of thickness `T` is as one without that ends
+    /// `T/2π [1 + ln(4πD/T)]` further out, `D` how far the edge's own field
+    /// reaches, `h/2π` over a plane `h` away. That moves the energy of `C / √d`
+    /// by `T C² [1 + ln(4πD/T)]`, and straight flux in the edge's triangle
+    /// and in the one between it and the next would have `32/9` and `8/9`.
+    fn across_foil(&self, l: usize, t: usize) -> f64 {
+        let thick = self.layers.thickness[l];
+        let at_copper = self.plan.t2e[t].into_iter().filter(|&e| {
+            let beside = self.plan.e2t[e as usize];
+            beside
+                .iter()
+                .any(|&o| o != NONE && !self.missing[l][o as usize])
+        });
+        let long = |e: u32| {
+            let [a, b] = self.plan.edges[e as usize].map(|v| self.plan.p[v as usize]);
+            crate::kernel::curve::dist(a, b)
+        };
+        let Some(long) = at_copper.map(long).reduce(f64::max) else {
+            return thick;
+        };
+        let high = 2.0 * self.plan.area[t] / long;
+        let near = [false, true].iter().filter_map(|&b| self.beside(l, t, b));
+        let reach = near
+            .map(|c| c.h / std::f64::consts::TAU)
+            .fold(high.max(thick), f64::min);
+        let round = ((4.0 * PI * reach / thick).ln() + 1.0 / 9.0) * 9.0 / 32.0;
+        // closer to the edge than its thickness flux does run straight
+        let far = (high / thick).min(1.0);
+        thick * (far * round.max(0.0) + 1.0 - far)
+    }
+
     /// The potential on triangle `t` of layer `l` of flux through `s` of
     /// layer `k`, out of the cavity between them.
     fn pair(
@@ -612,7 +645,7 @@ impl<'a> System<'a> {
                 _ => 0.0,
             };
         }
-        let mut own = self.layers.thickness[l];
+        let mut own = if s == t { self.across_foil(l, t) } else { 0.0 };
         let sides = [false, true].map(|below| {
             let (a, b) = (self.beside(l, t, below), self.beside(l, s, below));
             match (a, b) {

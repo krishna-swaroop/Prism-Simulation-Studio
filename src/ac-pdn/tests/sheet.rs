@@ -1,9 +1,13 @@
 //! Closed planes with the field of what they lack ([`ac_pdn::sheet`]) on
 //! whole boards, against closed forms and 3D field solves in solid copper.
 
+use ac_pdn::assembly::{Gap, MlPost};
 use ac_pdn::board::{Model, plain};
+use ac_pdn::kernel::curve::{Curve, Pt};
+use ac_pdn::kernel::shape::{Conductor, Role, Shape, Solid};
 use ac_pdn::rail::{Outcome, meeting, run_from_dc, run_sheet};
 use ac_pdn::sheet::plan::Sizes;
+use pi_board::material::{Dielectric, Stack};
 use sim_numerics::matrix::CMatrix;
 use std::f64::consts::TAU;
 use std::path::Path;
@@ -139,5 +143,84 @@ fn a_loop_goes_over_to_steady_flow() -> Result<(), String> {
     let field = solve(&board("cmp-far-slot", &["U1", "C1"])?, &[60e6])?;
     let same = r.z[3].get(0, 1) - field.z[0].get(0, 1);
     assert!(same.norm() < 1e-4, "{same}");
+    Ok(())
+}
+
+/// A track `w` wide over a plane, `h` between them, by what 2 mm more of it
+/// add: inductance (pH/mm) and resistance (mΩ/mm).
+fn track(w: f64, h: f64, t: [f64; 2], f: f64) -> Result<(f64, f64), String> {
+    let rect = |lo: Pt, hi: Pt| {
+        let p = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]];
+        let side = |k: usize| Curve::Line {
+            a: p[k],
+            b: p[(k + 1) % 4],
+        };
+        Conductor::new(vec![Solid {
+            shape: Shape::new(vec![(0..4).map(side).collect()]),
+            role: Role::Add,
+            group: 0,
+        }])
+    };
+    let post = |x: f64| MlPost {
+        upper: 0,
+        lower: 1,
+        centre: [x, 0.0],
+        r: 0.05e-3,
+    };
+    let m = Model {
+        planes: vec![
+            ("F.Cu".into(), "VDD".into()),
+            ("In1.Cu".into(), "GND".into()),
+        ],
+        conductors: vec![
+            rect([-0.5e-3, -0.5 * w], [4.5e-3, 0.5 * w]),
+            rect([-2e-3, -2e-3], [6e-3, 2e-3]),
+        ],
+        gaps: vec![Gap {
+            upper: 0,
+            lower: 1,
+            stack: Stack {
+                h,
+                er: 4.3,
+                tand: 0.0,
+                sigma: 5.8e7,
+                thickness: t.map(Some),
+                dielectric: Dielectric::Constant,
+                layers: Vec::new(),
+            },
+        }],
+        posts: [0.0, 2e-3, 4e-3].map(post).to_vec(),
+        chains: (0..3).map(|k| vec![(k, 1.0)]).collect(),
+        parts: (0..3).map(|k| (format!("{k}"), vec![k])).collect(),
+        stitches: Vec::new(),
+        strips: std::collections::BTreeMap::new(),
+        columns: Vec::new(),
+        openings: Vec::new(),
+        zones: Vec::new(),
+        bare: Vec::new(),
+    };
+    let z = &solve(&m, &[f])?.z[0];
+    let own = |i: usize, j: usize| z.get(i, i) + z.get(j, j) - z.get(i, j) - z.get(j, i);
+    let more = own(0, 2) - own(0, 1);
+    Ok((more.im / (TAU * f) * 1e12 / 2.0, more.re * 1e3 / 2.0))
+}
+
+/// Against fine filaments through the whole cross-section in 2D. At the lower
+/// frequency current is half as deep as the foil and as wide as the narrow
+/// track's edges, which reads its loss a little low.
+#[test]
+fn a_track_loses_what_its_cross_section_does() -> Result<(), String> {
+    let t = [35e-6, 15e-6];
+    for (w, f, l, r, near) in [
+        (0.2e-3, 14.465e6, 305.2, 4.93, 0.15),
+        (0.6e-3, 14.465e6, 155.8, 2.28, 0.09),
+        (0.2e-3, 231.44e6, 281.4, 17.04, 0.05),
+        (0.6e-3, 231.44e6, 144.4, 8.20, 0.05),
+    ] {
+        let (own, lost) = track(w, 0.1e-3, t, f)?;
+        let what = format!("{w:e} at {f:e}: {own:.1} pH/mm, {lost:.2} mΩ/mm");
+        assert!((own / l - 1.0).abs() < 0.06, "{what} for {l}");
+        assert!((lost / r - 1.0).abs() < near, "{what} for {r}");
+    }
     Ok(())
 }
