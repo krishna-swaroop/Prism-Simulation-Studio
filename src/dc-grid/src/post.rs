@@ -119,20 +119,19 @@ pub fn joule_power_by_fragment(
     voltages: &[f64],
     sheet_of_fragment: &[f64],
 ) -> Vec<f64> {
-    let mut power = link_power(mesh, voltages, sheet_of_fragment);
-    for face in &mesh.hanging {
-        let sheet = sheet_of_fragment[face.coarse as usize];
-        let total: f64 = face.fine.iter().map(|f| f.1).sum::<f64>() / sheet;
-        for (k, &(fk, gk)) in face.fine.iter().enumerate() {
-            for &(fl, gl) in &face.fine[k + 1..] {
-                let dv = voltages[fk as usize] - voltages[fl as usize];
-                let half = -0.5 * (gk / sheet) * (gl / sheet) / total * dv * dv;
-                power[fk as usize] += half;
-                power[fl as usize] += half;
-            }
+    let mut unknown_v = vec![0.0; mesh.unknowns as usize];
+    for (i, &u) in mesh.unknown_of.iter().enumerate() {
+        if let (Some(slot), Some(&v)) = (unknown_v.get_mut(u as usize), voltages.get(i)) {
+            *slot = v;
         }
     }
-    power
+    let branches = crate::network::conductor_branches_by_fragment(
+        mesh,
+        sheet_of_fragment,
+        crate::network::HANGING_CORRECTION_SHARE,
+    );
+    branch_joule_by_fragment(mesh, &unknown_v, sheet_of_fragment, (&branches, 0))
+        .unwrap_or_else(|| link_power(mesh, voltages, sheet_of_fragment))
 }
 
 fn link_power(mesh: &Mesh, voltages: &[f64], sheet_of_fragment: &[f64]) -> Vec<f64> {
@@ -175,23 +174,22 @@ pub fn branch_joule_by_fragment(
     let mut power = vec![0.0; mesh.fragments.len()];
     // Identify links belonging to active hanging faces (those with >= 2 live
     // fine fragments) so they are scored jointly with their correction branches.
-    let active_faces: Vec<(usize, Vec<usize>)> = mesh
+    let active_faces: Vec<(usize, Vec<(u32, f64)>)> = mesh
         .hanging
         .iter()
         .filter_map(|face| {
             let fine = hanging_face_conductances(mesh, sheet_of_fragment, face);
-            (fine.len() >= 2).then(|| {
-                (
-                    face.coarse as usize,
-                    fine.into_iter().map(|(fk, _)| fk as usize).collect(),
-                )
-            })
+            (fine.len() >= 2).then_some((face.coarse as usize, fine))
         })
         .collect();
     let mut hanging_links: HashMap<(usize, usize), (f64, f64, f64)> = HashMap::new();
     for (c, fine) in &active_faces {
-        for &fk in fine {
-            hanging_links.insert(((*c).min(fk), (*c).max(fk)), (0.0, 0.0, 0.0));
+        let uc = mesh.unknown_of[*c];
+        for &(fk, _) in fine {
+            let fki = fk as usize;
+            if mesh.unknown_of[fki] != uc {
+                hanging_links.insert(((*c).min(fki), (*c).max(fki)), (0.0, 0.0, 0.0));
+            }
         }
     }
     let mut k = 0;
@@ -238,18 +236,26 @@ fn add_hanging_face_joule(
     mesh: &Mesh,
     unknown_v: &[f64],
     (branches, k): (&[Branch], usize),
-    (c, fine): (usize, &[usize]),
+    (c, fine): (usize, &[(u32, f64)]),
     hanging_links: &HashMap<(usize, usize), (f64, f64, f64)>,
     power: &mut [f64],
 ) -> Option<usize> {
-    let vc = unknown_v[mesh.unknown_of[c] as usize];
+    let uc = mesh.unknown_of[c];
+    let vc = unknown_v[uc as usize];
     let mut g_total = 0.0;
     let mut v_weighted = 0.0;
     let mut entries: Vec<(usize, f64, f64, f64, f64)> = Vec::with_capacity(fine.len());
-    for &fk in fine {
-        let &(g, r0, r1) = hanging_links.get(&(c.min(fk), c.max(fk)))?;
-        let (rc, rk) = if c < fk { (r0, r1) } else { (r1, r0) };
-        let vk = unknown_v[mesh.unknown_of[fk] as usize];
+    for &(fk_u32, g_actual) in fine {
+        let fk = fk_u32 as usize;
+        let ufk = mesh.unknown_of[fk];
+        let (g, rc, rk) = if ufk == uc {
+            (g_actual, 0.5, 0.5)
+        } else {
+            let &(g, r0, r1) = hanging_links.get(&(c.min(fk), c.max(fk)))?;
+            let (rc, rk) = if c < fk { (r0, r1) } else { (r1, r0) };
+            (g, rc, rk)
+        };
+        let vk = unknown_v[ufk as usize];
         g_total += g;
         v_weighted += g * vk;
         entries.push((fk, g, rc, rk, vk));
