@@ -25,11 +25,15 @@
 //! After every factorisation one fixed pseudo-random right-hand side is
 //! solved.
 //!
-//! - The normwise backward error, `‖b − A x‖∞ / (‖A‖∞ ‖x‖∞ + ‖b‖∞)`, must
-//!   not exceed `γ_3n = 3nu/(1−3nu)` (`u` the unit roundoff; Higham,
-//!   *Accuracy and Stability of Numerical Algorithms*, 2nd ed., Thm 9.4 and
-//!   §9.4). A stable factorisation stays well inside it; one that exceeds it
-//!   has suffered element growth ([`SparseError::NumericallyBroken`]).
+//! - The normwise backward error on the diagonally equilibrated system
+//!   `(D A D)(D⁻¹ x) = D b` with `D = diag(|aᵢᵢ|)^{-1/2}`,
+//!   `‖D(b − A x)‖∞ / (‖D A D‖∞ ‖D⁻¹ x‖∞ + ‖D b‖∞)`, must not exceed
+//!   `γ_3n = 3nu/(1−3nu)` (`u` the unit roundoff; Higham, *Accuracy and
+//!   Stability of Numerical Algorithms*, 2nd ed., Thm 9.4 and §9.4).
+//!   Evaluating it in the equilibrated frame matches `rslab`'s own scaling so
+//!   rows whose magnitudes differ by orders of magnitude do not inflate the
+//!   unscaled residual; a factorisation that suffers element growth still
+//!   exceeds it ([`SparseError::NumericallyBroken`]).
 //! - `‖x‖₁ / ‖b‖₁` is a lower bound on `‖A⁻¹‖₁`, short of it by about `√n`
 //!   where one mode is near singular (the share of a random vector along it),
 //!   so `1 / (‖A‖₁ · bound)` is an upper bound on the reciprocal condition
