@@ -373,10 +373,9 @@ fn read_rail_surface(
         let mut out = Vec::new();
         fill_pieces(&resolved, net, &mut out);
         acc.fills.push((s.index, out));
-    } else if matches!(
-        class,
-        GeometryClass::Pad | GeometryClass::ViaLand | GeometryClass::Track
-    ) && s.action != MaterialAction::Subtract
+    } else if s.material == SurfaceMaterial::Copper
+        && class != GeometryClass::BoardOutline
+        && s.action != MaterialAction::Subtract
     {
         let shapes = lower_curved(
             &s.shape,
@@ -586,5 +585,64 @@ mod tests {
             .filter(|b| own.contains(&b.net_key))
             .collect();
         assert_eq!(fast.barrels.len(), filt_barrels.len());
+    }
+
+    #[test]
+    fn copper_graphics_on_analysed_net_are_included_and_non_copper_ignored() {
+        use prism_geometry::model::{MaterialAction, MaterialOperation, SurfaceMaterial};
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/compare/cmp-vip-a/board.prism");
+        let bytes = std::fs::read(&path).expect("fixture bundle");
+        let bundle = prism_bundle::EngineBundle::open(&bytes).expect("open bundle");
+        let geom = bundle.geometry().expect("open geometry");
+
+        let template = (0..geom.chunks().len())
+            .flat_map(|c| geom.operations_at(c).expect("chunk ops"))
+            .find_map(|op| match op {
+                MaterialOperation::SurfaceOperation(s)
+                    if s.material == SurfaceMaterial::Copper
+                        && s.action == MaterialAction::Add
+                        && s.offset_nm.is_none() =>
+                {
+                    Some(s)
+                }
+                _ => None,
+            })
+            .expect("copper surface op in fixture");
+
+        let mut acc = RailAccum::default();
+        let mut copper_graphic = template;
+        copper_graphic.index = 900_001;
+        copper_graphic.net_key = Some("VDD".into());
+        read_rail_surface(
+            &geom,
+            &copper_graphic,
+            GeometryClass::Other,
+            "VDD",
+            &mut acc,
+        )
+        .expect("copper graphic lowers");
+        assert_eq!(acc.items.len(), 1);
+        assert!(!acc.items[0].1.is_empty());
+        assert_eq!(acc.items[0].1[0].class, GeometryClass::Other);
+
+        let mut mask_graphic = copper_graphic.clone();
+        mask_graphic.index = 900_002;
+        mask_graphic.material = SurfaceMaterial::SolderMask;
+        read_rail_surface(&geom, &mask_graphic, GeometryClass::Other, "VDD", &mut acc)
+            .expect("non-copper ignored");
+        assert_eq!(acc.items.len(), 1);
+
+        let mut outline = copper_graphic;
+        outline.index = 900_003;
+        read_rail_surface(
+            &geom,
+            &outline,
+            GeometryClass::BoardOutline,
+            "VDD",
+            &mut acc,
+        )
+        .expect("outline ignored");
+        assert_eq!(acc.items.len(), 1);
     }
 }
