@@ -79,7 +79,7 @@ impl Converter {
     pub fn loss_w(&self, at: &OperatingPoint) -> Option<f64> {
         if self.is_linear() {
             let quiescent = self.quiescent_current_a.unwrap_or(0.0);
-            let dropped = at.input_v.abs() - at.output_v.abs();
+            let dropped = (at.input_v.abs() - at.output_v.abs()).max(0.0);
             return Some(dropped * at.output_a.abs() + quiescent * at.input_v.abs());
         }
         Some(self.efficiency.as_ref()?.loss_w(at))
@@ -430,5 +430,18 @@ mod tests {
         // The LDO feeding its own input rail.
         s.sources[2].rail = "3v3".into();
         assert_eq!(s.tree_point(&s.converters[1]), None);
+    }
+
+    #[test]
+    fn equal_rail_linear_switch_never_produces_negative_heat() {
+        let s = setup();
+        let ldo = &s.converters[1];
+        let at = OperatingPoint {
+            input_v: 11.997,
+            output_v: 12.0,
+            output_a: 1.0,
+        };
+        let loss = ldo.loss_w(&at).expect("loss");
+        assert!(loss >= 0.0, "expected non-negative loss, got {loss}");
     }
 }
