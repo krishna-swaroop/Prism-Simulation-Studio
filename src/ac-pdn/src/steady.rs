@@ -17,7 +17,9 @@ use dc_grid::mesh::{
 use dc_grid::refine::Refinement;
 use peec_loop::dcmesh;
 use peec_loop::kernel::{Axis, Bar, Element};
+use peec_loop::multiport::Skin;
 use peec_loop::region::{NM, Window, cropped};
+use sim_numerics::Complex64;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::policy::{COPPER_SIGMA, COPPER_THICKNESS, PLATING_M};
@@ -37,6 +39,30 @@ pub struct Link {
     pub b: usize,
     pub r: f64,
     pub element: Option<Element>,
+    /// How current crowds to the face of its foil or plating; none for a
+    /// part's own.
+    pub skin: Option<Inner>,
+}
+
+/// The field inside a foil or a barrel's plating.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Inner {
+    pub skin: Skin,
+    /// The flux inside that its element counts already, in `μ₀t` per ampere
+    /// a metre: half for a sheet at mid-height, a third for a tube of even
+    /// current.
+    pub counted: f64,
+}
+
+impl Inner {
+    /// Series impedance over the resistance at `w` (rad/s), less what the
+    /// element has. The field of a current on one face is `τ coth τ`; at low
+    /// frequency what is left, a sixth less than at mid-height, is right
+    /// whatever field there is on either face.
+    #[must_use]
+    pub fn factor(&self, w: f64) -> Complex64 {
+        self.skin.factor(w) - Complex64::new(0.0, w * self.skin.tau() * self.counted)
+    }
 }
 
 /// The copper of two nets and the parts between them.
@@ -152,9 +178,7 @@ pub fn circuit(
         .iter()
         .map(|c| (c.key.clone(), c.mid_depth_m))
         .collect();
-    let net = dcmesh::extract(&model, &mesh, &sheets, &plating, &depths)
-        .map_err(text)?
-        .net;
+    let net = dcmesh::extract(&model, &mesh, &sheets, &plating, &depths).map_err(text)?;
     // where each unknown's copper is
     let mut place = vec![[0.0; 3]; mesh.unknowns as usize];
     for (f, &u) in mesh.fragments.iter().zip(&mesh.unknown_of) {
@@ -247,24 +271,31 @@ fn find(up: &mut [usize], mut x: usize) -> usize {
 /// to another.
 fn joined(
     mesh: &Mesh,
-    net: &peec_loop::network::Network,
+    net: &dcmesh::Extracted,
     pads: &[[Vec<Pad>; 2]],
 ) -> Result<Option<Circuit>, String> {
     // a hanging face's correction is no current of its own: a negative
     // resistance in a loop would drive one
-    let real = net.branches.iter().filter(|b| b.r > 0.0);
+    let real = net.net.branches.iter().enumerate().filter(|b| b.1.r > 0.0);
     let mut out = Circuit {
         links: real
-            .map(|b| Link {
+            .map(|(k, b)| Link {
                 a: b.nodes[0],
                 b: b.nodes[1],
                 r: b.r,
                 element: b.element,
+                skin: net.skins[k].map(|skin| Inner {
+                    skin,
+                    counted: match net.origins[k] {
+                        dcmesh::Origin::Barrel { .. } => 1.0 / 3.0,
+                        _ => 0.5,
+                    },
+                }),
             })
             .collect(),
-        nodes: net.nodes,
+        nodes: net.net.nodes,
         parts: Vec::new(),
-        area: vec![0.0; net.nodes],
+        area: vec![0.0; net.net.nodes],
     };
     for (f, &u) in mesh.fragments.iter().zip(&mesh.unknown_of) {
         out.area[u as usize] += f.area_m2;
@@ -310,7 +341,7 @@ impl Circuit {
             self.links
                 .iter_mut()
                 .filter(within)
-                .for_each(|l| l.r *= SOLDER);
+                .for_each(|l| (l.r, l.skin) = (l.r * SOLDER, None));
         }
         for (i, j) in pairs(pads) {
             self.bridge((&pads[0][i], &pads[1][j]), hubs)?;
@@ -355,6 +386,7 @@ impl Circuit {
                     b,
                     r: SOLDER / (COPPER_SIGMA * COPPER_THICKNESS) * near / FINEST,
                     element: Some(Bar::new(min, max, axis).map_err(text)?.into()),
+                    skin: None,
                 });
             }
         }

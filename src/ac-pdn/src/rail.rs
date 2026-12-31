@@ -159,21 +159,26 @@ pub fn run_sheet(
 /// the parts are on common copper.
 const APART: f64 = 0.5;
 
-/// The frequency (Hz) at which the skin depth is the thickest copper's.
+/// Skin depths in the thickest copper from which on its two faces are taken
+/// as apart.
+const DEPTHS: f64 = 2.0;
+
+/// The frequency (Hz) from which the fields between the planes are solved.
 ///
 /// # Errors
 /// Planes without order.
 pub fn meeting(m: &Model) -> Result<f64, String> {
     let layers = sheet::layers::Layers::new(&m.planes, &m.gaps)?;
     let thickest = layers.thickness.iter().copied().fold(0.0, f64::max);
-    Ok(1.0 / (std::f64::consts::PI * MU0 * COPPER_SIGMA * thickest * thickest))
+    let depth = thickest / DEPTHS;
+    Ok(1.0 / (std::f64::consts::PI * MU0 * COPPER_SIGMA * depth * depth))
 }
 
-/// The same from direct current up. The fields are solved where copper is
-/// thicker than the skin depth ([`meeting`]); below, current goes through the
-/// foils and `slow` tells it. What the two differ by where they meet is
-/// inductance near the parts, which stays, and loss by the skin effect, which
-/// goes as the square of frequency.
+/// The same from direct current up. The fields are solved where the faces of
+/// copper are apart ([`meeting`]); below, current goes through the foils and
+/// `slow` tells it. What the two differ by where they meet is taken as
+/// inductance near the parts, which stays, and as loss that goes with the
+/// square of frequency.
 ///
 /// # Errors
 /// As [`run_sheet`], and parts of copper that no direct current joins.

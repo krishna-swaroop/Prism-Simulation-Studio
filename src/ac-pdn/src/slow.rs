@@ -2,7 +2,7 @@
 //! current keeps to the copper's faces.
 //!
 //! On the circuit of [`crate::steady`] the currents `i` answer
-//! `(R + jωL) i = −∇φ` with what enters at the parts. As frequency rises they
+//! `(Z + jωL) i = −∇φ` with what enters at the parts, `Z` each foil's own. As frequency rises they
 //! go over from the flow of least loss to that of least magnetic energy, part
 //! by part of the board: no two flows tell what lies between. They are solved
 //! at a few frequencies ([`AT`]); the flows found there span all others, and
@@ -10,14 +10,14 @@
 //! flow is squared in it.
 
 use crate::flux::Flux;
-use crate::steady::Circuit;
+use crate::steady::{Circuit, Inner, Link};
 use sim_numerics::Complex64;
 use sim_numerics::matrix::CMatrix;
 use sim_numerics::sparse::{Factorization, SymMatrix, SymPattern, SymbolicAnalysis};
 use std::sync::Arc;
 
 /// Where the currents are solved, over the highest frequency asked for.
-const AT: [f64; 3] = [1.0, 0.22, 0.05];
+const AT: [f64; 4] = [1.0, 0.22, 0.05, 0.012];
 /// Largest residual of a solution: its square is what the answer feels.
 const CLOSE: f64 = 2e-3;
 /// Steps at most.
@@ -35,7 +35,8 @@ const ZERO: Complex64 = Complex64::new(0.0, 0.0);
 /// The parts' matrix on the span of the flows that were solved.
 pub struct Slow {
     parts: usize,
-    resistance: Vec<f64>,
+    /// By the kind of foil it is in.
+    resistance: Vec<(Option<Inner>, Vec<f64>)>,
     inductance: Vec<f64>,
     /// Flows: one per part, then those without current at any part.
     width: usize,
@@ -173,7 +174,7 @@ impl Slow {
         for at in AT {
             let w = at * top;
             let fixed = Fixed::new((circuit, &row), &symbolic, |l| {
-                Complex64::new(circuit.links[l].r, BESIDE * w * own[l])
+                alone(&circuit.links[l], w) + Complex64::new(0.0, BESIDE * w * own[l])
             })?;
             for some in every.chunks(TOGETHER) {
                 let (found, steps) = with.solve(&fixed, w, some)?;
@@ -196,13 +197,19 @@ impl Slow {
             to[p..].iter_mut().zip(&flows).for_each(|(t, f)| *t = f[l]);
         }
         let driven = flux.times(&all, width);
-        let mut resistance = vec![0.0; width * width];
+        let mut resistance: Vec<(Option<Inner>, Vec<f64>)> = Vec::new();
         let mut inductance = vec![0.0; width * width];
         for (l, link) in circuit.links.iter().enumerate() {
             let (i, v) = (
                 &all[l * width..(l + 1) * width],
                 &driven[l * width..(l + 1) * width],
             );
+            let kind = resistance.iter().position(|r| r.0 == link.skin);
+            let kind = kind.unwrap_or_else(|| {
+                resistance.push((link.skin, vec![0.0; width * width]));
+                resistance.len() - 1
+            });
+            let resistance = &mut resistance[kind].1;
             for a in 0..width {
                 for b in 0..width {
                     resistance[a * width + b] += link.r * i[a] * i[b];
@@ -227,8 +234,11 @@ impl Slow {
     /// Flows that are not independent.
     pub fn at(&self, w: f64) -> Result<CMatrix, String> {
         let (p, n) = (self.parts, self.width);
+        let own = |k: &Option<Inner>| k.map_or(Complex64::new(1.0, 0.0), |k| k.factor(w));
+        let foils: Vec<_> = self.resistance.iter().map(|r| (own(&r.0), &r.1)).collect();
         let z = |a: usize, b: usize| {
-            Complex64::new(self.resistance[a * n + b], w * self.inductance[a * n + b])
+            let r: Complex64 = foils.iter().map(|(f, r)| f * r[a * n + b]).sum();
+            r + Complex64::new(0.0, w * self.inductance[a * n + b])
         };
         if n == p {
             return Ok(CMatrix::from_fn(p, z));
@@ -251,6 +261,12 @@ impl Slow {
             0.5 * (out.get(i, j) + out.get(j, i))
         }))
     }
+}
+
+/// A branch's own impedance, without the flux its element has.
+fn alone(link: &Link, w: f64) -> Complex64 {
+    link.skin
+        .map_or(Complex64::new(link.r, 0.0), |k| k.factor(w) * link.r)
 }
 
 /// One ampere into each part's hub, out all over the copper: a pattern per
@@ -290,9 +306,10 @@ impl Loaded<'_> {
         let flux = self.flux.times(&two, 2 * q);
         let mut out = Vec::with_capacity(x.len());
         for (l, link) in self.circuit.links.iter().enumerate() {
+            let z = alone(link, w);
             for k in l * q..(l + 1) * q {
                 let v = Complex64::new(flux[2 * k], flux[2 * k + 1]);
-                out.push(x[k] * link.r + Complex64::new(0.0, w) * v);
+                out.push(x[k] * z + Complex64::new(0.0, w) * v);
             }
         }
         out
@@ -309,9 +326,10 @@ impl Loaded<'_> {
         let (q, p) = (some.len(), self.circuit.parts.len());
         let mut side = Vec::with_capacity(self.circuit.links.len() * q);
         for (l, link) in self.circuit.links.iter().enumerate() {
+            let z = alone(link, w);
             for &k in some {
                 let (i, v) = (self.steady.0[l * p + k], self.steady.1[l * p + k]);
-                side.push(-Complex64::new(link.r * i, w * v));
+                side.push(-(z * i + Complex64::new(0.0, w * v)));
             }
         }
         let first = fixed.least(&side, q)?;
@@ -465,8 +483,8 @@ fn text(e: impl std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::steady::Link;
     use peec_loop::kernel::{Axis, Bar, Element};
+    use peec_loop::multiport::Skin;
 
     /// A strip above another, `n` cells long and `m` wide, joined at the far
     /// end; the part at the near one.
@@ -474,6 +492,10 @@ mod tests {
         let (d, h) = (0.5e-3, 0.2e-3);
         let at = |s: usize, i: usize, j: usize| s * n * m + i * m + j;
         let hubs = [2 * n * m, 2 * n * m + 1];
+        let foil = Inner {
+            skin: Skin::sheet(35e-6, 0.5e-3),
+            counted: 0.5,
+        };
         let mut links = Vec::new();
         let bar = |lo: [f64; 3], hi: [f64; 3], axis| -> Result<Option<Element>, String> {
             Ok(Some(Bar::new(lo, hi, axis).map_err(text)?.into()))
@@ -489,6 +511,7 @@ mod tests {
                             b: at(s, i + 1, j),
                             r: 0.5e-3,
                             element: bar([x, y, z], [x + d, y + d, z], Axis::X)?,
+                            skin: Some(foil),
                         });
                     }
                     if j + 1 < m {
@@ -501,6 +524,7 @@ mod tests {
                                 [x + 0.5 * d, y + 1.5 * d, z],
                                 Axis::Y,
                             )?,
+                            skin: Some(foil),
                         });
                     }
                 }
@@ -513,6 +537,7 @@ mod tests {
                     b,
                     r: 1e-6,
                     element: None,
+                    skin: None,
                 });
             }
         }
@@ -525,6 +550,7 @@ mod tests {
                     b,
                     r: 1e-6,
                     element: None,
+                    skin: None,
                 });
             }
         }
@@ -559,8 +585,8 @@ mod tests {
         let end = |k: usize| (tie(c.links[k].a), tie(c.links[k].b));
         let a = CMatrix::from_fn(size, |i, j| match (i < m, j < m) {
             (true, true) => {
-                let r = if i == j { c.links[i].r } else { 0.0 };
-                Complex64::new(r, w * l[i * m + j])
+                let own = if i == j { alone(&c.links[i], w) } else { ZERO };
+                own + Complex64::new(0.0, w * l[i * m + j])
             }
             (true, false) | (false, true) => {
                 let (k, x) = if i < m { (i, j - m) } else { (j, i - m) };

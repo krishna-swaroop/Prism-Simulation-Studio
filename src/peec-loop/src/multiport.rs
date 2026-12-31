@@ -58,6 +58,12 @@ impl Skin {
         }
     }
 
+    /// `mu0 sigma t^2` (s).
+    #[must_use]
+    pub fn tau(&self) -> f64 {
+        self.tau
+    }
+
     /// The branch's series impedance over its DC resistance at `w` (rad/s).
     #[must_use]
     pub fn factor(&self, w: f64) -> Complex64 {
