@@ -47,6 +47,12 @@ const INDUCTANCE_FLOOR: f64 = 1e-6;
 /// `|Z|` and is narrower than the gap between samples.
 const UNRESOLVED_PART: f64 = 0.1;
 
+/// Relative magnitude floor for transfer-entry weighting (−80 dB below the
+/// entry's peak): prevents deep transmission zeros and floating-point
+/// cancellation nulls from dominating the fit while keeping full relative
+/// accuracy over the top 80 dB of dynamic range.
+const TRANSFER_WEIGHT_FLOOR: f64 = 1e-4;
+
 /// Whether an entry is a port's own impedance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum EntryKind {
@@ -343,6 +349,19 @@ impl Job<'_> {
             .collect()
     }
 
+    /// Weighting floor for entry `i`: zero (pure relative) for self ports,
+    /// `TRANSFER_WEIGHT_FLOOR * peak` for transfers with deep nulls.
+    fn floor(&self, i: usize) -> f64 {
+        if self.ids[i].kind == EntryKind::SelfPort {
+            return 1e-30;
+        }
+        let peak = self.samples[i]
+            .iter()
+            .map(|s| s.1.norm())
+            .fold(0.0f64, f64::max);
+        (peak * TRANSFER_WEIGHT_FLOOR).max(1e-30)
+    }
+
     /// Finds `n` poles, then every entry's residues, and judges the result.
     /// `hint` adds the DC values to the data that place the poles.
     fn on_poles(
@@ -357,19 +376,23 @@ impl Job<'_> {
             dc_only: false,
         };
         let data = self.pole_data(use_for_poles, hint);
-        let poles = vfit::fit_common(&data, n, RELOCATIONS)
+        let pole_floors: Vec<f64> = use_for_poles.iter().map(|&i| self.floor(i)).collect();
+        let poles = vfit::fit_common_floored(&data, &pole_floors, n, RELOCATIONS)
             .map_err(failed)?
             .models
             .swap_remove(0)
             .poles;
         let mut entries = Vec::with_capacity(self.ids.len());
-        for (s, dc) in self.samples.iter().zip(self.dc) {
-            entries.push(vfit::residues_with_dc(&poles, s, *dc).map_err(failed)?);
+        for (i, (s, dc)) in self.samples.iter().zip(self.dc).enumerate() {
+            entries.push(
+                vfit::residues_with_dc_floored(&poles, s, *dc, self.floor(i)).map_err(failed)?,
+            );
         }
         let rms: Vec<f64> = entries
             .iter()
             .zip(self.samples)
-            .map(|(r, s)| vfit::rms(r, s))
+            .enumerate()
+            .map(|(i, (r, s))| vfit::rms_floored(r, s, self.floor(i)))
             .collect();
         let (worst, error) =
             rms.iter().enumerate().fold(
@@ -383,8 +406,11 @@ impl Job<'_> {
                 }
                 use_for_poles.push(worst);
             }
-            let free = vfit::residues_with_dc(&poles, &self.samples[worst], None);
-            let fits = |r: Rational| vfit::rms(&r, &self.samples[worst]) <= self.opt.tolerance;
+            let wfloor = self.floor(worst);
+            let free = vfit::residues_with_dc_floored(&poles, &self.samples[worst], None, wfloor);
+            let fits = |r: Rational| {
+                vfit::rms_floored(&r, &self.samples[worst], wfloor) <= self.opt.tolerance
+            };
             return Err(Miss {
                 dc_only: self.dc[worst].is_some() && free.is_ok_and(fits),
                 error: if error.is_nan() { f64::INFINITY } else { error },
@@ -444,8 +470,9 @@ impl Job<'_> {
                 .push(low_frequency(r, s, self.dc[i], self.ids[i].kind).map_err(name)?);
             report.passivity.push(passivity);
             report.dc_error.push(dc_error);
-            report.rms.push(vfit::rms(r, s));
-            report.worst_sample.push(worst_sample(r, s));
+            let floor = self.floor(i);
+            report.rms.push(vfit::rms_floored(r, s, floor));
+            report.worst_sample.push(worst_sample(r, s, floor));
         }
         let lo = self.samples.iter().map(|s| band(s).0).fold(0.0, f64::max);
         let hi = self
@@ -495,9 +522,9 @@ fn check_dc(kind: EntryKind, (f1, z1): (f64, Complex64), dc: Option<f64>) -> Res
     }
 }
 
-fn worst_sample(r: &Rational, s: &Samples) -> f64 {
+fn worst_sample(r: &Rational, s: &Samples, floor: f64) -> f64 {
     s.iter()
-        .map(|&(f, z)| (r.at(TAU * f) - z).norm() / z.norm())
+        .map(|&(f, z)| (r.at(TAU * f) - z).norm() / z.norm().max(floor))
         .fold(0.0, f64::max)
 }
 
@@ -623,4 +650,45 @@ fn unresolved(entries: &[Rational], samples: &[Samples]) -> Vec<f64> {
         col += 2;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transfer_entry_with_deep_transmission_zero_fits_without_chasing_null_noise() {
+        // Two-pole transfer with a near-exact cancellation null at ~10 MHz
+        // plus tiny numerical floor noise (~1e-10 relative to peak).
+        let base = Rational {
+            poles: vec![Pole::Real(-TAU * 1e5), Pole::Pair(-TAU * 2e6, TAU * 1e7)],
+            c: vec![-1e4, 0.0, 2e5],
+            d: 1e-2,
+            e: 0.0,
+        };
+        let samples: Samples = (0..120)
+            .map(|k| {
+                let f = 1e3 * (1e6_f64).powf(k as f64 / 119.0);
+                let mut z = base.at(TAU * f);
+                if (f - 1e7).abs() < 3e6 {
+                    // Simulate a deep transmission zero with 1e-10 rounding floor.
+                    z = Complex64::new(1e-10 * if k % 2 == 0 { 1.0 } else { -1.0 }, 1e-10);
+                }
+                (f, z)
+            })
+            .collect();
+        let id = EntryId {
+            name: "0 from 1".into(),
+            kind: EntryKind::Transfer,
+        };
+        let opt = FitOptions {
+            tolerance: 1e-2,
+            max_order: 20,
+            dc_tolerance: 1e-6,
+        };
+        let (model, rep) =
+            Model::fit(&[id], &[samples], &[None], &opt).expect("transfer with deep null fits");
+        assert!(rep.rms[0] <= opt.tolerance, "rms={}", rep.rms[0]);
+        assert!(model.entries[0].at(TAU * 1e3).norm() > 1e-3);
+    }
 }

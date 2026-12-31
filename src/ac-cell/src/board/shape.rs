@@ -12,6 +12,7 @@
 //! classes, minus cut-outs that apply to every class.
 
 use crate::board::curve::{Bbox, BoxGrid, Curve, Pt, bbox_contains, bbox_union, cross, sub};
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug)]
 enum MonoKind {
@@ -89,10 +90,12 @@ fn arc_monos(curve: &Curve, out: &mut Vec<Mono>) {
         let t = t0 + s * sweep;
         if t.sin() > 0.0 { c[1] + r } else { c[1] - r }
     };
-    let mut cuts = vec![0.0];
-    cuts.extend(curve.quadrant_breaks());
-    cuts.push(1.0);
-    for w in cuts.windows(2) {
+    let (qbuf, qlen) = curve.quadrant_breaks_array();
+    let mut cuts = [0.0f64; 7];
+    cuts[0] = 0.0;
+    cuts[1..1 + qlen].copy_from_slice(&qbuf[..qlen]);
+    cuts[1 + qlen] = 1.0;
+    for w in cuts[..2 + qlen].windows(2) {
         let (ya, yb) = (y_at(w[0]), y_at(w[1]));
         if ya == yb {
             continue;
@@ -112,55 +115,70 @@ fn arc_monos(curve: &Curve, out: &mut Vec<Mono>) {
     }
 }
 
-/// Closed loops of curves; membership by crossing parity.
+/// Lazily built monotone pieces and horizontal bands for `Shape::contains`.
 #[derive(Clone, Debug)]
-pub struct Shape {
-    pub loops: Vec<Vec<Curve>>,
-    pub bbox: Bbox,
+struct ShapeAccel {
     monos: Vec<Mono>,
-    /// Pieces per horizontal band, for shapes with many pieces.
     bands: Vec<Vec<u32>>,
     band_lo: f64,
     band_h: f64,
 }
 
-impl Shape {
-    #[must_use]
-    pub fn new(loops: Vec<Vec<Curve>>) -> Self {
+impl ShapeAccel {
+    fn build(loops: &[Vec<Curve>], bbox: &Bbox) -> Self {
         let mut monos = Vec::new();
-        let mut bbox: Option<Bbox> = None;
         for c in loops.iter().flatten() {
             monos_of(c, &mut monos);
-            let b = c.bbox();
-            bbox = Some(bbox.map_or(b, |x| bbox_union(x, b)));
         }
-        let bbox = bbox.unwrap_or([[0.0; 2]; 2]);
-        let mut shape = Self {
-            loops,
-            bbox,
+        let mut accel = Self {
             monos,
             bands: Vec::new(),
             band_lo: bbox[0][1],
             band_h: 1.0,
         };
-        if shape.monos.len() > 32 {
-            let nb = (shape.monos.len() as f64).sqrt().ceil() as usize;
+        if accel.monos.len() > 32 {
+            let nb = (accel.monos.len() as f64).sqrt().ceil() as usize;
             let h = ((bbox[1][1] - bbox[0][1]) / nb as f64).max(1e-300);
-            shape.band_h = h;
-            shape.bands = vec![Vec::new(); nb];
-            for (k, m) in shape.monos.iter().enumerate() {
-                let b0 = shape.band(m.y0);
-                let b1 = shape.band(m.y1);
-                for b in &mut shape.bands[b0..=b1] {
+            accel.band_h = h;
+            accel.bands = vec![Vec::new(); nb];
+            for (k, m) in accel.monos.iter().enumerate() {
+                let b0 = accel.band(m.y0);
+                let b1 = accel.band(m.y1);
+                for b in &mut accel.bands[b0..=b1] {
                     b.push(k as u32);
                 }
             }
         }
-        shape
+        accel
     }
 
     fn band(&self, y: f64) -> usize {
         (((y - self.band_lo) / self.band_h).floor().max(0.0) as usize).min(self.bands.len() - 1)
+    }
+}
+
+/// Closed loops of curves; membership by crossing parity.
+#[derive(Clone, Debug)]
+pub struct Shape {
+    pub loops: Vec<Vec<Curve>>,
+    pub bbox: Bbox,
+    accel: OnceLock<ShapeAccel>,
+}
+
+impl Shape {
+    #[must_use]
+    pub fn new(loops: Vec<Vec<Curve>>) -> Self {
+        let mut bbox: Option<Bbox> = None;
+        for c in loops.iter().flatten() {
+            let b = c.bbox();
+            bbox = Some(bbox.map_or(b, |x| bbox_union(x, b)));
+        }
+        let bbox = bbox.unwrap_or([[0.0; 2]; 2]);
+        Self {
+            loops,
+            bbox,
+            accel: OnceLock::new(),
+        }
     }
 
     #[must_use]
@@ -168,13 +186,16 @@ impl Shape {
         if !bbox_contains(&self.bbox, p) {
             return false;
         }
+        let accel = self
+            .accel
+            .get_or_init(|| ShapeAccel::build(&self.loops, &self.bbox));
         let test = |m: &Mono| m.y0 <= p[1] && p[1] < m.y1 && m.left_of(p);
-        let count = if self.bands.is_empty() {
-            self.monos.iter().filter(|m| test(m)).count()
+        let count = if accel.bands.is_empty() {
+            accel.monos.iter().filter(|m| test(m)).count()
         } else {
-            self.bands[self.band(p[1])]
+            accel.bands[accel.band(p[1])]
                 .iter()
-                .filter(|&&k| test(&self.monos[k as usize]))
+                .filter(|&&k| test(&accel.monos[k as usize]))
                 .count()
         };
         count % 2 == 1
@@ -214,7 +235,7 @@ pub struct Solid {
 pub struct Conductor {
     pub solids: Vec<Solid>,
     groups: usize,
-    grid: BoxGrid,
+    grid: OnceLock<BoxGrid>,
 }
 
 impl Conductor {
@@ -225,18 +246,20 @@ impl Conductor {
             .map(|s| s.group as usize + 1)
             .max()
             .unwrap_or(0);
-        let grid = BoxGrid::new(solids.iter().map(|s| s.shape.bbox).collect());
         Self {
             solids,
             groups,
-            grid,
+            grid: OnceLock::new(),
         }
     }
 
     #[must_use]
     pub fn contains(&self, p: Pt) -> bool {
+        let grid = self
+            .grid
+            .get_or_init(|| BoxGrid::new(self.solids.iter().map(|s| s.shape.bbox).collect()));
         let mut flags = vec![[false; 2]; self.groups];
-        for k in self.grid.at_point(p) {
+        for k in grid.at_point(p) {
             let s = &self.solids[k];
             let Some(slot) = s.role.slot() else {
                 if s.shape.contains(p) {

@@ -15,8 +15,82 @@ use std::collections::HashMap;
 /// A vertical step: the leaf and its layers `(from, to)`.
 pub(crate) type Step = (usize, [usize; 2]);
 
-/// An edge: target node, weight (m), and for a vertical edge its step.
-pub(crate) type Edge = (u32, f64, Option<Step>);
+/// Sentinel `CompactEdge::step` value for lateral (non-vertical) edges.
+pub(crate) const NO_STEP: u32 = u32::MAX;
+
+/// A compact directed edge (16 bytes).
+#[derive(Clone, Copy)]
+pub(crate) struct CompactEdge {
+    pub to: u32,
+    pub step: u32,
+    pub w: f64,
+}
+
+/// Flat CSR adjacency representation of the path graph.
+pub(crate) struct CsrGraph {
+    offsets: Vec<u32>,
+    edges: Vec<CompactEdge>,
+    steps: Vec<Step>,
+}
+
+impl CsrGraph {
+    /// Builds a CSR graph from directed edges `(from, to, w, step)` over `nodes`.
+    pub(crate) fn from_directed(
+        nodes: usize,
+        raw: &[(u32, u32, f64, u32)],
+        steps: Vec<Step>,
+    ) -> Self {
+        let mut counts = vec![0u32; nodes + 1];
+        for &(from, ..) in raw {
+            counts[from as usize + 1] += 1;
+        }
+        for i in 1..=nodes {
+            counts[i] += counts[i - 1];
+        }
+        let mut cur = counts[..nodes].to_vec();
+        let mut edges = vec![
+            CompactEdge {
+                to: 0,
+                step: NO_STEP,
+                w: 0.0,
+            };
+            raw.len()
+        ];
+        for &(from, to, w, step) in raw {
+            let slot = cur[from as usize] as usize;
+            cur[from as usize] += 1;
+            edges[slot] = CompactEdge { to, step, w };
+        }
+        Self {
+            offsets: counts,
+            edges,
+            steps,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    #[inline]
+    pub(crate) fn neighbors(&self, node: u32) -> &[CompactEdge] {
+        let i = node as usize;
+        &self.edges[self.offsets[i] as usize..self.offsets[i + 1] as usize]
+    }
+
+    #[inline]
+    pub(crate) fn neighbors_mut(&mut self, node: u32) -> &mut [CompactEdge] {
+        let i = node as usize;
+        let (a, b) = (self.offsets[i] as usize, self.offsets[i + 1] as usize);
+        &mut self.edges[a..b]
+    }
+
+    #[inline]
+    pub(crate) fn step(&self, idx: u32) -> Option<Step> {
+        (idx != NO_STEP).then(|| self.steps[idx as usize])
+    }
+}
 
 /// The vertical weight's penalty for a cavity covering little of its cell.
 const COVER_PENALTY: f64 = 0.1;
@@ -30,11 +104,10 @@ fn dielectric_h(st: &Stack) -> f64 {
     st.layers.iter().filter(|l| !l.copper).map(|l| l.h).sum()
 }
 
-/// The graph: per node its edges, each node's layer, and each (leaf,
-/// layer)'s centre node.
+/// The graph: CSR adjacency and each (leaf, layer)'s centre node
+/// (its four side nodes are always `centre + 1 + sd` for `sd in 0..4`).
 pub(crate) struct PathGraph {
-    pub g: Vec<Vec<Edge>>,
-    pub layer: Vec<usize>,
+    pub g: CsrGraph,
     pub centre: HashMap<(usize, usize), u32>,
 }
 
@@ -61,100 +134,110 @@ fn order(nets: &[&str]) -> Vec<f64> {
 }
 
 impl PathGraph {
-    fn node(&mut self, layer: usize) -> u32 {
-        self.g.push(Vec::new());
-        self.layer.push(layer);
-        self.g.len() as u32 - 1
-    }
-
-    fn edge(&mut self, a: u32, b: u32, w: f64, step: Option<Step>) {
-        self.g[a as usize].push((b, w, step));
-        let back = step.map(|(k, [p, q])| (k, [q, p]));
-        self.g[b as usize].push((a, w, back));
-    }
-
     /// The graph over `cells`' leaves and `s`'s cavities, layers named by
-    /// `nets`.
+    /// `nets`, reusing precomputed `nbs = structure::neighbours(cells)`.
     pub(crate) fn new(
         cells: &Cells,
         s: &Structure,
         nets: &[&str],
         stack: &crate::solve::StackFn<'_>,
+        nbs: &[(usize, usize, usize, f64)],
     ) -> Self {
-        let mut pg = Self {
-            g: Vec::new(),
-            layer: Vec::new(),
-            centre: HashMap::new(),
-        };
         let ord = order(nets);
-        let mut side: HashMap<(usize, usize, usize), u32> = HashMap::new();
+        let mut nodes = 0u32;
+        let mut centre: HashMap<(usize, usize), u32> = HashMap::new();
+        let mut raw: Vec<(u32, u32, f64, u32)> = Vec::new();
+        let mut steps: Vec<Step> = Vec::new();
+        let mut h_cache: HashMap<(usize, usize), Option<f64>> = HashMap::new();
         for (k, c) in cells.leaves.iter().enumerate() {
             for l in (0..c.copper.len()).filter(|&l| !c.copper[l].is_empty()) {
-                let n = pg.node(l);
-                pg.centre.insert((k, l), n);
+                let n = nodes;
+                nodes += 5;
+                centre.insert((k, l), n);
                 for sd in 0..4 {
-                    let m = pg.node(l);
-                    side.insert((k, l, sd), m);
+                    let m = n + 1 + sd as u32;
                     let w = crate::paths::half(c, sd, (l, &ord));
-                    pg.edge(n, m, w, None);
+                    raw.push((n, m, w, NO_STEP));
+                    raw.push((m, n, w, NO_STEP));
                 }
             }
-            pg.verticals(cells, s, k, stack);
+            push_verticals(
+                (cells, s, k),
+                &centre,
+                stack,
+                &mut h_cache,
+                (&mut raw, &mut steps),
+            );
         }
-        pg.laterals(cells, &side);
-        pg
+        push_laterals(cells, nbs, &centre, &mut raw);
+        let g = CsrGraph::from_directed(nodes as usize, &raw, steps);
+        Self { g, centre }
     }
+}
 
-    /// Leaf `k`'s vertical edges, one per cavity of its own overlap.
-    fn verticals(
-        &mut self,
-        cells: &Cells,
-        s: &Structure,
-        k: usize,
-        stack: &crate::solve::StackFn<'_>,
-    ) {
-        let r = cells.leaves[k].rect;
-        let cell_area = (r.max_x - r.min_x) * (r.max_y - r.min_y) * 1e-18;
-        for cav in s.own.get(k).into_iter().flatten() {
-            let (Some(&a), Some(&b)) = (
-                self.centre.get(&(k, cav.upper)),
-                self.centre.get(&(k, cav.lower)),
-            ) else {
-                continue;
-            };
-            let Some(st) = stack(cav.upper, cav.lower) else {
-                continue;
-            };
-            let cover = (cav.area / cell_area).clamp(0.0, 1.0);
-            let w = dielectric_h(&st) * (1.0 + COVER_PENALTY * (1.0 - cover));
-            self.edge(a, b, w, Some((k, [cav.upper, cav.lower])));
-        }
+/// Raw directed edge `(from, to, weight, step_idx)` before CSR packing.
+type RawEdge = (u32, u32, f64, u32);
+
+/// Appends leaf `k`'s vertical edges, caching dielectric thickness per layer pair.
+fn push_verticals(
+    (cells, s, k): (&Cells, &Structure, usize),
+    centre: &HashMap<(usize, usize), u32>,
+    stack: &crate::solve::StackFn<'_>,
+    h_cache: &mut HashMap<(usize, usize), Option<f64>>,
+    (raw, steps): (&mut Vec<RawEdge>, &mut Vec<Step>),
+) {
+    let r = cells.leaves[k].rect;
+    let cell_area = (r.max_x - r.min_x) * (r.max_y - r.min_y) * 1e-18;
+    for cav in s.own.get(k).into_iter().flatten() {
+        let (Some(&a), Some(&b)) = (centre.get(&(k, cav.upper)), centre.get(&(k, cav.lower)))
+        else {
+            continue;
+        };
+        let dh = *h_cache
+            .entry((cav.upper, cav.lower))
+            .or_insert_with(|| stack(cav.upper, cav.lower).map(|st| dielectric_h(&st)));
+        let Some(dh) = dh else {
+            continue;
+        };
+        let cover = (cav.area / cell_area).clamp(0.0, 1.0);
+        let w = dh * (1.0 + COVER_PENALTY * (1.0 - cover));
+        let fwd = steps.len() as u32;
+        steps.push((k, [cav.upper, cav.lower]));
+        let rev = steps.len() as u32;
+        steps.push((k, [cav.lower, cav.upper]));
+        raw.push((a, b, w, fwd));
+        raw.push((b, a, w, rev));
     }
+}
 
-    /// Side to the neighbour's facing side, per layer both leaves hold
-    /// copper on: the offset of their centres along the side.
-    fn laterals(&mut self, cells: &Cells, side: &HashMap<(usize, usize, usize), u32>) {
-        for (a, sd, b, _) in crate::structure::neighbours(cells) {
-            let (ca, cb) = (&cells.leaves[a], &cells.leaves[b]);
-            let mid = |c: &crate::cells::Cell| {
-                if sd == 0 {
-                    (c.rect.min_y + c.rect.max_y) * 0.5e-9
-                } else {
-                    (c.rect.min_x + c.rect.max_x) * 0.5e-9
-                }
-            };
-            let w = (mid(ca) - mid(cb)).abs();
-            for l in 0..ca.copper.len().min(cb.copper.len()) {
-                // only where the metal reaches the shared side in both (the
-                // touch flags)
-                let touch =
-                    crate::network::reaches(ca, l, sd) && crate::network::reaches(cb, l, sd + 2);
-                if !touch {
-                    continue;
-                }
-                if let (Some(&p), Some(&q)) = (side.get(&(a, l, sd)), side.get(&(b, l, sd + 2))) {
-                    self.edge(p, q, w, None);
-                }
+/// Appends side-to-side lateral edges using `side(k, l, sd) == centre(k, l) + 1 + sd`.
+fn push_laterals(
+    cells: &Cells,
+    nbs: &[(usize, usize, usize, f64)],
+    centre: &HashMap<(usize, usize), u32>,
+    raw: &mut Vec<(u32, u32, f64, u32)>,
+) {
+    for &(a, sd, b, _) in nbs {
+        let (ca, cb) = (&cells.leaves[a], &cells.leaves[b]);
+        let mid = |c: &crate::cells::Cell| {
+            if sd == 0 {
+                (c.rect.min_y + c.rect.max_y) * 0.5e-9
+            } else {
+                (c.rect.min_x + c.rect.max_x) * 0.5e-9
+            }
+        };
+        let w = (mid(ca) - mid(cb)).abs();
+        for l in 0..ca.copper.len().min(cb.copper.len()) {
+            let touch =
+                crate::network::reaches(ca, l, sd) && crate::network::reaches(cb, l, sd + 2);
+            if !touch {
+                continue;
+            }
+            if let (Some(&pa), Some(&pb)) = (centre.get(&(a, l)), centre.get(&(b, l))) {
+                let p = pa + 1 + sd as u32;
+                let q = pb + 1 + (sd + 2) as u32;
+                raw.push((p, q, w, NO_STEP));
+                raw.push((q, p, w, NO_STEP));
             }
         }
     }

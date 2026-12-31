@@ -826,6 +826,42 @@ fn solution_warnings(
     }
 }
 
+fn adaptive_warning(budget: &BudgetRecord, warnings: &mut Vec<ResultWarning>) {
+    let Some(ad) = &budget.adaptive else {
+        return;
+    };
+    let last_pct = ad
+        .passes
+        .last()
+        .and_then(|p| p.max_drop_change)
+        .map_or_else(String::new, |c| {
+            format!(
+                " (last drop change {:.1} %, tolerance {:.1} %)",
+                100.0 * c,
+                100.0 * ad.convergence_tolerance
+            )
+        });
+    match ad.stop {
+        Stop::UnknownBudget => warnings.push(warning(
+            "mesh-not-converged",
+            format!(
+                "adaptive refinement reached the {}-unknown budget before load drops settled{last_pct}; raise /mesh/accuracy_level for a finer mesh",
+                ad.max_unknowns
+            ),
+            vec!["/mesh/accuracy_level".into()],
+        )),
+        Stop::MaxPasses => warnings.push(warning(
+            "mesh-not-converged",
+            format!(
+                "adaptive refinement reached the {}-pass limit before load drops settled{last_pct}",
+                ad.max_passes
+            ),
+            vec!["/mesh/max_adaptive_passes".into()],
+        )),
+        Stop::TargetError | Stop::Converged | Stop::NothingToRefine => {}
+    }
+}
+
 /// Fields and warnings of a solved mesh: the [`Run`] of `prepared` on
 /// `mesh` with `solution`.
 ///
@@ -859,6 +895,7 @@ pub fn finish(
         ..
     } = prepared;
     mesh_warnings(&mesh, &notes, &mut warnings);
+    adaptive_warning(&budget, &mut warnings);
     joule_warning(&fields, &resolved, &mut warnings);
     solution_warnings(&solution, &resolved.backend, &couplings, &mut warnings);
     sense_warning(&solution, &supplies, &mut warnings);
@@ -882,4 +919,50 @@ pub fn finish(
         ports,
         port_outputs,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(stop: Stop) -> BudgetRecord {
+        BudgetRecord {
+            target: 200_000,
+            final_budget: 3_125,
+            adaptive: Some(AdaptiveRecord {
+                start_budget: 3_125,
+                max_unknowns: 200_000,
+                max_passes: 40,
+                target_error: None,
+                convergence_tolerance: 0.01,
+                max_jump: 1,
+                merge: false,
+                passes: vec![Pass {
+                    unknowns: 200_000,
+                    fragments: 200_000,
+                    max_level: 8,
+                    relative_estimate: 0.4,
+                    split_cells: 0,
+                    merged_cells: 0,
+                    max_drop_change: Some(0.025),
+                }],
+                stop,
+            }),
+        }
+    }
+
+    #[test]
+    fn budget_and_pass_limit_stops_emit_mesh_not_converged_warning() {
+        for stop in [Stop::UnknownBudget, Stop::MaxPasses] {
+            let mut warnings = Vec::new();
+            adaptive_warning(&record(stop), &mut warnings);
+            assert_eq!(warnings.len(), 1);
+            assert_eq!(warnings[0].code, "mesh-not-converged");
+        }
+        for stop in [Stop::Converged, Stop::TargetError, Stop::NothingToRefine] {
+            let mut warnings = Vec::new();
+            adaptive_warning(&record(stop), &mut warnings);
+            assert!(warnings.is_empty(), "{stop:?} should not warn");
+        }
+    }
 }

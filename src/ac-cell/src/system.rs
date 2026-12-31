@@ -90,10 +90,13 @@ impl System {
         let mut terms: Vec<Terms> = net.branches.iter().map(|b| expand(&b.0)).collect();
         let inc: Vec<Terms> = net.inc.iter().map(expand).collect();
         let nodes = |posts: &[usize]| -> Vec<u32> {
-            posts
+            let mut v: Vec<u32> = posts
                 .iter()
                 .flat_map(|&q| inc[q].iter().map(|x| x.0))
-                .collect()
+                .collect();
+            v.sort_unstable();
+            v.dedup();
+            v
         };
         // what the coupled via groups couple
         let blocks: Vec<Vec<u32>> = net.vias.iter().map(|g| nodes(&g.0)).collect();
@@ -116,7 +119,7 @@ impl System {
         for &k in net.stamped {
             on.push(cols[k].iter().map(|&(i, v)| (i, v.re)).collect());
         }
-        let sym = analysis(&terms, &blocks, net, &on)?;
+        let sym = analysis(&terms, blocks, net, &on)?;
         let currents = (net.unknowns..).zip(&on);
         let mut currents = currents.map(|(row, w)| Current::new(&sym, row, w));
         let ties = z.into_iter().zip(currents.by_ref());
@@ -157,30 +160,38 @@ impl System {
 /// the currents `on` their nodes after the nodes'.
 fn analysis(
     terms: &[Terms],
-    blocks: &[Vec<u32>],
+    blocks: Vec<Vec<u32>>,
     net: &Net<'_>,
     on: &[Vec<(usize, f64)>],
 ) -> Result<SymbolicAnalysis, SparseError> {
     let (index, m) = (net.index, net.unknowns);
-    let mut entries: Vec<(usize, usize)> = Vec::new();
-    let lists = terms
-        .iter()
-        .map(|v| v.iter().map(|x| x.0).collect::<Vec<u32>>())
-        .chain(blocks.iter().cloned());
-    for v in lists {
-        for &p in &v {
-            for &q in &v {
-                let (ip, iq) = (index[p as usize], index[q as usize]);
-                if ip != u32::MAX && iq != u32::MAX && ip <= iq {
-                    entries.push((ip as usize, iq as usize));
-                }
-            }
-        }
-    }
     let rows: Vec<usize> = (m..m + on.len()).collect();
-    for (&row, w) in rows.iter().zip(on) {
-        entries.extend(w.iter().map(|&(i, _)| (row, i)));
-    }
-    let pattern = Arc::new(SymPattern::from_entries(m + rows.len(), entries)?);
+    let term_pairs = terms.iter().flat_map(|v| {
+        v.iter().enumerate().flat_map(move |(a, &(p, _))| {
+            let ip = index[p as usize];
+            v[a..].iter().filter_map(move |&(q, _)| {
+                let iq = index[q as usize];
+                (ip != u32::MAX && iq != u32::MAX).then_some((ip as usize, iq as usize))
+            })
+        })
+    });
+    let block_pairs = blocks.iter().flat_map(|v| {
+        v.iter().enumerate().flat_map(move |(a, &p)| {
+            let ip = index[p as usize];
+            v[a..].iter().filter_map(move |&q| {
+                let iq = index[q as usize];
+                (ip != u32::MAX && iq != u32::MAX).then_some((ip as usize, iq as usize))
+            })
+        })
+    });
+    let cur_pairs = rows
+        .iter()
+        .zip(on)
+        .flat_map(|(&row, w)| w.iter().map(move |&(i, _)| (row, i)));
+    let pattern = Arc::new(SymPattern::from_entries(
+        m + rows.len(),
+        term_pairs.chain(block_pairs).chain(cur_pairs),
+    )?);
+    drop(blocks);
     SymbolicAnalysis::new(pattern, &rows)
 }

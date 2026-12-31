@@ -34,9 +34,10 @@ mod conduct;
 mod form;
 mod runs;
 
+pub(crate) use conduct::axis_int_rect;
 pub use conduct::conductances;
 pub use form::{Form, form_of, int_box};
-use runs::{Frame, cavity_through, covered_here, node_keys, runs, slice_state};
+use runs::{cavity_through, covered_here, node_keys, runs, slice_state};
 
 /// A leaf cell: its box (nm), level, per layer its copper (nm) and its
 /// half-cell conductances (`+x, +y, −x, −y`, sheet units; zero where the
@@ -59,8 +60,6 @@ pub struct Cell {
     /// Per layer, the whole cell's form record ([`Form`]; `None` where the
     /// layer's metal here does not pass the record's area gate).
     pub forms: Vec<Option<Form>>,
-    /// Per layer and side (`+x, +y, −x, −y`), the half-cell's form record.
-    pub sides: Vec<[Option<Form>; 4]>,
     /// The overlap keys of the parent's whole-cell map (itself filtered by
     /// its parent's): a record of this cell is kept only if its key is
     /// there. `None` for a root.
@@ -87,7 +86,6 @@ impl Cell {
             len: Vec::new(),
             area: Vec::new(),
             forms,
-            sides: Vec::new(),
             parent_keys: None,
         }
     }
@@ -155,14 +153,29 @@ fn cut_pieces(
     let c = if level == 1 {
         clip(copper, rect)?
     } else {
-        clip(&merged(copper, rect)?, rect)?
+        let b = int_box(rect);
+        let touching: Vec<&Piece> = copper
+            .iter()
+            .filter(|p| p.1.is_some_and(|q| q.intersects(&b)))
+            .collect();
+        if touching.len() < 2 {
+            clip_refs(&touching, &b)
+        } else {
+            let polys: Vec<&Polygon> = touching.iter().map(|p| &p.0).collect();
+            let u = poly::union_open_refs(&polys);
+            if u.len() == touching.len() {
+                clip_refs(&touching, &b)
+            } else {
+                let merged: Vec<Piece> = u.into_iter().map(make_piece).collect();
+                clip_box(&merged, &b)
+            }
+        }
     };
     Ok(gated(cleaned(c), floor))
 }
 
 /// Each layer's copper and pads in the cell at `rect`, `level` (clipped
-/// from `upper`, its pieces numbered for the level below), whether its own
-/// criteria split it.
+/// from `upper`), and whether its own criteria split it.
 fn layer_pieces(
     upper: &Within,
     refinable: &[bool],
@@ -191,12 +204,6 @@ fn layer_pieces(
             let fill = piece_area(&c) / cell_area;
             own[layer] = criteria(level, (rect, fill), split, &pads);
         }
-        // below this cell, a piece's origin is its index here
-        let c = c
-            .into_iter()
-            .zip(0u32..)
-            .map(|((q, _), k)| (q, k))
-            .collect();
         here.push((c, pads));
     }
     Ok((here, own))
@@ -204,27 +211,41 @@ fn layer_pieces(
 
 /// The shield test's cavity part on the slices of `pass` that pass the
 /// rest (the outer slices pass without it): a slice a cavity runs through
-/// fails; returns which did.
-fn shield_cavity(stack: &[Frame], sl: Slices, pass: &mut [bool]) -> Vec<bool> {
-    let mut through = vec![false; sl.count];
-    for s in 1..sl.count.saturating_sub(1) {
-        if pass[s] && cavity_through(stack, s, sl) {
-            pass[s] = false;
-            through[s] = true;
+/// fails.
+fn shield_cavity(keys: &Keys, sl: Slices, pass: &mut [bool]) {
+    for (s, p) in pass
+        .iter_mut()
+        .enumerate()
+        .take(sl.count.saturating_sub(1))
+        .skip(1)
+    {
+        if *p && cavity_through(keys, s, sl) {
+            *p = false;
         }
     }
-    through
 }
 
 /// The coarsening walk's writes: on every strict descendant, each
 /// slice of a run takes the smaller of its level and this one's.
 fn walk_writes(nodes: &mut [Node], sl: Slices, level: u8, (below, above): (u64, u64)) {
+    if below | above == 0 {
+        return;
+    }
+    let lim = sl.count.min(64);
     for n in nodes {
-        for s in 0..sl.count.min(64) {
-            if below >> s & 1 == 1 {
+        let mut b = below;
+        while b != 0 {
+            let s = b.trailing_zeros() as usize;
+            b &= b - 1;
+            if s < lim {
                 n.cb[s] = n.cb[s].min(level);
             }
-            if above >> s & 1 == 1 {
+        }
+        let mut a = above;
+        while a != 0 {
+            let s = a.trailing_zeros() as usize;
+            a &= a - 1;
+            if s < lim {
                 n.ca[s] = n.ca[s].min(level);
             }
         }
@@ -246,10 +267,6 @@ pub struct Node {
     pub cb: Vec<u8>,
     /// Per layer: the whole cell's form record.
     pub forms: Vec<Option<Form>>,
-    /// Per slice, on a split node: the shield test, and whether
-    /// its cavity part failed it (a cavity passes through the slice).
-    pub shield: Vec<bool>,
-    pub through: Vec<bool>,
 }
 
 /// The leaves and the coarse cells (in tree order, a parent before its
@@ -262,6 +279,8 @@ pub struct Cells {
     pub coarse: Vec<Coarse>,
     /// Every node, pre-order (a parent before its subtree).
     pub nodes: Vec<Node>,
+    /// Each layer's slice index.
+    pub rank: Vec<usize>,
 }
 
 /// What a subtree adds.
@@ -293,9 +312,8 @@ struct Slices<'a> {
     count: usize,
     min_area: f64,
 }
-/// A copper piece and the piece it came from: its board polygon through
-/// the windows above the roots, its parent cell's piece below them.
-type Piece = (Polygon, u32);
+/// A copper piece and its precomputed bounding box (zero-clone bbox checks).
+type Piece = (Polygon, Option<Rect>);
 
 /// Per layer: its copper pieces in a window, and its pads there.
 type Within = Vec<(Vec<Piece>, Vec<Pad>)>;
@@ -319,7 +337,26 @@ pub(crate) fn bbox(r: &Region) -> Option<Rect> {
 }
 
 fn poly_box(p: &Polygon) -> Option<Rect> {
-    bbox(&vec![p.clone()])
+    let mut it = p.iter().flatten();
+    let first = it.next()?;
+    let mut b = Rect {
+        min_x: first[0],
+        min_y: first[1],
+        max_x: first[0],
+        max_y: first[1],
+    };
+    for pt in it {
+        b.min_x = b.min_x.min(pt[0]);
+        b.min_y = b.min_y.min(pt[1]);
+        b.max_x = b.max_x.max(pt[0]);
+        b.max_y = b.max_y.max(pt[1]);
+    }
+    Some(b)
+}
+
+fn make_piece(p: Polygon) -> Piece {
+    let b = poly_box(&p);
+    (p, b)
 }
 
 /// Whether the cell box `m` (`y` up, m: `x0, y0, x1, y1`) keeps the pad
@@ -332,61 +369,58 @@ fn keeps(m: [f64; 4], p: [f64; 2]) -> bool {
     m[0] <= x && x < m[2] && m[1] <= y && y < m[3]
 }
 
-/// `upper` clipped to `rect`, each piece on its own and keeping its origin.
-/// Two pieces a slit apart stay apart, however thin the slit
-/// ([`poly::clip_rect_open`]).
-fn clip(upper: &[Piece], rect: &Rect) -> Result<Vec<Piece>, PolyError> {
-    // crossed with the box in whole nanometres, truncated
-    let rect = &int_box(rect);
-    let mut out: Vec<Piece> = Vec::new();
-    for (p, id) in upper {
-        if !poly_box(p).is_some_and(|b| b.intersects(rect)) {
-            continue;
+/// Clips one polygon `p` to integer box `rect` using an axis-aligned rectangle
+/// fast path when `p` is a clean integer rectangle, else Clipper2.
+fn clip_one_poly(p: &Polygon, rect: &Rect, out: &mut Vec<Piece>) {
+    if p.len() == 1
+        && p[0].len() == 4
+        && let Some(pr) = axis_int_rect(std::slice::from_ref(p))
+    {
+        let ix0 = pr.min_x.max(rect.min_x);
+        let iy0 = pr.min_y.max(rect.min_y);
+        let ix1 = pr.max_x.min(rect.max_x);
+        let iy1 = pr.max_y.min(rect.max_y);
+        if ix0 < ix1 && iy0 < iy1 {
+            let r = Rect {
+                min_x: ix0,
+                min_y: iy0,
+                max_x: ix1,
+                max_y: iy1,
+            };
+            out.push((
+                vec![vec![[ix0, iy0], [ix1, iy0], [ix1, iy1], [ix0, iy1]]],
+                Some(r),
+            ));
         }
-        out.extend(
-            poly::clip_rect_open(&vec![p.clone()], rect)
-                .into_iter()
-                .map(|q| (q, *id)),
-        );
+        return;
     }
-    Ok(out)
+    out.extend(poly::clip_polygon_open(p, rect).into_iter().map(make_piece));
 }
 
-/// The parent's pieces that reach the box `rect`, joined: a cell's metal
-/// is its parent's metal crossed with its box, and that boolean unions its
-/// input. Pieces that overlap, or that share an edge (the two sides of a
-/// slit that the parent's crossings rounded onto one line), become one.
-/// The cut that follows rounds new crossings, so the sides of a slit that
-/// this cell's crossings round onto one line count apart here and as one
-/// in its children. Each joined piece keeps the first origin among its
-/// parts.
-fn merged(upper: &[Piece], rect: &Rect) -> Result<Vec<Piece>, PolyError> {
-    let b = int_box(rect);
-    let c: Vec<&Piece> = upper
-        .iter()
-        .filter(|p| poly_box(&p.0).is_some_and(|q| q.intersects(&b)))
-        .collect();
-    if c.len() < 2 {
-        return Ok(c.into_iter().cloned().collect());
+fn clip_box(upper: &[Piece], rect: &Rect) -> Vec<Piece> {
+    let mut out: Vec<Piece> = Vec::new();
+    for (p, b) in upper {
+        if !b.is_some_and(|b| b.intersects(rect)) {
+            continue;
+        }
+        clip_one_poly(p, rect, &mut out);
     }
-    let all: Region = c.iter().map(|p| p.0.clone()).collect();
-    let u = poly::union_open(&all);
-    if u.len() == c.len() {
-        return Ok(c.into_iter().cloned().collect());
+    out
+}
+
+fn clip_refs(upper: &[&Piece], rect: &Rect) -> Vec<Piece> {
+    let mut out: Vec<Piece> = Vec::new();
+    for (p, _) in upper {
+        clip_one_poly(p, rect, &mut out);
     }
-    Ok(u.into_iter()
-        .map(|q| {
-            let id = c
-                .iter()
-                .find(|p| {
-                    p.0.first()
-                        .and_then(|r| r.first())
-                        .is_some_and(|&v| poly::contains(&q, v))
-                })
-                .map_or(0, |p| p.1);
-            (q, id)
-        })
-        .collect())
+    out
+}
+
+/// `upper` clipped to `rect`, each piece on its own.
+/// Two pieces a slit apart stay apart, however thin the slit
+/// ([`poly::clip_polygon_open`]).
+fn clip(upper: &[Piece], rect: &Rect) -> Result<Vec<Piece>, PolyError> {
+    Ok(clip_box(upper, &int_box(rect)))
 }
 
 /// The floor on kept areas (nm²): `1e-12` of the board extents' area (the
@@ -401,7 +435,7 @@ pub fn min_area(b: &Rect) -> f64 {
 /// or dropped as a whole ([`gated`]), and all its contours count.
 fn cleaned(c: Vec<Piece>) -> Vec<Piece> {
     c.into_iter()
-        .filter_map(|(p, id)| crate::tidy::clean(p).map(|q| (q, id)))
+        .filter_map(|(p, _)| crate::tidy::clean(p).map(make_piece))
         .collect()
 }
 
@@ -566,78 +600,75 @@ fn node(
     upper: &Within,
     refinable: &[bool],
     sl: Slices,
-    anc: &[Frame],
+    parent_keys: Option<&Keys>,
     out: &mut Out,
 ) -> Result<Vec<bool>, PolyError> {
     let (rect, level) = (geo.rect(), geo.level);
     let (here, own) = layer_pieces(upper, refinable, (&rect, geo.m, level), sl)?;
     let split = own.contains(&true);
-    let copper = |w: &Within| -> Vec<Region> {
-        w.iter()
-            .map(|x| x.0.iter().map(|p| p.0.clone()).collect())
-            .collect()
-    };
-    let mut cell = Cell::bare((rect, geo.m), level, copper(&here), sl.min_area);
-    cell.parent_keys = anc.last().map(|f| f.1.clone());
     let me = out.nodes.len();
+    if !split {
+        let copper: Vec<Region> = here
+            .into_iter()
+            .map(|(v, _)| v.into_iter().map(|(p, _)| p).collect())
+            .collect();
+        let mut cell = Cell::bare((rect, geo.m), level, copper, sl.min_area);
+        cell.parent_keys = parent_keys.cloned();
+        let covered = covered_here(sl, &cell.forms);
+        out.nodes.push(Node {
+            level,
+            ij: geo.ij,
+            ca: vec![level; sl.count],
+            cb: vec![level; sl.count],
+            forms: cell.forms.clone(),
+        });
+        out.leaves.push(cell);
+        return Ok(covered);
+    }
+    let copper: Vec<Region> = here
+        .iter()
+        .map(|(v, _)| v.iter().map(|(p, _)| p.clone()).collect())
+        .collect();
+    let mut cell = Cell::bare((rect, geo.m), level, copper, sl.min_area);
+    cell.parent_keys = parent_keys.cloned();
     out.nodes.push(Node {
         level,
         ij: geo.ij,
         ca: vec![level; sl.count],
         cb: vec![level; sl.count],
         forms: cell.forms.clone(),
-        shield: Vec::new(),
-        through: Vec::new(),
     });
     let mut covered = covered_here(sl, &cell.forms);
-    if !split {
-        out.leaves.push(cell);
-        return Ok(covered);
-    }
-    // the coarse cell (if any) goes before its descendants, its leaves
-    // after it: the run test needs the subtree's coverage first
     let (at, first) = (out.coarse.len(), out.leaves.len());
-    // refinable below: every net of a slice split here by its own
-    // criteria (a slice refines as a whole, not per net)
     let mut o0 = vec![false; sl.count];
     for (l, &x) in own.iter().enumerate() {
         o0[sl.rank[l]] |= x;
     }
     let next: Vec<bool> = (0..upper.len()).map(|l| o0[sl.rank[l]]).collect();
     let keys = node_keys(&cell, sl, cell.parent_keys.as_ref())?;
-    {
-        let mut stack: Vec<Frame> = anc.to_vec();
-        stack.push((&cell, keys));
-        // low x first, then our low y (the `y`-up high y)
-        for di in 0..2 {
-            for dj in [1, 0] {
-                let below = node(geo.child(di, dj), &here, &next, sl, &stack, out)?;
-                for (c, b) in covered.iter_mut().zip(below) {
-                    *c &= b;
-                }
+    for di in 0..2 {
+        for dj in [1, 0] {
+            let below = node(geo.child(di, dj), &here, &next, sl, Some(&keys), out)?;
+            for (c, b) in covered.iter_mut().zip(below) {
+                *c &= b;
             }
         }
-        let [o, mut pass, forms] = slice_state(sl, &own, (&here, &cell.forms), &covered);
-        let through = shield_cavity(&stack, sl, &mut pass);
-        out.nodes[me].shield.clone_from(&pass);
-        out.nodes[me].through = through;
-        let (below, above) = runs(&o, &pass, &forms);
-        walk_writes(&mut out.nodes[me + 1..], sl, level, (below, above));
-        if below | above != 0 {
-            out.coarse.insert(
-                at,
-                Coarse {
-                    cell: Cell::bare((rect, geo.m), level, Vec::new(), sl.min_area),
-                    below,
-                    above,
-                    leaves: [first, out.leaves.len()],
-                    node: me,
-                },
-            );
-        }
     }
-    if let Some(c) = out.coarse.get_mut(at).filter(|c| c.node == me) {
-        c.cell = cell;
+    let [o, mut pass, forms] = slice_state(sl, &own, (&here, &cell.forms), &covered);
+    shield_cavity(&keys, sl, &mut pass);
+    let (below, above) = runs(&o, &pass, &forms);
+    walk_writes(&mut out.nodes[me + 1..], sl, level, (below, above));
+    if below | above != 0 {
+        out.coarse.insert(
+            at,
+            Coarse {
+                cell,
+                below,
+                above,
+                leaves: [first, out.leaves.len()],
+                node: me,
+            },
+        );
     }
     Ok(covered)
 }
@@ -654,7 +685,7 @@ fn block(
 ) -> Result<(), PolyError> {
     if ix1 - ix0 == 1 && iy1 - iy0 == 1 {
         let all = vec![true; upper.len()];
-        return node(grid.root(ix0, iy0), upper, &all, sl, &[], out).map(|_| ());
+        return node(grid.root(ix0, iy0), upper, &all, sl, None, out).map(|_| ());
     }
     let halves = if ix1 - ix0 >= iy1 - iy0 {
         let m = (ix0 + ix1) / 2;
@@ -728,29 +759,31 @@ pub fn build(layers: &[Layer], threads: usize, window: Option<Rect>) -> Result<C
         count: names.len(),
         min_area,
     };
-    let all: Within = layers
+    let layer_boxes: Vec<Vec<Option<Rect>>> = layers
         .iter()
-        .map(|l| {
-            (
-                l.copper.iter().cloned().zip(0u32..).collect(),
-                l.pads.clone(),
-            )
-        })
+        .map(|l| l.copper.iter().map(poly_box).collect())
         .collect();
-    // bands of root rows, each clipped from the whole board, bisected alone
+    // bands of root rows, each clipped directly from `layers` without cloning the whole board
     let band = ny.div_ceil(threads.max(1) * 4).max(1);
     let bands: Vec<(usize, usize)> = (0..ny)
         .step_by(band)
         .map(|y| (y, (y + band).min(ny)))
         .collect();
     let parts = crate::pool::par_map_items(&bands, threads, &|&(y0, y1)| {
-        let r = grid.rect(0, nx, y0, y1);
+        let r = int_box(&grid.rect(0, nx, y0, y1));
         let m = grid.mbox(0, nx, y0, y1);
-        let mut w: Within = Vec::with_capacity(all.len());
-        for (copper, pads) in &all {
+        let mut w: Within = Vec::with_capacity(layers.len());
+        for (l, boxes) in layers.iter().zip(&layer_boxes) {
+            let mut clipped = Vec::new();
+            for (p, b) in l.copper.iter().zip(boxes) {
+                if b.is_some_and(|b| b.intersects(&r)) {
+                    clip_one_poly(p, &r, &mut clipped);
+                }
+            }
             w.push((
-                clip(copper, &r)?,
-                pads.iter()
+                clipped,
+                l.pads
+                    .iter()
                     .copied()
                     .filter(|p| keeps(m, p.centre))
                     .collect(),
@@ -770,6 +803,7 @@ pub fn build(layers: &[Layer], threads: usize, window: Option<Rect>) -> Result<C
         coarse,
         min_area,
         nodes: all.nodes,
+        rank,
     })
 }
 
@@ -794,6 +828,24 @@ fn owners(coarse: Vec<Coarse>, nodes: &[Node], count: usize) -> Vec<Coarse> {
         }
     }
     out
+}
+
+impl Cells {
+    /// Drops polygon, conductance, coarse-cell and tree-node payloads that
+    /// are no longer needed once ports are built, retaining only each leaf's
+    /// box and level for `Circuit` construction and `locate` / `Finder`.
+    pub(crate) fn trim_for_circuit(&mut self) {
+        for c in &mut self.leaves {
+            c.copper = Vec::new();
+            c.g = Vec::new();
+            c.len = Vec::new();
+            c.area = Vec::new();
+            c.forms = Vec::new();
+            c.parent_keys = None;
+        }
+        self.coarse = Vec::new();
+        self.nodes = Vec::new();
+    }
 }
 
 #[cfg(test)]

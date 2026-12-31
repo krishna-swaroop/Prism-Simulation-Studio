@@ -95,8 +95,12 @@ impl Rational {
 /// Samples of one response: `(f Hz, Z)`.
 pub type Samples = Vec<(f64, Complex64)>;
 
+fn weight_floored(z: Complex64, floor: f64) -> f64 {
+    1.0 / z.norm().max(floor.max(1e-30))
+}
+
 fn weight(z: Complex64) -> f64 {
-    1.0 / z.norm().max(1e-30)
+    weight_floored(z, 1e-30)
 }
 
 /// Starting poles: pairs `−β/100 ± jβ`, `β` log-spaced over the band; one
@@ -123,7 +127,7 @@ fn start(f_lo: f64, f_hi: f64, n: usize) -> Vec<Pole> {
 /// The relocation's weighted least squares `Σ c φ + d + s e − Z Σ c̃ φ = Z`
 /// over every response (module docs): matrix and right-hand side. Columns:
 /// each response's `c`, `d`, `e`, then the shared `c̃`.
-fn relocation_system(poles: &[Pole], data: &[Samples]) -> (Mat<f64>, Mat<f64>) {
+fn relocation_system(poles: &[Pole], data: &[Samples], floors: &[f64]) -> (Mat<f64>, Mat<f64>) {
     let n: usize = poles.iter().map(|p| p.width()).sum();
     let m = data.len();
     let cols = m * (n + 2) + n;
@@ -132,10 +136,11 @@ fn relocation_system(poles: &[Pole], data: &[Samples]) -> (Mat<f64>, Mat<f64>) {
     let mut b = Mat::<f64>::zeros(rows, 1);
     let mut row = 0;
     for (r, resp) in data.iter().enumerate() {
+        let floor = floors.get(r).copied().unwrap_or(1e-30);
         for &(f, z) in resp {
             let s = Complex64::new(0.0, TAU * f);
             let phi = basis(poles, s);
-            let w = weight(z);
+            let w = weight_floored(z, floor);
             let mut put = |col: usize, v: Complex64| {
                 a[(row, col)] = v.re * w;
                 a[(row + 1, col)] = v.im * w;
@@ -185,9 +190,9 @@ fn relocation_matrix(poles: &[Pole], ct: &[f64]) -> Mat<f64> {
 }
 
 /// One pole relocation over every response.
-fn relocate(poles: &[Pole], data: &[Samples]) -> Result<Vec<Pole>, String> {
+fn relocate(poles: &[Pole], data: &[Samples], floors: &[f64]) -> Result<Vec<Pole>, String> {
     let n: usize = poles.iter().map(|p| p.width()).sum();
-    let (a, b) = relocation_system(poles, data);
+    let (a, b) = relocation_system(poles, data, floors);
     let x = crate::dense::lstsq_scaled(a, &b);
     let eig = relocation_matrix(poles, &x[data.len() * (n + 2)..])
         .eigenvalues()
@@ -207,13 +212,13 @@ fn relocate(poles: &[Pole], data: &[Samples]) -> Result<Vec<Pole>, String> {
 }
 
 /// The residues, `d` and `e` of one response on `poles`.
-fn residues(poles: &[Pole], resp: &Samples) -> Rational {
+fn residues(poles: &[Pole], resp: &Samples, floor: f64) -> Rational {
     let n: usize = poles.iter().map(|p| p.width()).sum();
     let mut a = Mat::<f64>::zeros(2 * resp.len(), n + 2);
     let mut b = Mat::<f64>::zeros(2 * resp.len(), 1);
     for (k, &(f, z)) in resp.iter().enumerate() {
         let s = Complex64::new(0.0, TAU * f);
-        let w = weight(z);
+        let w = weight_floored(z, floor);
         let mut put = |col: usize, v: Complex64| {
             a[(2 * k, col)] = v.re * w;
             a[(2 * k + 1, col)] = v.im * w;
@@ -248,11 +253,26 @@ pub fn residues_with_dc(
     resp: &Samples,
     dc: Option<f64>,
 ) -> Result<Rational, String> {
+    residues_with_dc_floored(poles, resp, dc, 1e-30)
+}
+
+/// Like [`residues_with_dc`], clamping each sample's weighting denominator to
+/// at least `floor` so deep transmission zeros do not dominate the least
+/// squares.
+///
+/// # Errors
+/// No samples, no poles, or a DC value that is not finite.
+pub fn residues_with_dc_floored(
+    poles: &[Pole],
+    resp: &Samples,
+    dc: Option<f64>,
+    floor: f64,
+) -> Result<Rational, String> {
     if resp.is_empty() || poles.is_empty() {
         return Err("residues need samples and poles".into());
     }
     let Some(dc) = dc else {
-        return Ok(residues(poles, resp));
+        return Ok(residues(poles, resp, floor));
     };
     if !dc.is_finite() {
         return Err(format!("the DC value {dc} is not finite"));
@@ -267,7 +287,7 @@ pub fn residues_with_dc(
     let mut b = Mat::<f64>::zeros(2 * resp.len(), 1);
     for (k, &(f, z)) in resp.iter().enumerate() {
         let s = Complex64::new(0.0, TAU * f);
-        let w = weight(z);
+        let w = weight_floored(z, floor);
         for (j, (p, p0)) in basis(poles, s).iter().zip(&phi0).enumerate() {
             a[(2 * k, j)] = (p.re - p0) * w;
             a[(2 * k + 1, j)] = p.im * w;
@@ -290,9 +310,16 @@ pub fn residues_with_dc(
 /// RMS relative error of `r` on `resp`.
 #[must_use]
 pub fn rms(r: &Rational, resp: &Samples) -> f64 {
+    rms_floored(r, resp, 1e-30)
+}
+
+/// RMS weighted error of `r` on `resp`, clamping the relative denominator to
+/// at least `floor`.
+#[must_use]
+pub fn rms_floored(r: &Rational, resp: &Samples, floor: f64) -> f64 {
     let s: f64 = resp
         .iter()
-        .map(|&(f, z)| ((r.at(TAU * f) - z).norm() * weight(z)).powi(2))
+        .map(|&(f, z)| ((r.at(TAU * f) - z).norm() * weight_floored(z, floor)).powi(2))
         .sum();
     (s / resp.len().max(1) as f64).sqrt()
 }
@@ -312,6 +339,20 @@ pub struct Fit {
 /// # Errors
 /// No samples, or a failed eigenvalue solve.
 pub fn fit_common(data: &[Samples], n: usize, iters: usize) -> Result<Fit, String> {
+    fit_common_floored(data, &[], n, iters)
+}
+
+/// Like [`fit_common`], using `floors[i]` as the minimum weighting
+/// denominator for response `i` (defaulting to `1e-30`).
+///
+/// # Errors
+/// No samples, or a failed eigenvalue solve.
+pub fn fit_common_floored(
+    data: &[Samples],
+    floors: &[f64],
+    n: usize,
+    iters: usize,
+) -> Result<Fit, String> {
     let fs: Vec<f64> = data.iter().flatten().map(|s| s.0).collect();
     let (lo, hi) = fs
         .iter()
@@ -321,10 +362,19 @@ pub fn fit_common(data: &[Samples], n: usize, iters: usize) -> Result<Fit, Strin
     }
     let mut poles = start(lo, hi, n.max(1));
     for _ in 0..iters {
-        poles = relocate(&poles, data)?;
+        poles = relocate(&poles, data, floors)?;
     }
-    let models: Vec<Rational> = data.iter().map(|d| residues(&poles, d)).collect();
-    let rms = models.iter().zip(data).map(|(m, d)| rms(m, d)).collect();
+    let models: Vec<Rational> = data
+        .iter()
+        .enumerate()
+        .map(|(i, d)| residues(&poles, d, floors.get(i).copied().unwrap_or(1e-30)))
+        .collect();
+    let rms = models
+        .iter()
+        .zip(data)
+        .enumerate()
+        .map(|(i, (m, d))| rms_floored(m, d, floors.get(i).copied().unwrap_or(1e-30)))
+        .collect();
     Ok(Fit {
         models,
         rms,

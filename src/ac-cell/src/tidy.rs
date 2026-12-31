@@ -18,39 +18,49 @@ const STRAIGHT_NM: f64 = 1.0;
 /// litter; `None` when nothing of its outer ring is left. Holes with
 /// nothing left go.
 #[must_use]
-pub fn clean(p: Polygon) -> Option<Polygon> {
-    let mut rings = p.into_iter().map(clean_ring);
-    let outer = rings.next().filter(|r| !r.is_empty())?;
-    Some(
-        std::iter::once(outer)
-            .chain(rings.filter(|r| !r.is_empty()))
-            .collect(),
-    )
+pub fn clean(mut p: Polygon) -> Option<Polygon> {
+    if p.is_empty() {
+        return None;
+    }
+    clean_ring(&mut p[0]);
+    if p[0].is_empty() {
+        return None;
+    }
+    for hole in &mut p[1..] {
+        clean_ring(hole);
+    }
+    p.retain(|r| !r.is_empty());
+    Some(p)
 }
 
-/// [`clean`] of one ring; empty when fewer than three points are left.
-fn clean_ring(r: Ring) -> Ring {
-    let mut r: Ring = r.into_iter().map(|[x, y]| [x.round(), y.round()]).collect();
+/// [`clean`] of one ring in place; emptied when fewer than three points are left.
+fn clean_ring(r: &mut Ring) {
+    for pt in r.iter_mut() {
+        pt[0] = pt[0].round();
+        pt[1] = pt[1].round();
+    }
     loop {
         let n = r.len();
-        r = pass(r);
+        pass(r);
         if r.len() < 3 {
-            return Ring::new();
+            r.clear();
+            return;
         }
         if r.len() == n {
-            return r;
+            return;
         }
     }
 }
 
 /// One walk around `r`: each point goes when it is [`needless`] between
 /// the last point kept and the next one.
-fn pass(mut r: Ring) -> Ring {
+fn pass(r: &mut Ring) {
     let n = r.len();
     let mut kept = 0;
     for at in 0..n {
         if kept + (n - at) < 3 {
-            return Ring::new();
+            r.clear();
+            return;
         }
         let prev = if kept > 0 { r[kept - 1] } else { r[n - 1] };
         let next = if at + 1 < n { r[at + 1] } else { r[0] };
@@ -60,7 +70,6 @@ fn pass(mut r: Ring) -> Ring {
         }
     }
     r.truncate(kept);
-    r
 }
 
 /// Whether `b` between `a` and `c` bounds nothing: the triangle `a b c` is
@@ -187,7 +196,9 @@ mod tests {
     use board_model::poly::ring_area;
 
     fn cleaned(r: &[Pt]) -> Ring {
-        clean_ring(r.to_vec())
+        let mut out = r.to_vec();
+        clean_ring(&mut out);
+        out
     }
 
     /// A circle of radius `r` about the origin in `n` chords.

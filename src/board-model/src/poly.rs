@@ -127,54 +127,31 @@ fn boolean_of(clip_type: ClipType, subject: &Region, clip: &[&Region]) -> Region
 /// The booleans on iOverlay, in whole nanometres as with Clipper2 (`i32`,
 /// so boards up to about 2 m).
 mod overlay {
-    use super::{ClipType, Pt, Region};
+    use super::{ClipType, Polygon, Pt, Rect, Region, Ring};
     use i_overlay::core::fill_rule::FillRule;
-    use i_overlay::core::overlay::Overlay;
+    use i_overlay::core::overlay::{Overlay, ShapeType};
     use i_overlay::core::overlay_rule::OverlayRule;
     use i_overlay::i_float::int::point::IntPoint;
-
-    fn contours(parts: &[&Region]) -> Vec<Vec<IntPoint<i32>>> {
-        let at = |v: f64| v.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
-        parts
-            .iter()
-            .flat_map(|r| r.iter().flatten())
-            .map(|ring| {
-                ring.iter()
-                    .map(|p: &Pt| IntPoint::new(at(p[0]), at(p[1])))
-                    .collect()
-            })
-            .collect()
-    }
 
     /// Input points above which a boolean's overlay buffers are not kept
     /// for the thread's next boolean (about 150 bytes each).
     const KEEP_POINTS: usize = 1 << 18;
 
-    pub(super) fn boolean(clip_type: ClipType, subject: &Region, clip: &[&Region]) -> Region {
-        let rule = match clip_type {
-            ClipType::Union => OverlayRule::Union,
-            ClipType::Difference => OverlayRule::Difference,
-            _ => OverlayRule::Intersect,
-        };
-        // one overlay per thread, its buffers kept from one boolean to the
-        // next: the booleans of many threads at once otherwise wait on the
-        // heap for every fresh buffer (the geometry is replaced whole, so
-        // the result is as from a new overlay). After a boolean above
-        // `KEEP_POINTS` the buffers are dropped: kept, every thread would
-        // hold its largest boolean's until it exits.
-        thread_local! {
-            static OVERLAY: std::cell::RefCell<Overlay<i32>> = std::cell::RefCell::new(Overlay::new(0));
+    #[inline]
+    fn to_int(p: &Pt) -> IntPoint<i32> {
+        let at = |v: f64| v.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+        IntPoint::new(at(p[0]), at(p[1]))
+    }
+
+    thread_local! {
+        static OVERLAY: std::cell::RefCell<Overlay<i32>> = std::cell::RefCell::new(Overlay::new(0));
+    }
+
+    fn finish(o: &mut Overlay<i32>, rule: OverlayRule, fill: FillRule, points: usize) -> Region {
+        let shapes = o.overlay(rule, fill);
+        if points > KEEP_POINTS {
+            *o = Overlay::new(0);
         }
-        let (subject, clip) = (contours(&[subject]), contours(clip));
-        let points: usize = subject.iter().chain(&clip).map(Vec::len).sum();
-        let shapes = OVERLAY.with_borrow_mut(|o| {
-            o.reinit_with_subj_and_clip(&subject, &clip);
-            let shapes = o.overlay(rule, FillRule::NonZero);
-            if points > KEEP_POINTS {
-                *o = Overlay::new(0);
-            }
-            shapes
-        });
         shapes
             .into_iter()
             .map(|shape| {
@@ -188,6 +165,77 @@ mod overlay {
                     .collect()
             })
             .collect()
+    }
+
+    fn add_regions(o: &mut Overlay<i32>, parts: &[&Region], kind: ShapeType) -> usize {
+        let mut pts = 0usize;
+        for r in parts {
+            for poly in *r {
+                for ring in poly {
+                    pts += ring.len();
+                    o.add_path_iter(ring.iter().map(to_int), kind);
+                }
+            }
+        }
+        pts
+    }
+
+    pub(super) fn boolean(clip_type: ClipType, subject: &Region, clip: &[&Region]) -> Region {
+        let rule = match clip_type {
+            ClipType::Union => OverlayRule::Union,
+            ClipType::Difference => OverlayRule::Difference,
+            _ => OverlayRule::Intersect,
+        };
+        OVERLAY.with_borrow_mut(|o| {
+            o.clear();
+            let pts = add_regions(o, &[subject], ShapeType::Subject)
+                + add_regions(o, clip, ShapeType::Clip);
+            finish(o, rule, FillRule::NonZero, pts)
+        })
+    }
+
+    pub(super) fn union_refs(regions: &[&Region]) -> Region {
+        OVERLAY.with_borrow_mut(|o| {
+            o.clear();
+            let pts = add_regions(o, regions, ShapeType::Subject);
+            finish(o, OverlayRule::Union, FillRule::NonZero, pts)
+        })
+    }
+
+    pub(super) fn difference_polys(subject: &Region, clip: &[&Polygon]) -> Region {
+        OVERLAY.with_borrow_mut(|o| {
+            o.clear();
+            let mut pts = add_regions(o, &[subject], ShapeType::Subject);
+            for poly in clip {
+                for ring in *poly {
+                    pts += ring.len();
+                    o.add_path_iter(ring.iter().map(to_int), ShapeType::Clip);
+                }
+            }
+            finish(o, OverlayRule::Difference, FillRule::NonZero, pts)
+        })
+    }
+
+    pub(super) fn clip_rect(subject: &Region, rect: &Rect) -> Region {
+        let ring = rect.ring();
+        OVERLAY.with_borrow_mut(|o| {
+            o.clear();
+            let pts = add_regions(o, &[subject], ShapeType::Subject) + 4;
+            o.add_path_iter(ring.iter().map(to_int), ShapeType::Clip);
+            finish(o, OverlayRule::Intersect, FillRule::NonZero, pts)
+        })
+    }
+
+    pub(super) fn even_odd(rings: &[Ring]) -> Region {
+        OVERLAY.with_borrow_mut(|o| {
+            o.clear();
+            let mut pts = 0usize;
+            for ring in rings {
+                pts += ring.len();
+                o.add_path_iter(ring.iter().map(to_int), ShapeType::Subject);
+            }
+            finish(o, OverlayRule::Union, FillRule::EvenOdd, pts)
+        })
     }
 }
 
@@ -211,16 +259,7 @@ pub fn even_odd(rings: &[Ring]) -> Result<Region, PolyError> {
     if rings.is_empty() {
         return Ok(Vec::new());
     }
-    let subject: Region = rings.iter().map(|r| vec![r.clone()]).collect();
-    let mut tree = PolyTree64::new();
-    boolean_op_tree_64(
-        ClipType::Union,
-        FillRule::EvenOdd,
-        &paths64(&subject),
-        &Paths64::new(),
-        &mut tree,
-    );
-    Ok(faces(&tree))
+    Ok(overlay::even_odd(rings))
 }
 
 /// The union of every polygon in `region` (resolves overlaps).
@@ -229,6 +268,14 @@ pub fn union(region: &Region) -> Result<Region, PolyError> {
         return Ok(Vec::new());
     }
     Ok(boolean(ClipType::Union, region, &Vec::new()))
+}
+
+/// The union of every polygon across `regions` without cloning them first.
+pub fn union_refs(regions: &[&Region]) -> Result<Region, PolyError> {
+    if regions.iter().all(|r| r.is_empty()) {
+        return Ok(Vec::new());
+    }
+    Ok(overlay::union_refs(regions))
 }
 
 /// `subject` minus `clip`.
@@ -248,6 +295,14 @@ pub fn difference_all(subject: &Region, clips: &[&Region]) -> Result<Region, Pol
     Ok(boolean_of(ClipType::Difference, subject, clips))
 }
 
+/// `subject` minus borrowed polygons `clips`.
+pub fn difference_polys(subject: &Region, clips: &[&Polygon]) -> Result<Region, PolyError> {
+    if subject.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(overlay::difference_polys(subject, clips))
+}
+
 /// `subject` intersected with `clip`.
 pub fn intersect(subject: &Region, clip: &Region) -> Result<Region, PolyError> {
     if subject.is_empty() || clip.is_empty() {
@@ -258,7 +313,45 @@ pub fn intersect(subject: &Region, clip: &Region) -> Result<Region, PolyError> {
 
 /// `subject` clipped to an axis-aligned box.
 pub fn clip_rect(subject: &Region, rect: &Rect) -> Result<Region, PolyError> {
-    intersect(subject, &vec![vec![rect.ring()]])
+    if subject.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(overlay::clip_rect(subject, rect))
+}
+
+/// Converts a single borrowed polygon into Clipper2 `Paths64`.
+fn poly_paths64(poly: &Polygon) -> Paths64 {
+    poly.iter()
+        .map(|ring| {
+            ring.iter()
+                .map(|&[x, y]| Point64::new(x.round() as i64, y.round() as i64))
+                .collect()
+        })
+        .collect()
+}
+
+/// [`clip_rect_open`] on a single borrowed polygon without cloning it into a `Region`.
+#[must_use]
+pub fn clip_polygon_open(subject: &Polygon, rect: &Rect) -> Region {
+    if subject.is_empty() {
+        return Vec::new();
+    }
+    let clip_ring = rect.ring();
+    let clip: Paths64 = vec![
+        clip_ring
+            .iter()
+            .map(|&[x, y]| Point64::new(x.round() as i64, y.round() as i64))
+            .collect(),
+    ];
+    let mut tree = PolyTree64::new();
+    boolean_op_tree_64(
+        ClipType::Intersection,
+        FillRule::NonZero,
+        &poly_paths64(subject),
+        &clip,
+        &mut tree,
+    );
+    faces(&tree)
 }
 
 /// [`clip_rect`] on Clipper2, which keeps a slit of under a nanometre open
@@ -269,13 +362,19 @@ pub fn clip_rect_open(subject: &Region, rect: &Rect) -> Region {
     if subject.is_empty() {
         return Vec::new();
     }
-    let clip = vec![vec![rect.ring()]];
+    let clip_ring = rect.ring();
+    let clip: Paths64 = vec![
+        clip_ring
+            .iter()
+            .map(|&[x, y]| Point64::new(x.round() as i64, y.round() as i64))
+            .collect(),
+    ];
     let mut tree = PolyTree64::new();
     boolean_op_tree_64(
         ClipType::Intersection,
         FillRule::NonZero,
         &paths64(subject),
-        &paths64(&clip),
+        &clip,
         &mut tree,
     );
     faces(&tree)
@@ -290,6 +389,68 @@ pub fn union_open(region: &Region) -> Region {
     clipper_union(&paths64(region))
 }
 
+/// [`union_open`] over borrowed polygons without cloning them into a `Region`.
+#[must_use]
+pub fn union_open_refs(polys: &[&Polygon]) -> Region {
+    if polys.is_empty() {
+        return Vec::new();
+    }
+    let paths: Paths64 = polys
+        .iter()
+        .flat_map(|p| p.iter())
+        .map(|ring| {
+            ring.iter()
+                .map(|&[x, y]| Point64::new(x.round() as i64, y.round() as i64))
+                .collect()
+        })
+        .collect();
+    clipper_union(&paths)
+}
+
+fn ring_bbox(ring: &[Pt]) -> Rect {
+    let (mut x0, mut y0) = (f64::INFINITY, f64::INFINITY);
+    let (mut x1, mut y1) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for &[x, y] in ring {
+        x0 = x0.min(x);
+        x1 = x1.max(x);
+        y0 = y0.min(y);
+        y1 = y1.max(y);
+    }
+    Rect {
+        min_x: x0,
+        min_y: y0,
+        max_x: x1,
+        max_y: y1,
+    }
+}
+
+fn ring_clipped_area(ring: &[Pt], rect: &Rect, buf_a: &mut Vec<Pt>, buf_b: &mut Vec<Pt>) -> f64 {
+    if ring.len() < 3 {
+        return 0.0;
+    }
+    let rb = ring_bbox(ring);
+    if !rb.intersects(rect) {
+        return 0.0;
+    }
+    let inside = rb.min_x >= rect.min_x
+        && rb.max_x <= rect.max_x
+        && rb.min_y >= rect.min_y
+        && rb.max_y <= rect.max_y;
+    if inside {
+        return signed_area(ring);
+    }
+    buf_a.clear();
+    buf_a.extend_from_slice(ring);
+    for edge in 0..4 {
+        clip_half_plane_into(buf_a, rect, edge, buf_b);
+        std::mem::swap(buf_a, buf_b);
+        if buf_a.is_empty() {
+            return 0.0;
+        }
+    }
+    signed_area(buf_a)
+}
+
 /// Area of `region` inside `rect`, square nanometres: each ring clipped to
 /// the rectangle (Sutherland-Hodgman) and its signed area summed. Clipping a
 /// ring to a convex window keeps its signed area inside the window exactly,
@@ -299,33 +460,35 @@ pub fn union_open(region: &Region) -> Region {
 #[must_use]
 pub fn clipped_area(region: &Region, rect: &Rect) -> f64 {
     let mut total = 0.0;
+    let mut buf_a: Vec<Pt> = Vec::new();
+    let mut buf_b: Vec<Pt> = Vec::new();
     for ring in region.iter().flatten() {
-        let mut points: Vec<Pt> = ring.clone();
-        for edge in 0..4 {
-            points = clip_half_plane(&points, rect, edge);
-            if points.is_empty() {
-                break;
-            }
-        }
-        total += signed_area(&points);
+        total += ring_clipped_area(ring, rect, &mut buf_a, &mut buf_b);
     }
     total.abs().min(rect.area())
 }
 
 fn signed_area(ring: &[Pt]) -> f64 {
     let n = ring.len();
-    (0..n)
-        .map(|i| {
-            let (a, b) = (ring[i], ring[(i + 1) % n]);
-            a[0] * b[1] - b[0] * a[1]
-        })
-        .sum::<f64>()
-        / 2.0
+    if n < 3 {
+        return 0.0;
+    }
+    let mut sum = 0.0;
+    for w in ring.windows(2) {
+        sum += w[0][0] * w[1][1] - w[1][0] * w[0][1];
+    }
+    let (a, b) = (ring[n - 1], ring[0]);
+    sum += a[0] * b[1] - b[0] * a[1];
+    sum * 0.5
 }
 
-/// `ring` clipped to one side of `rect`: 0 left, 1 right, 2 bottom, 3 top.
-fn clip_half_plane(ring: &[Pt], rect: &Rect, edge: usize) -> Vec<Pt> {
-    // The side as an axis, the line on it, and which way is inside.
+/// `ring` clipped to one side of `rect` into `out`: 0 left, 1 right, 2 bottom, 3 top.
+fn clip_half_plane_into(ring: &[Pt], rect: &Rect, edge: usize, out: &mut Vec<Pt>) {
+    out.clear();
+    let n = ring.len();
+    if n == 0 {
+        return;
+    }
     let (axis, at, above) = match edge {
         0 => (0, rect.min_x, true),
         1 => (0, rect.max_x, false),
@@ -339,17 +502,19 @@ fn clip_half_plane(ring: &[Pt], rect: &Rect, edge: usize) -> Vec<Pt> {
         p[axis] = at;
         p
     };
-    let mut out = Vec::with_capacity(ring.len() + 4);
-    for i in 0..ring.len() {
-        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
-        match (inside(a), inside(b)) {
+    let mut prev = ring[n - 1];
+    let mut prev_in = inside(prev);
+    for &b in ring {
+        let b_in = inside(b);
+        match (prev_in, b_in) {
             (true, true) => out.push(b),
-            (true, false) => out.push(cross(a, b)),
-            (false, true) => out.extend([cross(a, b), b]),
+            (true, false) => out.push(cross(prev, b)),
+            (false, true) => out.extend([cross(prev, b), b]),
             (false, false) => {}
         }
+        prev = b;
+        prev_in = b_in;
     }
-    out
 }
 
 /// `ring` as a counter-clockwise convex ring, or `None` when it is not

@@ -56,29 +56,30 @@ pub fn form_of(region: &Region, b: &Rect, cap: f64, floor: f64) -> Option<Form> 
     if a.partial_cmp(&floor) != Some(std::cmp::Ordering::Greater) {
         return None;
     }
-    let mut touch = [false; 4];
-    let mut ext: Option<Rect> = None;
+    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+    let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     let mut contours = 0;
     for outer in region.iter().filter_map(|p| p.first()) {
         contours += 1;
-        for p in outer {
-            touch[0] |= p[0] >= b.max_x;
-            touch[1] |= p[1] >= b.max_y;
-            touch[2] |= p[0] <= b.min_x;
-            touch[3] |= p[1] <= b.min_y;
-            let q = Rect {
-                min_x: p[0],
-                min_y: p[1],
-                max_x: p[0],
-                max_y: p[1],
-            };
-            ext = Some(ext.map_or(q, |e| e.union(&q)));
+        for &[x, y] in outer {
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
         }
     }
-    let e = ext?;
+    if min_x > max_x {
+        return None;
+    }
+    let touch = [
+        max_x >= b.max_x,
+        max_y >= b.max_y,
+        min_x <= b.min_x,
+        min_y <= b.min_y,
+    ];
     Some(Form {
         area: a.min(cap),
-        size: [e.max_x - e.min_x, e.max_y - e.min_y],
+        size: [max_x - min_x, max_y - min_y],
         contours,
         touch,
     })

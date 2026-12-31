@@ -42,6 +42,9 @@ pub(crate) struct Plan {
     pub senses: Senses,
     /// The parts that join the rails.
     pub links: Links,
+    /// Tree source parts feeding each rail net, for naming unmodelled feeds
+    /// that did not form a regulator port (e.g. a series switch or bead).
+    pub source_parts: Vec<(String, String)>,
 }
 
 /// The net of `board_id:net`.
@@ -91,6 +94,16 @@ pub(crate) fn plan(
     let mut ports = pi_extract::ports(&a, &on, &staged.setup)?;
     let senses = pi_regulator::senses(&staged.setup, &on, &mut ports);
     let s = a.settings.get_or_insert_default().resolve(&mut defaults);
+    let source_parts = staged
+        .setup
+        .sources
+        .iter()
+        .filter_map(|src| {
+            let i = a.rails.iter().position(|r| *r == src.rail)?;
+            let part = net(src.component.as_deref()?).to_owned();
+            Some((rails.get(i)?.clone(), part))
+        })
+        .collect();
     Ok(Plan {
         a,
         s,
@@ -100,6 +113,7 @@ pub(crate) fn plan(
         ports,
         senses,
         links,
+        source_parts,
     })
 }
 
@@ -132,24 +146,45 @@ impl Plan {
 
     /// The loads' rails whose supply has no regulator, or one whose output
     /// impedance is unknown: below its capacitors' reach the impedance of
-    /// such a rail means nothing. The regulator, else the rail's net.
+    /// such a rail means nothing. Names the regulator, else an unmodelled
+    /// linking or feeding part on the supply, else the rail's net.
     pub fn unregulated(&self, models: &[Option<Part>]) -> Vec<String> {
         let loaded = |rail: &&String| {
             let mut on = self.ports.iter();
             on.any(|p| p.role == Role::Load && p.rail == **rail)
         };
-        let gap = |rail: &String| {
+        let mut out: Vec<String> = Vec::new();
+        for rail in self.rails.iter().filter(loaded) {
             let supply = self.links.supply(rail);
-            let all = self.ports.iter().zip(models);
             let mut here =
-                all.filter(|(p, _)| p.role == Role::Regulator && supply.contains(&p.rail.as_str()));
+                self.ports.iter().zip(models).filter(|(p, _)| {
+                    p.role == Role::Regulator && supply.contains(&p.rail.as_str())
+                });
             let first = here.next();
-            let known = first.is_some_and(|x| x.1.is_some()) || here.any(|x| x.1.is_some());
-            let named = first.map_or_else(|| rail.clone(), |x| x.0.component().to_owned());
-            (!known).then_some(named)
-        };
-        let mut out: Vec<String> = self.rails.iter().filter(loaded).filter_map(gap).collect();
-        out.dedup();
+            if first.is_some_and(|x| x.1.is_some()) || here.any(|x| x.1.is_some()) {
+                continue;
+            }
+            if let Some((reg, _)) = first {
+                push_unique(&mut out, reg.component());
+                continue;
+            }
+            let linking = self.links.unmodelled_for(&supply);
+            if !linking.is_empty() {
+                linking.into_iter().for_each(|p| push_unique(&mut out, p));
+                continue;
+            }
+            let sources: Vec<&str> = self
+                .source_parts
+                .iter()
+                .filter(|(r, _)| supply.contains(&r.as_str()))
+                .map(|(_, p)| p.as_str())
+                .collect();
+            if !sources.is_empty() {
+                sources.into_iter().for_each(|p| push_unique(&mut out, p));
+            } else {
+                push_unique(&mut out, rail);
+            }
+        }
         out
     }
 
@@ -562,6 +597,13 @@ fn judge(
         redundant_db: pl.s.redundant_db,
     };
     let mut found = findings::impedance(&check);
+    let rail_loads: Vec<(&str, usize, &str)> =
+        pl.a.loads
+            .iter()
+            .enumerate()
+            .map(|(k, l)| (l.id.as_str(), k, l.rail.as_str()))
+            .collect();
+    found.extend(findings::isolated_ports(&bare, &rail_loads));
     found.extend(pl.unregulated(models).into_iter().map(|part| {
         let warn = findings::Severity::Warn;
         let mut f = findings::Finding::new("impedance", "unmodelled_regulator", warn);
@@ -636,4 +678,65 @@ pub(crate) fn re_im(z: &[(f64, Complex64)]) -> (Vec<f64>, Vec<f64>) {
         z.iter().map(|c| c.1.re).collect(),
         z.iter().map(|c| c.1.im).collect(),
     )
+}
+
+fn push_unique(out: &mut Vec<String>, item: &str) {
+    if !out.iter().any(|s| s == item) {
+        out.push(item.to_owned());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_plan(
+        rails: &[&str],
+        ports: Vec<PortSpec>,
+        links: Links,
+        source_parts: Vec<(String, String)>,
+    ) -> Plan {
+        let a: PiAcAnalysis = serde_json::from_value(
+            serde_json::json!({"id": "z", "kind": "pi-ac", "rails": [], "loads": []}),
+        )
+        .unwrap();
+        let s = sim_contracts::PiAcSettings::default().resolve(&mut Defaults::default());
+        Plan {
+            a,
+            s,
+            defaults: Defaults::default(),
+            rails: rails.iter().map(|r| (*r).to_owned()).collect(),
+            reference: "GND".into(),
+            ports,
+            senses: Senses::default(),
+            links,
+            source_parts,
+        }
+    }
+
+    #[test]
+    fn unregulated_names_unmodelled_linking_and_source_parts() {
+        let load = |rail: &str| PortSpec {
+            part: "U1".into(),
+            rail: rail.into(),
+            role: Role::Load,
+            pins: None,
+        };
+        // Unmodelled link FB1 between 3V3 and 3V3_FILT
+        let pl = test_plan(
+            &["3V3", "3V3_FILT"],
+            vec![load("3V3_FILT")],
+            Links::default().with_unmodelled(&[("FB1", ["3V3", "3V3_FILT"])]),
+            vec![],
+        );
+        assert_eq!(pl.unregulated(&[None]), vec!["FB1"]);
+        // Unmodelled series switch Q1 feeding VOUT with no regulator port
+        let pl2 = test_plan(
+            &["VOUT"],
+            vec![load("VOUT")],
+            Links::default(),
+            vec![("VOUT".into(), "Q1".into())],
+        );
+        assert_eq!(pl2.unregulated(&[None]), vec!["Q1"]);
+    }
 }

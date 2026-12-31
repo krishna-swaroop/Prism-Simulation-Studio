@@ -32,27 +32,39 @@ impl SymPattern {
         n: usize,
         entries: impl IntoIterator<Item = (usize, usize)>,
     ) -> Result<Self, SparseError> {
-        // (column, row) of the lower triangle: column = min
-        let mut keys: Vec<(usize, usize)> = (0..n).map(|d| (d, d)).collect();
+        const HUB_DEDUP: usize = 4096;
+        let mut cols: Vec<Vec<usize>> = (0..n).map(|d| vec![d]).collect();
+        let mut next_dedup = vec![HUB_DEDUP; n];
         for (row, column) in entries {
             if row >= n || column >= n {
                 return Err(SparseError::OutOfBounds { row, column, n });
             }
-            keys.push((row.min(column), row.max(column)));
+            let (c, r) = (row.min(column), row.max(column));
+            let col = &mut cols[c];
+            col.push(r);
+            if col.len() >= next_dedup[c] {
+                col.sort_unstable();
+                col.dedup();
+                next_dedup[c] = (col.len() * 2).max(HUB_DEDUP);
+            }
         }
-        keys.sort_unstable();
-        keys.dedup();
-        let mut col_ptr = vec![0; n + 1];
-        for &(column, _) in &keys {
-            col_ptr[column + 1] += 1;
+        let mut col_ptr = Vec::with_capacity(n + 1);
+        col_ptr.push(0);
+        let mut total = 0usize;
+        for col in &mut cols {
+            col.sort_unstable();
+            col.dedup();
+            total += col.len();
+            col_ptr.push(total);
         }
-        for j in 0..n {
-            col_ptr[j + 1] += col_ptr[j];
+        let mut row_idx = Vec::with_capacity(total);
+        for col in cols {
+            row_idx.extend(col);
         }
         Ok(Self {
             n,
             col_ptr,
-            row_idx: keys.into_iter().map(|(_, row)| row).collect(),
+            row_idx,
         })
     }
 
@@ -126,6 +138,11 @@ impl SymMatrix {
             values: vec![ZERO; pattern.nnz_lower()],
         };
         Self { pattern, a }
+    }
+
+    /// Resets all stored values to zero, keeping the pattern and buffers.
+    pub fn clear(&mut self) {
+        self.a.values.fill(ZERO);
     }
 
     /// Adds `value` to entry `(row, column)` (and so to `(column, row)`).

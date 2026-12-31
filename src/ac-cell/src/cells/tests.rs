@@ -166,7 +166,7 @@ fn a_thin_slit_keeps_its_sides_apart() {
         max_x: 1_500_000.0,
         max_y: 1_200_000.0,
     };
-    let c = clip(&[(slit(), 0)], &box_).unwrap();
+    let c = clip(&[make_piece(slit())], &box_).unwrap();
     assert_eq!(c.len(), 2);
     // a box around the vertex: one piece
     let box_ = Rect {
@@ -175,7 +175,7 @@ fn a_thin_slit_keeps_its_sides_apart() {
         max_x: 1_500_000.0,
         max_y: 2_500_000.0,
     };
-    assert_eq!(clip(&[(slit(), 0)], &box_).unwrap().len(), 1);
+    assert_eq!(clip(&[make_piece(slit())], &box_).unwrap().len(), 1);
 }
 
 #[test]
@@ -189,21 +189,11 @@ fn pieces_sharing_an_edge_join_in_the_child() {
         max_x: 1.5 * MM,
         max_y: 1.0 * MM,
     };
-    let upper = [(a.clone(), 0), (b.clone(), 1)];
+    let upper = [make_piece(a.clone()), make_piece(b)];
     assert_eq!(clip(&upper, &child).unwrap().len(), 2);
-    assert_eq!(
-        clip(&merged(&upper, &child).unwrap(), &child)
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(cut_pieces(&upper, &child, 2, 0.0).unwrap().len(), 1);
     // apart by a nanometre: two pieces still
     let c = vec![rect(1.000_001, 0.0, 2.0, 1.0)];
-    let upper = [(a, 0), (c, 1)];
-    assert_eq!(
-        clip(&merged(&upper, &child).unwrap(), &child)
-            .unwrap()
-            .len(),
-        2
-    );
+    let upper = [make_piece(a), make_piece(c)];
+    assert_eq!(cut_pieces(&upper, &child, 2, 0.0).unwrap().len(), 2);
 }
