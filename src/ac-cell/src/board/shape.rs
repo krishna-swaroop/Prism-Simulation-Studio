@@ -186,7 +186,9 @@ impl Shape {
         if !bbox_contains(&self.bbox, p) {
             return false;
         }
-        let accel = self.accel.get_or_init(|| ShapeAccel::build(&self.loops, &self.bbox));
+        let accel = self
+            .accel
+            .get_or_init(|| ShapeAccel::build(&self.loops, &self.bbox));
         let test = |m: &Mono| m.y0 <= p[1] && p[1] < m.y1 && m.left_of(p);
         let count = if accel.bands.is_empty() {
             accel.monos.iter().filter(|m| test(m)).count()

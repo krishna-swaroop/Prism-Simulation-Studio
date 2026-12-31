@@ -71,7 +71,9 @@ impl Pours {
                 .map(|l| l.sample(POUR_TOLERANCE_NM))
                 .collect();
             if let Some(b) = board_model::poly::polygon_bounds(&poly) {
-                map.entry((p.slice.clone(), net)).or_default().push((b, poly));
+                map.entry((p.slice.clone(), net))
+                    .or_default()
+                    .push((b, poly));
             }
         }
         Self(map)
@@ -231,7 +233,8 @@ impl BackParts {
 
     /// Whether the pad `key` (`REF.PAD`) is a back part's.
     fn has(&self, key: &str) -> bool {
-        key.match_indices('.').any(|(i, _)| self.0.contains(&key[..i]))
+        key.match_indices('.')
+            .any(|(i, _)| self.0.contains(&key[..i]))
     }
 
     /// Each pad's copper on one layer only, the one its part sits on: a
@@ -301,11 +304,7 @@ struct PadFinder<'a> {
 }
 
 impl<'a> PadFinder<'a> {
-    fn new(
-        contacts: Vec<PadContact>,
-        layers: &[(String, String)],
-        back: &'a BackParts,
-    ) -> Self {
+    fn new(contacts: Vec<PadContact>, layers: &[(String, String)], back: &'a BackParts) -> Self {
         let layer_of: HashMap<(&str, &str), usize> = layers
             .iter()
             .enumerate()

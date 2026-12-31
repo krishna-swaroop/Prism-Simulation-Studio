@@ -366,7 +366,8 @@ mod tests {
         let pattern = Arc::new(SymPattern::from_entries(n, entries).unwrap());
         let mut a = SymMatrix::zeros(Arc::clone(&pattern));
         for i in 0..n {
-            a.add(i, i, c(2.5 + i as f64 * 0.1, -0.3 * i as f64)).unwrap();
+            a.add(i, i, c(2.5 + i as f64 * 0.1, -0.3 * i as f64))
+                .unwrap();
             if i + 1 < n {
                 a.add(i, i + 1, c(-0.7, 0.15)).unwrap();
             }
@@ -376,7 +377,12 @@ mod tests {
         }
         for p in [1usize, 3, 4, 7] {
             let cols: Vec<Vec<(usize, Complex64)>> = (0..p)
-                .map(|k| vec![(k % n, c(1.0, 0.25 * k as f64)), ((k * 3 + 1) % n, c(-0.5, 0.1))])
+                .map(|k| {
+                    vec![
+                        (k % n, c(1.0, 0.25 * k as f64)),
+                        ((k * 3 + 1) % n, c(-0.5, 0.1)),
+                    ]
+                })
                 .collect();
             let b = SparseColumns::new(n, &cols).unwrap();
             let b_dense = b.to_dense();
@@ -386,7 +392,11 @@ mod tests {
             let mut many = vec![ZERO; n * p];
             residual_many(&a, &x, &b, &mut many);
             for col in 0..p {
-                let single = residual(&a, &x[col * n..(col + 1) * n], &b_dense[col * n..(col + 1) * n]);
+                let single = residual(
+                    &a,
+                    &x[col * n..(col + 1) * n],
+                    &b_dense[col * n..(col + 1) * n],
+                );
                 for (got, want) in many[col * n..(col + 1) * n].iter().zip(&single) {
                     assert_eq!(got.re.to_bits(), want.re.to_bits());
                     assert_eq!(got.im.to_bits(), want.im.to_bits());

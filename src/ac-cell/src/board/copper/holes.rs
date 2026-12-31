@@ -46,7 +46,11 @@ pub(crate) fn island_of_holes(pieces: &[&Piece]) -> Vec<Option<usize>> {
         .iter()
         .map(|h| {
             is_fill(h, pieces::Role::Cut)
-                .then(|| by_op.get(&h.operation).and_then(|is| find_island_owner(h, is)))
+                .then(|| {
+                    by_op
+                        .get(&h.operation)
+                        .and_then(|is| find_island_owner(h, is))
+                })
                 .flatten()
         })
         .collect()

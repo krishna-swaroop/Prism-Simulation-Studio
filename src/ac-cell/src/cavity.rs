@@ -295,8 +295,12 @@ fn walk_core(
                 break;
             };
             let a_ref: &Region = owned_a.as_ref().unwrap_or(&metal[i]);
-            let (rem, emptied) =
-                cross_slice(&ws, (i, a_ref, ab, a_is_full, s < stop_s), slice_layers, &mut emit)?;
+            let (rem, emptied) = cross_slice(
+                &ws,
+                (i, a_ref, ab, a_is_full, s < stop_s),
+                slice_layers,
+                &mut emit,
+            )?;
             if emptied {
                 break;
             }
@@ -350,9 +354,17 @@ pub(crate) fn whole_keys(
 ) -> Result<std::collections::HashSet<Pair>, PolyError> {
     let b = crate::cells::int_box(&c.rect);
     let mut out = std::collections::HashSet::new();
-    walk_core(&c.copper, rank, &b, floor, None, |pair, _| {
-        out.insert(pair);
-    }, false)?;
+    walk_core(
+        &c.copper,
+        rank,
+        &b,
+        floor,
+        None,
+        |pair, _| {
+            out.insert(pair);
+        },
+        false,
+    )?;
     Ok(out)
 }
 

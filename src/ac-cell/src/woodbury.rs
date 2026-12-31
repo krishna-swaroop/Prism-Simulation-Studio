@@ -117,7 +117,11 @@ fn residual_matrix(
             res_max = res_max.max(rv.norm());
         }
     }
-    Some((r, res_max / (h_max * x_max + rhs_max).max(f64::MIN_POSITIVE), x_max))
+    Some((
+        r,
+        res_max / (h_max * x_max + rhs_max).max(f64::MIN_POSITIVE),
+        x_max,
+    ))
 }
 
 /// First-order perturbation amplification bound `max_{i,j} (t_i · t_j) / scale_{ij}`
@@ -139,7 +143,11 @@ fn perturbation_amp(
     let t: Vec<f64> = (0..p)
         .map(|i| {
             let si = z_all[i * n + i].norm().sqrt();
-            let sx: f64 = s_s.iter().enumerate().map(|(a, &sa)| sa * x[(a, i)].norm()).sum();
+            let sx: f64 = s_s
+                .iter()
+                .enumerate()
+                .map(|(a, &sa)| sa * x[(a, i)].norm())
+                .sum();
             si + sx
         })
         .collect();
@@ -316,8 +324,14 @@ mod tests {
             let got = if delta.is_empty() {
                 extract_open_block(&z_all, 4, &series_open)
             } else {
-                update(&z_all, (1e-15, LOADED_ERR_TOL), (2, 2), &delta, &series_open)
-                    .expect("well-conditioned update must succeed")
+                update(
+                    &z_all,
+                    (1e-15, LOADED_ERR_TOL),
+                    (2, 2),
+                    &delta,
+                    &series_open,
+                )
+                .expect("well-conditioned update must succeed")
             };
             let want = dense_z(&y_base, 2, &var_z, &series_open);
             for (g, w) in got.iter().zip(&want) {
@@ -340,21 +354,34 @@ mod tests {
         y_main[(1, 1)] += c(1.0, 0.0) / z_cap;
         let z_all = flat_mat(&y_main.partial_piv_lu().inverse());
         let delta = delta_impedances(&[Some(z_cap)], &[None]);
-        assert!(update(&z_all, (1e-10, BARE_ERR_TOL), (1, 1), &delta, &[c(0.0, 0.0)]).is_none());
+        assert!(
+            update(
+                &z_all,
+                (1e-10, BARE_ERR_TOL),
+                (1, 1),
+                &delta,
+                &[c(0.0, 0.0)]
+            )
+            .is_none()
+        );
 
         // High-ohm bare port (`|Zii| = 1e4 Ω`) with `direct_err = 1e-8` violates DIRECT_OHM (1e-5 Ω).
-        let z_hi = [
-            c(1e4, 0.0),
-            c(1e2, 0.0),
-            c(1e2, 0.0),
-            c(1e4, 0.0),
-        ];
+        let z_hi = [c(1e4, 0.0), c(1e2, 0.0), c(1e2, 0.0), c(1e4, 0.0)];
         let d_hi = vec![(0, c(-2e4, 0.0))];
         assert!(update(&z_hi, (1e-8, BARE_ERR_TOL), (1, 1), &d_hi, &[c(0.0, 0.0)]).is_none());
         // Zero and non-finite impedances cleanly fall back without panicking.
         let d_nan = vec![(0, c(f64::NAN, 0.0))];
         assert!(update(&z_hi, (1e-15, BARE_ERR_TOL), (1, 1), &d_nan, &[c(0.0, 0.0)]).is_none());
         let d_zero = delta_impedances(&[Some(c(0.0, 0.0))], &[Some(c(1.0, 0.0))]);
-        assert!(update(&z_hi, (1e-15, BARE_ERR_TOL), (1, 1), &d_zero, &[c(0.0, 0.0)]).is_none());
+        assert!(
+            update(
+                &z_hi,
+                (1e-15, BARE_ERR_TOL),
+                (1, 1),
+                &d_zero,
+                &[c(0.0, 0.0)]
+            )
+            .is_none()
+        );
     }
 }

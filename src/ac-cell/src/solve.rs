@@ -249,12 +249,13 @@ fn scatter_via_pair(
         for &(q, sq) in td {
             let iq = index[q as usize];
             if iq != u32::MAX && ip <= iq {
-                let slot = pattern.slot(ip as usize, iq as usize).ok_or(
-                    SparseError::NotInPattern {
-                        row: ip as usize,
-                        column: iq as usize,
-                    },
-                )?;
+                let slot =
+                    pattern
+                        .slot(ip as usize, iq as usize)
+                        .ok_or(SparseError::NotInPattern {
+                            row: ip as usize,
+                            column: iq as usize,
+                        })?;
                 entries.push((c as u32, d as u32, slot, sp * sq));
             }
         }
@@ -273,7 +274,13 @@ fn via_scatter_of(
         let mut entries = Vec::new();
         for (c, &pc) in posts.iter().enumerate() {
             for (d, &pd) in posts.iter().enumerate() {
-                scatter_via_pair((c, d), (&on.inc[pc], &on.inc[pd]), pattern, index, &mut entries)?;
+                scatter_via_pair(
+                    (c, d),
+                    (&on.inc[pc], &on.inc[pd]),
+                    pattern,
+                    index,
+                    &mut entries,
+                )?;
             }
         }
         out.push(entries);
@@ -752,7 +759,8 @@ impl<'a> Circuit<'a> {
         (stamped, series_open): (&[usize], &[Complex64]),
     ) -> Option<Vec<Complex64>> {
         let (p, m) = (series_open.len(), stamped.len());
-        let var_z = self.stamped_impedances(f, &l.impedances(std::f64::consts::TAU * f), stamped)?;
+        let var_z =
+            self.stamped_impedances(f, &l.impedances(std::f64::consts::TAU * f), stamped)?;
         let delta = delta_impedances(main_z, &var_z);
         if delta.is_empty() {
             return Some(extract_open_block(z_all, p + m, series_open));
@@ -779,7 +787,8 @@ impl<'a> Circuit<'a> {
         let main_parts = sets[0].impedances(w);
         self.stamp_parts(f, &main_parts, a)?;
         let fz = self.factor_into(a, fac)?;
-        let series_open: Vec<Complex64> = sets[0].open().iter().map(|&k| self.series(k, f)).collect();
+        let series_open: Vec<Complex64> =
+            sets[0].open().iter().map(|&k| self.series(k, f)).collect();
         let p = series_open.len();
         let Some((z_all, direct_err)) = crate::refine::port_matrix_direct(fz, a, all_b)? else {
             let mut z0 = crate::refine::port_matrix(fz, a, &plan.cols[0])?;
@@ -821,13 +830,9 @@ impl<'a> Circuit<'a> {
             for (slot, (l, b)) in prelim.into_iter().zip(sets.iter().zip(&plan.cols)) {
                 match slot {
                     Some(z) => out.push(z),
-                    None => out.push(self.solve_one_set(
-                        f,
-                        (l.open(), b),
-                        &l.impedances(w),
-                        a,
-                        fac,
-                    )?),
+                    None => {
+                        out.push(self.solve_one_set(f, (l.open(), b), &l.impedances(w), a, fac)?)
+                    }
                 }
             }
             return Ok(out);

@@ -249,11 +249,7 @@ pub(crate) fn routes(
         left.remove(&n);
         left.is_empty()
     })?;
-    Some(
-        to.iter()
-            .map(|&n| (n, ws.trace_steps(g, n)))
-            .collect(),
-    )
+    Some(to.iter().map(|&n| (n, ws.trace_steps(g, n))).collect())
 }
 
 /// Via scaling: for each distinct via `(a, b)` node pair, finds the shortest
@@ -512,8 +508,12 @@ pub fn build(
 ) -> Built {
     let nbs = crate::structure::neighbours(cells);
     let mut pg = crate::pathgraph::PathGraph::new(cells, s, nets, stack, &nbs);
-    let search = crate::contact::Finder::new(cells)
-        .map(|f| (f, crate::contact::Sides::from_neighbours(cells.leaves.len(), &nbs)));
+    let search = crate::contact::Finder::new(cells).map(|f| {
+        (
+            f,
+            crate::contact::Sides::from_neighbours(cells.leaves.len(), &nbs),
+        )
+    });
     let node = |k: usize, l: usize| pg.centre.get(&(k, l)).copied();
     scale_vias(
         (cells, search.as_ref().map(|(f, _)| f), &node),
@@ -536,7 +536,9 @@ pub fn build(
     let workers = threads.clamp(1, 8).min(pads.len().max(1));
     let results: Vec<PortResult> = if workers <= 1 {
         let mut ws = Search::default();
-        pads.iter().map(|p| solve_one_port(&ctx, p, &mut ws)).collect()
+        pads.iter()
+            .map(|p| solve_one_port(&ctx, p, &mut ws))
+            .collect()
     } else {
         let next = std::sync::atomic::AtomicUsize::new(0);
         let mut indexed: Vec<(usize, PortResult)> = std::thread::scope(|sc| {

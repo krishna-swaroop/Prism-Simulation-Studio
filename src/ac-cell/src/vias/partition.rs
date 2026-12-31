@@ -196,8 +196,7 @@ fn pass(
         for &(x, _) in g.adj[pa].iter().chain(&g.adj[pb]) {
             if stamp[x] != *epoch {
                 stamp[x] = *epoch;
-                d[x] += 2.0 * s[pa] * s[x] * g.w[x * m + pa]
-                    + 2.0 * s[pb] * s[x] * g.w[x * m + pb];
+                d[x] += 2.0 * s[pa] * s[x] * g.w[x * m + pa] + 2.0 * s[pb] * s[x] * g.w[x * m + pb];
             }
         }
         pairs.push((pa, pb, gain));
