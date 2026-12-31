@@ -520,6 +520,7 @@ impl<'a> System<'a> {
             width,
         }: &Strip,
     ) -> Vec<(On, f64)> {
+        let width = INSIDE * width;
         let d = sub(b, a);
         let long = d[0].hypot(d[1]);
         let e = [d[0] / long, d[1] / long];
@@ -1841,6 +1842,10 @@ impl Operator<'_> {
         all.into_iter().map(|r| r.map(|x| x.0)).collect()
     }
 }
+
+/// Share of its pads' width a strip of current takes: a hair outside of a pad
+/// it would miss some of the voltage, which tells below 10 MHz.
+const INSIDE: f64 = 0.96;
 
 /// Frequencies up to which each is solved in full.
 const FEW: usize = 6;

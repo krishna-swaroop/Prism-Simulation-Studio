@@ -155,6 +155,10 @@ pub fn run_sheet(
     solve_sheet(m, settings, freqs).map(|x| x.0)
 }
 
+/// Largest impedance between parts beside that between the nets, below which
+/// the parts are on common copper.
+const APART: f64 = 0.5;
+
 /// The same from direct current up, with the parts' steady flow. The fields
 /// are solved where copper is thicker than the skin depth; below, the two
 /// flows are mixed ([`crate::steady`]).
@@ -183,6 +187,15 @@ pub fn run_from_dc(
     let w0 = TAU * from;
     let p = out.parts.len();
     let loops = CMatrix::from_fn(p, |i, j| out.z[0].get(i, j) - common(w0));
+    // what direct current joins the fields must join too: a rail that hangs
+    // together by tracks on a layer without planes does not in the model
+    let much = (0..p)
+        .flat_map(|i| (0..p).map(move |j| (i, j)))
+        .map(|(i, j)| loops.get(i, j).norm())
+        .fold(0.0, f64::max);
+    if much > APART * common(w0).norm() {
+        return Err("the parts are joined by tracks only, on a layer without planes".into());
+    }
     let mix = Mix::new(flow, &loops, w0)?;
     let mut above = std::mem::take(&mut out.z).into_iter().skip(1);
     out.z = freqs
