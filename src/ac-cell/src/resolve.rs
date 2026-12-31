@@ -30,23 +30,32 @@ const SIMPLER: f64 = 1e-9;
 const NARROWEST: f64 = 1e-4;
 /// Rounds of added points at most: two to four settle a board's sweep.
 pub(crate) const ROUNDS: usize = 12;
+/// Transfer-impedance coupling floor relative to `sqrt(|Z_ii| |Z_jj|)`
+/// (−120 dB): transfer entries below this are floating-point noise between
+/// decoupled ports and must not trigger subdivision.
+pub(crate) const TRANSFER_FLOOR: f64 = 1e-6;
+/// Maximum total frequencies solved in an adaptive sweep before stopping and
+/// reporting the unsettled intervals.
+pub(crate) const MAX_RESOLVED_POINTS: usize = 2_000;
 
 /// One entry of the impedance matrix over the solved points.
 pub(crate) struct Curve {
     pub z: Vec<Complex64>,
+    /// Per-frequency noise floor below which transfer entries are ignored.
+    pub floor: Vec<f64>,
     /// A port's own impedance: its peaks and dips are both resolved. Of a
     /// transfer impedance only what stands above the drawn line is.
     pub own: bool,
 }
 
-/// The frequencies to solve next, rising, at most one per interval of
-/// `freqs`; none when every curve is resolved. Only intervals with a `fresh`
-/// point near them are looked at.
+/// The frequencies to solve next with their urgency score (`> 1.0`), rising
+/// in frequency, at most one per interval of `freqs`; none when every curve
+/// is resolved. Only intervals with a `fresh` point near them are looked at.
 pub(crate) fn wanted(
     (freqs, fresh): (&[f64], &[bool]),
     curves: &[Curve],
     threads: usize,
-) -> Vec<f64> {
+) -> Vec<(f64, f64)> {
     let n = freqs.len();
     if n <= WINDOW {
         return Vec::new();
@@ -59,11 +68,10 @@ pub(crate) fn wanted(
         .collect();
     crate::pool::par_map_items(&open, threads, &|&k| {
         let place = Interval::new(freqs, k);
-        let worst = curves
+        curves
             .iter()
             .filter_map(|c| place.need(freqs, c))
-            .max_by(|a, b| a.0.total_cmp(&b.0));
-        worst.map(|(_, f)| f)
+            .max_by(|a, b| a.0.total_cmp(&b.0))
     })
     .into_iter()
     .flatten()
@@ -95,34 +103,51 @@ impl Interval {
 
     /// How much `c` needs a point here (above 1: it does), and where.
     fn need(&self, freqs: &[f64], c: &Curve) -> Option<(f64, f64)> {
+        let ends = [c.z[self.k].norm(), c.z[self.k + 1].norm()];
+        let floor = c.floor[self.k].max(c.floor[self.k + 1]);
+        if !c.own && ends[0].max(ends[1]) <= floor {
+            return None;
+        }
         let through = |first: usize| {
             let on = first..first + WINDOW;
             interpolant(&freqs[on.clone()], &c.z[on], &self.at)
         };
         let [near, other] = self.windows.map(through);
-        let ends = [c.z[self.k].norm(), c.z[self.k + 1].norm()];
-        let db = |a: f64, b: f64| 20.0 * (a / b).log10();
-        let unsure = near.iter().zip(&other).map(|(p, q)| {
+        let unsure = self.highest(near.iter().zip(&other).map(|(p, q)| {
             let diff = (p - q).norm();
             if diff == 0.0 {
                 return 0.0;
             }
-            let size = p.norm().max(q.norm()).max(ends[0].min(ends[1]));
+            let size = p.norm().max(q.norm()).max(ends[0].min(ends[1])).max(floor);
             let e = diff / size;
             if e.is_finite() { e / AGREE } else { f64::MAX }
-        });
-        let unsure = self.highest(unsure);
+        }));
         if unsure.0 > 1.0 {
             return Some(unsure);
         }
+        self.shape_need(&near, ends, floor, c.own)
+    }
+
+    /// How much `near` bends off the straight line or peaks above `ends`.
+    fn shape_need(
+        &self,
+        near: &[Complex64],
+        ends: [f64; 2],
+        floor: f64,
+        own: bool,
+    ) -> Option<(f64, f64)> {
+        let db = |a: f64, b: f64| 20.0 * (a / b).log10();
         let bent = near.iter().zip(1..).map(|(p, i)| {
+            if !own && p.norm() <= floor {
+                return 0.0;
+            }
             let line = ends[0] * (ends[1] / ends[0]).powf(part(i));
             let off = db(p.norm(), line) / DRAWN_DB;
-            if c.own { off.abs() } else { off }
+            if own { off.abs() } else { off }
         });
         let above = near.iter().map(|p| {
             let over = db(p.norm(), ends[0].max(ends[1])) / PEAK_DB;
-            if c.own { over } else { 0.0 }
+            if own { over } else { 0.0 }
         });
         let (bent, above) = (self.highest(bent), self.highest(above));
         let worst = if above.0 > bent.0 { above } else { bent };
@@ -200,8 +225,12 @@ mod tests {
         let mut freqs = sweep(210);
         let mut fresh = vec![true; freqs.len()];
         for round in 0.. {
-            let z = freqs.iter().map(|&x| f(x)).collect();
-            let more = wanted((&freqs, &fresh), &[Curve { z, own }], 1);
+            let z: Vec<Complex64> = freqs.iter().map(|&x| f(x)).collect();
+            let floor = vec![0.0; z.len()];
+            let more: Vec<f64> = wanted((&freqs, &fresh), &[Curve { z, floor, own }], 1)
+                .into_iter()
+                .map(|(_, f)| f)
+                .collect();
             if more.is_empty() {
                 break;
             }
@@ -262,7 +291,38 @@ mod tests {
     #[test]
     fn a_short_sweep_is_left_as_it_is() {
         let z = vec![Complex64::new(1.0, 0.0); 3];
-        let c = [Curve { z, own: true }];
+        let floor = vec![0.0; 3];
+        let c = [Curve {
+            z,
+            floor,
+            own: true,
+        }];
         assert!(wanted((&[1e6, 2e6, 3e6], &[true; 3]), &c, 1).is_empty());
+    }
+
+    #[test]
+    fn decoupled_transfer_noise_below_floor_does_not_subdivide() {
+        let freqs = sweep(160);
+        // Deterministic pseudo-random 1e-12 ohm numerical noise on a decoupled transfer entry
+        let z: Vec<Complex64> = freqs
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                let re = ((i * 2654435761 % 997) as f64 / 997.0 - 0.5) * 1e-11;
+                let im = ((i * 1597334677 % 991) as f64 / 991.0 - 0.5) * 1e-11;
+                Complex64::new(re, im)
+            })
+            .collect();
+        let floor = vec![TRANSFER_FLOOR; freqs.len()];
+        let fresh = vec![true; freqs.len()];
+        let c = [Curve {
+            z,
+            floor,
+            own: false,
+        }];
+        assert!(
+            wanted((&freqs, &fresh), &c, 1).is_empty(),
+            "numerical noise below TRANSFER_FLOOR must not trigger subdivision"
+        );
     }
 }

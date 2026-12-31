@@ -489,6 +489,7 @@ struct Heard<'a> {
     progress: Mutex<&'a mut Progress>,
     points: std::sync::atomic::AtomicUsize,
     total: usize,
+    resolving: bool,
 }
 
 impl ac_cell::api::Observer for Heard<'_> {
@@ -504,9 +505,16 @@ impl ac_cell::api::Observer for Heard<'_> {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             + 1;
         if let Ok(mut p) = self.progress.lock() {
-            // a check's sweep adds points of its own at the end
-            let share = done as f64 / self.total.max(1) as f64;
-            p.fraction(share.min(1.0), "sweep");
+            let total = self.total.max(1) as f64;
+            let share = if !self.resolving {
+                (done as f64 / total).min(1.0)
+            } else if (done as f64) <= total {
+                0.85 * (done as f64 / total)
+            } else {
+                let extra = done as f64 - total;
+                0.85 + 0.14 * (extra / (extra + 0.5 * total))
+            };
+            p.fraction(share, "sweep");
         }
     }
 }
@@ -588,6 +596,7 @@ pub fn extract(
         progress: Mutex::new(progress),
         points: 0.into(),
         total: setup.freqs.len(),
+        resolving: setup.resolve,
     };
     let o = ac_cell::api::run(bundle.0, setup, &ac_cell::api::Options::default(), &heard).map_err(
         |e| {
