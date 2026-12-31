@@ -142,11 +142,17 @@ fn with_run<T>(
 fn build(setup: &Setup, board: &Board<'_>, ctl: &Ctl<'_>) -> Result<Built, String> {
     let m = crate::stages::model(setup, board)?;
     ctl.begin(Stage::Layout)?;
-    let (layers, stacks, barrels): Layout =
+    let (layers, stacks, mut barrels): Layout =
         crate::stages::layout(&m, board, (ctl.threads, ctl.budget))?;
     ctl.begin(Stage::Cells)?;
     let window = crate::stages::root_window(board);
     let (cells, mut s) = crate::stages::grid((&layers, &barrels), window, ctl.threads)?;
+    let dropped_barrels = crate::contact::retain_in_cells(&cells, &mut barrels);
+    if dropped_barrels > 0 {
+        ctl.warnings.borrow_mut().push(format!(
+            "cells: {dropped_barrels} via barrel(s) outside the board outline were left out"
+        ));
+    }
     crate::bem::clear_cache();
     let lookup = |i: usize, j: usize| stacks.get(&(i.min(j), i.max(j))).cloned();
     ctl.begin(Stage::Ports)?;
