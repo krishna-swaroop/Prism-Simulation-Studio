@@ -188,3 +188,45 @@ fn the_loop_stops_once_the_drops_settle() {
         "drop {drop} exact {exact}"
     );
 }
+
+#[test]
+fn budget_clipped_passes_do_not_report_false_convergence() {
+    // Tight budget where the mesh cannot finish refining the via-spreading
+    // singularity: must stop with UnknownBudget, never false Converged.
+    let case = cases::via_spreading().expect("case");
+    let mut settings = Options::new(options(500), 800, 20);
+    settings.convergence_tolerance = Some(0.002);
+    let watch = |mesh: &Mesh, solution: &Solution| {
+        vec![study::measure(mesh, solution, &case.supplies, &case.draws).max_drop_v]
+    };
+    let run = adapt::run(
+        &case.model,
+        &settings,
+        &case.electrics.sheet_ohm_per_sq,
+        &solver(&case),
+        &watch,
+        &mut |_, _, _| {},
+    )
+    .expect("adaptive run");
+    assert_eq!(run.stop, adapt::Stop::UnknownBudget);
+}
+
+#[test]
+fn mark_runs_energy_bulk_before_contact_splits_and_flags_budget_clip() {
+    let case = cases::via_spreading().expect("case");
+    let mesh = dc_grid::mesh::build(&case.model, &options(500)).expect("mesh");
+    let solution = solver(&case)(&mesh).expect("solve");
+    let voltages = adapt::fragment_voltages(&mesh, &solution);
+    let eta = adapt::indicator(&mesh, &voltages, &case.electrics.sheet_ohm_per_sq);
+    let mut refinement = dc_grid::refine::Refinement::default();
+    let marked = adapt::mark(&mesh, &eta, (0.5, 2, (true, true)), &mut refinement);
+    assert!(
+        marked.energy_split > 0,
+        "energy splits must precede contacts"
+    );
+    assert!(
+        marked.budget_clipped,
+        "2-split cap must flag budget_clipped"
+    );
+    assert!(marked.split <= 2, "must honour max_splits cap");
+}

@@ -19,9 +19,9 @@ pub const DEFAULT_SOURCE_PIN_RESISTANCE_OHM: f64 = 1e-6;
 /// Engine default barrel plating thickness, micrometres.
 pub const DEFAULT_PLATING_UM: f64 = 25.0;
 /// Engine default for `/mesh/convergence_tolerance`: stop once, for two
-/// passes running, no drop moved by more than 3 % of the largest from one
+/// passes running, no significant drop moved by more than 1 % from one
 /// pass to the next.
-pub const DEFAULT_CONVERGENCE_TOLERANCE: f64 = 0.03;
+pub const DEFAULT_CONVERGENCE_TOLERANCE: f64 = 0.01;
 /// Engine default number of adaptive solves.
 pub const DEFAULT_ADAPTIVE_PASSES: i32 = 40;
 

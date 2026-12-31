@@ -48,6 +48,11 @@ pub const BULK_FRACTION: f64 = 0.5;
 pub const MIN_CELL_M: f64 = 2e-6;
 /// Deepest refinement level.
 pub const MAX_LEVEL: u8 = 10;
+/// Do not keep splitting over-merged contact cells once they are already at
+/// or below this width (metres). Contacts still merged at 20 um physically
+/// touch or overlap and cannot be separated by finer cuts; continuing to
+/// [`MIN_CELL_M`] would only multiply fragments inside one merged unknown.
+const OVER_MERGED_MIN_CELL_M: f64 = 20e-6;
 /// A split adds about this many unknowns (four leaves replace one cell).
 const UNKNOWNS_PER_SPLIT: u64 = 3;
 /// Cells meeting a contact are split until no wider than this share of the
@@ -56,6 +61,18 @@ const UNKNOWNS_PER_SPLIT: u64 = 3;
 /// the loss, so a via on a lightly loaded layer would otherwise stay in
 /// cells far larger than its drill.
 pub const CONTACT_CELL_SHARE: f64 = 0.5;
+/// Minimum share of a plane's largest barrel current a via must carry to be
+/// force-refined by `too_coarse` (cold stitching vias stay governed by the
+/// energy indicator).
+const ACTIVE_VIA_CURRENT_SHARE: f64 = 1e-2;
+/// Maximum share of a pass's remaining split room that `too_coarse` contact
+/// splits may take, so contact refinement never starves energy-indicator splits
+/// or overshoots `max_unknowns`.
+const CONTACT_ROOM_SHARE: u64 = 4;
+/// Upper cap on any single net's normalized indicator sum (`sum(eta) / loss`),
+/// preventing a single singular corner fragment (`est ~ 1000`) from starving
+/// all other nets in Dörfler bulk marking.
+const MAX_NET_INDICATOR: f64 = 100.0;
 /// Default largest level difference across a cell side (2:1 balance).
 pub const DEFAULT_MAX_JUMP: u8 = 1;
 /// Successive passes whose drops must each stay within the convergence
@@ -326,14 +343,91 @@ pub fn level_limit(mesh: &Mesh) -> u8 {
     level
 }
 
-/// Splits the fewest cells, largest indicator first, covering `bulk` of the
-/// total, at most `max_splits` of them. Returns the cells split.
 /// What one marking step did.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Marked {
     pub split: u64,
+    /// Cells added by the energy indicator (excluding over-merged and
+    /// contact-size splits).
+    pub energy_split: u64,
+    /// Whether `max_splits` cut off the energy-indicator loop before covering
+    /// `bulk` of the total indicator.
+    pub budget_clipped: bool,
     /// The smallest indicator among the cells marked by bulk.
     pub threshold: f64,
+}
+
+/// Unknowns of active electrical contacts: every supply, load, return anchor,
+/// and every via barrel carrying at least [`ACTIVE_VIA_CURRENT_SHARE`] of the
+/// largest barrel current on either of its planes.
+fn active_contact_unknowns(mesh: &Mesh, solution: &Solution) -> std::collections::HashSet<u32> {
+    let mut active = std::collections::HashSet::new();
+    for inj in &solution.injections {
+        active.insert(inj.unknown);
+    }
+    for s in &solution.sources.shunts {
+        active.insert(s.unknown);
+    }
+    for s in &solution.sources.anchors {
+        active.insert(s.unknown);
+    }
+    for b in &solution.sources.branches {
+        active.insert(b.branch.a);
+        active.insert(b.branch.b);
+    }
+    add_active_barrels(mesh, solution, &mut active);
+    active
+}
+
+fn add_active_barrels(
+    mesh: &Mesh,
+    solution: &Solution,
+    active: &mut std::collections::HashSet<u32>,
+) {
+    let mut max_i = 0.0f64;
+    let currents: Vec<(u32, u32, f64)> = solution
+        .barrels
+        .iter()
+        .map(|s| {
+            let dv = (solution.voltages[s.branch.a as usize]
+                - solution.voltages[s.branch.b as usize])
+                .abs();
+            let i = if dv.is_finite() {
+                s.branch.conductance_s * dv
+            } else {
+                0.0
+            };
+            max_i = max_i.max(i);
+            (s.branch.a, s.branch.b, i)
+        })
+        .collect();
+    let mut plane_of_u: HashMap<u32, u32> = HashMap::new();
+    for (f, &u) in mesh.unknown_of.iter().enumerate() {
+        plane_of_u.entry(u).or_insert(mesh.fragments[f].plane);
+    }
+    let mut max_by_plane: HashMap<u32, f64> = HashMap::new();
+    for &(a, b, i) in &currents {
+        for u in [a, b] {
+            if let Some(&pl) = plane_of_u.get(&u) {
+                let slot = max_by_plane.entry(pl).or_insert(0.0);
+                *slot = slot.max(i);
+            }
+        }
+    }
+    let global_floor = 1e-6 * max_i;
+    let plane_max = |u: u32| {
+        plane_of_u
+            .get(&u)
+            .and_then(|pl| max_by_plane.get(pl))
+            .copied()
+            .unwrap_or(0.0)
+    };
+    for (a, b, i) in currents {
+        if i > global_floor && i >= ACTIVE_VIA_CURRENT_SHARE * plane_max(a).min(plane_max(b)) {
+            active.insert(a);
+            active.insert(b);
+        }
+    }
 }
 
 /// Fragments that meet a contact in cells wider than the contact allows.
@@ -354,40 +448,75 @@ fn too_coarse(mesh: &Mesh, (vias, pads): (bool, bool), limit: u8) -> Vec<usize> 
         .collect()
 }
 
+fn add_contact_splits(
+    mesh: &Mesh,
+    eta: &[f64],
+    active: Option<&std::collections::HashSet<u32>>,
+    (near, limit, max_splits): ((bool, bool), u8, u64),
+    cells: &mut BTreeSet<(u32, u8, [i64; 2])>,
+) {
+    let mut coarse: Vec<usize> = too_coarse(mesh, near, limit)
+        .into_iter()
+        .filter(|&i| active.is_none_or(|set| set.contains(&mesh.unknown_of[i])))
+        .collect();
+    coarse.sort_by(|&a, &b| eta[b].total_cmp(&eta[a]).then(a.cmp(&b)));
+    let contact_cap = (max_splits / CONTACT_ROOM_SHARE).max(1);
+    let mut added = 0u64;
+    for i in coarse {
+        if cells.len() as u64 >= max_splits || added >= contact_cap {
+            break;
+        }
+        let f = &mesh.fragments[i];
+        if cells.insert((f.plane, f.level, f.cell)) {
+            added += 1;
+        }
+    }
+}
+
+/// Splits the fewest cells, largest indicator first, covering `bulk` of the
+/// total, at most `max_splits` of them. Returns the cells split.
 pub fn mark(
     mesh: &Mesh,
     eta: &[f64],
     (bulk, max_splits, near): (f64, u64, (bool, bool)),
     refinement: &mut Refinement,
 ) -> Marked {
-    // Cells already at the smallest size are left out of the bulk: they
-    // cannot be split, and counting them would starve the rest.
+    mark_with_active(mesh, eta, None, (bulk, max_splits, near), refinement)
+}
+
+fn mark_with_active(
+    mesh: &Mesh,
+    eta: &[f64],
+    active: Option<&std::collections::HashSet<u32>>,
+    (bulk, max_splits, near): (f64, u64, (bool, bool)),
+    refinement: &mut Refinement,
+) -> Marked {
     let limit = level_limit(mesh);
     let mut order: Vec<usize> = (0..eta.len())
         .filter(|&i| mesh.fragments[i].level < limit)
         .collect();
     let total: f64 = order.iter().map(|&i| eta[i]).sum();
     order.sort_by(|&a, &b| eta[b].total_cmp(&eta[a]).then(a.cmp(&b)));
-    // Fragments that join different terminals into one node are split
-    // whatever their indicator: the merge is a topology error.
     let over = over_merged(mesh);
     let mut cells: BTreeSet<(u32, u8, [i64; 2])> = (0..mesh.fragments.len())
         .filter(|&i| mesh.joins[i] && over[mesh.unknown_of[i] as usize])
         .map(|i| &mesh.fragments[i])
-        .filter(|f| f.level < limit)
+        .filter(|f| {
+            let lattice = mesh.grid.at(f.level);
+            f.level < limit && lattice.dx_m.max(lattice.dy_m) > OVER_MERGED_MIN_CELL_M
+        })
         .map(|f| (f.plane, f.level, f.cell))
         .collect();
-    // So are cells wider than the contact they meet allows.
-    cells.extend(
-        too_coarse(mesh, near, limit)
-            .into_iter()
-            .map(|i| &mesh.fragments[i])
-            .map(|f| (f.plane, f.level, f.cell)),
-    );
+    let before_energy = cells.len();
     let mut covered = 0.0;
     let mut threshold = f64::INFINITY;
-    for i in order {
-        if covered >= bulk * total || cells.len() as u64 >= max_splits {
+    let mut budget_clipped = false;
+    for &i in &order {
+        if covered >= bulk * total {
+            break;
+        }
+        if cells.len() as u64 >= max_splits {
+            budget_clipped = true;
             break;
         }
         covered += eta[i];
@@ -395,11 +524,15 @@ pub fn mark(
         let f = &mesh.fragments[i];
         cells.insert((f.plane, f.level, f.cell));
     }
+    let energy_split = (cells.len() - before_energy) as u64;
+    add_contact_splits(mesh, eta, active, (near, limit, max_splits), &mut cells);
     for &(plane, level, cell) in &cells {
         refinement.split(plane, level, cell);
     }
     Marked {
         split: cells.len() as u64,
+        energy_split,
+        budget_clipped,
         threshold: if threshold.is_finite() {
             threshold
         } else {
@@ -475,17 +608,19 @@ struct Tree {
 
 impl Tree {
     /// Marks, optionally merges, and balances after pass `now`; returns the
-    /// cells split and the families merged.
+    /// mark record and families merged.
     fn step(
         &mut self,
         mesh: &Mesh,
         eta: &[f64],
+        active: &std::collections::HashSet<u32>,
         options: &Options,
         (room, now): (u64, u32),
-    ) -> (u64, u64) {
-        let marked = mark(
+    ) -> (Marked, u64) {
+        let marked = mark_with_active(
             mesh,
             eta,
+            Some(active),
             (
                 options.bulk_fraction,
                 room.max(1),
@@ -506,7 +641,7 @@ impl Tree {
         let refinement = &self.refinement;
         self.born
             .retain(|key, _| refinement.is_split(key.0, key.1, [key.2, key.3]));
-        (marked.split, merged)
+        (marked, merged)
     }
 }
 
@@ -538,9 +673,20 @@ fn per_net(model: &BoardModel, mesh: &Mesh, eta: &[f64], joule: &[f64]) -> (Vec<
         estimate[net(i)] += eta[i];
     }
     let floor = 1e-6 * loss.iter().sum::<f64>();
-    let weighted = (0..eta.len())
-        .map(|i| eta[i] / loss[net(i)].max(floor).max(f64::MIN_POSITIVE))
+    let net_scale: Vec<f64> = estimate
+        .iter()
+        .zip(&loss)
+        .map(|(&e, &l)| {
+            let denom = l.max(floor).max(f64::MIN_POSITIVE);
+            let raw = e / denom;
+            if raw > MAX_NET_INDICATOR {
+                MAX_NET_INDICATOR / e
+            } else {
+                1.0 / denom
+            }
+        })
         .collect();
+    let weighted = (0..eta.len()).map(|i| eta[i] * net_scale[net(i)]).collect();
     let worst = estimate
         .iter()
         .zip(&loss)
@@ -550,22 +696,27 @@ fn per_net(model: &BoardModel, mesh: &Mesh, eta: &[f64], joule: &[f64]) -> (Vec<
     (weighted, worst)
 }
 
-/// The largest change from `before` to `after` as a share of the largest
-/// drop in `after`; `None` when there is nothing to compare. A board with
-/// no drop at all has converged.
+/// The largest relative change from `before` to `after` across significant
+/// drops (those above 5 % of the largest drop use their own magnitude as the
+/// denominator; smaller ones use 5 % of the largest so negligible drops do not
+/// stall convergence). `None` when there is nothing to compare.
 fn drop_change(before: &[f64], after: &[f64]) -> Option<f64> {
     if before.len() != after.len() || after.is_empty() {
         return None;
     }
     let largest = after.iter().fold(0.0f64, |m, d| m.max(d.abs()));
-    let moved = before
-        .iter()
-        .zip(after)
-        .fold(0.0f64, |m, (b, a)| m.max((a - b).abs()));
-    if !largest.is_finite() || !moved.is_finite() {
+    if !largest.is_finite() {
         return None;
     }
-    Some(if largest > 0.0 { moved / largest } else { 0.0 })
+    if largest == 0.0 {
+        return Some(0.0);
+    }
+    let floor = 0.05 * largest;
+    let moved = before.iter().zip(after).fold(0.0f64, |m, (&b, &a)| {
+        let denom = a.abs().max(b.abs()).max(floor);
+        m.max((a - b).abs() / denom)
+    });
+    moved.is_finite().then_some(moved)
 }
 
 /// The per-net weighted indicator, the worst net's relative estimate and the
@@ -611,6 +762,19 @@ fn limit(options: &Options, pass: &Pass, settled: u32, done: usize) -> Option<St
     }
 }
 
+/// Stops immediately if the refinement step produced no splits or was budget-
+/// clipped within 5 % of `max_unknowns`.
+fn step_stop(options: &Options, pass: &mut Pass, marked: Marked) -> Option<Stop> {
+    if marked.split == 0 {
+        Some(Stop::NothingToRefine)
+    } else if marked.budget_clipped && pass.unknowns * 20 >= options.max_unknowns * 19 {
+        pass.split_cells = 0;
+        Some(Stop::UnknownBudget)
+    } else {
+        None
+    }
+}
+
 /// Solves, estimates and refines until a stopping rule holds. `on_pass`
 /// sees every solved pass.
 ///
@@ -630,6 +794,7 @@ pub fn run(
 ) -> Result<Adapted, EngineError> {
     let mut previous: Option<Vec<f64>> = None;
     let mut settled = 0u32;
+    let mut prev_countable = false;
     let mut tree = Tree {
         refinement: Refinement::default(),
         born: HashMap::new(),
@@ -656,17 +821,28 @@ pub fn run(
             .as_deref()
             .and_then(|before| drop_change(before, &watched));
         previous = Some(watched);
-        let within = options
-            .convergence_tolerance
-            .zip(pass.max_drop_change)
-            .is_some_and(|(t, change)| change <= t);
+        // Only passes whose preceding step ran an unclipped energy-indicator
+        // refinement count towards convergence: contact-only or budget-clipped
+        // passes barely move drops and must not trigger premature stopping.
+        let within = prev_countable
+            && options
+                .convergence_tolerance
+                .zip(pass.max_drop_change)
+                .is_some_and(|(t, change)| change <= t);
         settled = if within { settled + 1 } else { 0 };
+        let mut marked = Marked::default();
         let stop = limit(options, &pass, settled, passes.len()).or_else(|| {
             let room = (options.max_unknowns - pass.unknowns) / UNKNOWNS_PER_SPLIT;
+            if room == 0 {
+                return Some(Stop::UnknownBudget);
+            }
             let now = u32::try_from(passes.len()).unwrap_or(u32::MAX);
-            (pass.split_cells, pass.merged_cells) = tree.step(&mesh, &eta, options, (room, now));
-            (pass.split_cells == 0).then_some(Stop::NothingToRefine)
+            let active = active_contact_unknowns(&mesh, &solution);
+            (marked, pass.merged_cells) = tree.step(&mesh, &eta, &active, options, (room, now));
+            pass.split_cells = marked.split;
+            step_stop(options, &mut pass, marked)
         });
+        prev_countable = marked.energy_split > 0 && !marked.budget_clipped;
         on_pass(&mesh, &solution, &pass);
         passes.push(pass);
         if let Some(stop) = stop {
@@ -679,5 +855,33 @@ pub fn run(
                 stop,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drop_change_tracks_secondary_rails_above_five_percent_floor() {
+        // Primary rail barely moved (0.1 %), secondary rail at 10 % of primary
+        // moved by 10 % of itself: must report 10 %, not 1 %.
+        let before = [0.1000, 0.0090];
+        let after = [0.1001, 0.0100];
+        let change = drop_change(&before, &after).expect("change");
+        assert!(
+            (change - 0.1).abs() < 1e-12,
+            "secondary rail should use its own magnitude: got {change}"
+        );
+
+        // A tiny rail well below 5 % of the largest uses the 5 % floor so
+        // microvolt noise does not stall convergence.
+        let before_tiny = [0.1000, 0.0001];
+        let after_tiny = [0.1000, 0.0002];
+        let tiny_change = drop_change(&before_tiny, &after_tiny).expect("tiny");
+        assert!(
+            (tiny_change - 0.02).abs() < 1e-12,
+            "tiny rail should be scaled by 5% of largest: got {tiny_change}"
+        );
     }
 }
