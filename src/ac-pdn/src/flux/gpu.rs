@@ -392,6 +392,8 @@ impl GpuAxis {
         };
 
         let (chunks, stream) = build_near_chunks(ctx, n, near, &own_buf, &out_buf, budget)?;
+        // Flush buffer creation before the caller may trim host copies.
+        ctx.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
         Some(Self {
             ctx,
             n,
@@ -419,6 +421,26 @@ impl GpuAxis {
             .as_ref()
             .and_then(|f| f.m2l.as_ref())
             .map(|m| m.grid_offsets.as_slice())
+    }
+
+    /// Earliest `(seg_start, pair_start)` needed on host for streamed near
+    /// chunks, or `None` if every near chunk is resident on GPU.
+    pub(super) fn streamed_starts(&self) -> Option<(usize, usize)> {
+        let mut out: Option<(usize, usize)> = None;
+        for c in &self.chunks {
+            if let NearChunk::Streamed {
+                seg_start,
+                pair_start,
+                ..
+            } = *c
+            {
+                out = Some(match out {
+                    Some((s, p)) => (s.min(seg_start), p.min(pair_start)),
+                    None => (seg_start, pair_start),
+                });
+            }
+        }
+        out
     }
 
     /// Evaluates near pairs (and M2P + M2L if resident on GPU) for `Q` = 4 or 8.
@@ -567,14 +589,18 @@ impl GpuAxis {
                         self.ctx.queue.write_buffer(
                             &sc.segs_buf,
                             0,
-                            bytemuck::cast_slice(&near.segs[seg_start..seg_end]),
+                            bytemuck::cast_slice(
+                                &near.segs[seg_start - near.seg_base..seg_end - near.seg_base],
+                            ),
                         );
                     }
                     if pair_end > pair_start {
                         self.ctx.queue.write_buffer(
                             &sc.pairs_buf,
                             0,
-                            bytemuck::cast_slice(&near.pairs[pair_start..pair_end]),
+                            bytemuck::cast_slice(
+                                &near.pairs[pair_start - near.pair_base..pair_end - near.pair_base],
+                            ),
                         );
                     }
                     let mut enc =

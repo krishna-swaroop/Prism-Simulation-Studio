@@ -106,7 +106,7 @@ impl Flux {
             Ok(Some(bar.into()))
         };
         let means = groups.iter().map(one).collect::<Result<Vec<_>, _>>()?;
-        let foils = Foils::new(&means, threads)?;
+        let mut foils = Foils::new_cpu(&means, threads)?;
         let height = |k: usize| elements[k].map_or(0.0, |e| middle(&e)[2]);
         let mut of = vec![(0, 0.0); elements.len()];
         for (n, g) in groups.iter().enumerate() {
@@ -158,6 +158,9 @@ impl Flux {
         };
         let found = par_map_items(&chunks, threads, &tell).into_iter();
         let besides = found.collect::<Result<Vec<_>, _>>()?;
+        if let Some(ctx) = GpuContext::get() {
+            foils.upload_gpu(ctx, gpu::budget_bytes(), true);
+        }
         Ok(Self {
             besides: besides.into_iter().flatten().collect(),
             foils,
@@ -283,16 +286,7 @@ impl Foils {
     ///
     /// # Errors
     /// A pair the kernel cannot take.
-    fn new(elements: &[Option<Element>], threads: usize) -> Result<Self, String> {
-        Self::with_gpu(elements, threads, GpuContext::get(), gpu::budget_bytes())
-    }
-
-    fn with_gpu(
-        elements: &[Option<Element>],
-        threads: usize,
-        gpu_ctx: Option<&'static GpuContext>,
-        mut gpu_budget: u64,
-    ) -> Result<Self, String> {
+    fn new_cpu(elements: &[Option<Element>], threads: usize) -> Result<Self, String> {
         let mut axes = Vec::new();
         for axis in [Axis::X, Axis::Y, Axis::Z] {
             let of = |(k, e): (usize, &Option<Element>)| source(k, e.as_ref()?, axis);
@@ -300,25 +294,22 @@ impl Foils {
             if sources.is_empty() {
                 continue;
             }
-            axes.push(Along::new(
-                sources,
-                elements,
-                threads,
-                gpu_ctx,
-                &mut gpu_budget,
-            )?);
-        }
-        if std::env::var_os("TIMES").is_some()
-            && let Some(ctx) = gpu_ctx
-            && axes.iter().any(Along::uses_gpu)
-        {
-            eprintln!("  flux gpu: {}", ctx.adapter_name());
+            axes.push(Along::new_cpu(sources, elements, threads)?);
         }
         Ok(Self {
             axes,
             count: elements.len(),
             threads,
         })
+    }
+
+    fn upload_gpu(&mut self, ctx: &'static GpuContext, mut gpu_budget: u64, trim_host: bool) {
+        for axis in &mut self.axes {
+            axis.upload_gpu(ctx, &mut gpu_budget, trim_host);
+        }
+        if std::env::var_os("TIMES").is_some() && self.axes.iter().any(Along::uses_gpu) {
+            eprintln!("  flux gpu: {}", ctx.adapter_name());
+        }
     }
 
     /// Per foil, for `q` patterns, the flux and then its slope as the foil
@@ -377,9 +368,8 @@ impl Foils {
     fn own(&self) -> Vec<f64> {
         let mut out = vec![0.0; self.count];
         for axis in &self.axes {
-            for (i, s) in axis.sources.iter().enumerate() {
-                let me = axis.near_iter(i).find(|x| x.0 == s.name);
-                out[s.name as usize] = me.map_or(0.0, |x| f64::from(x.1));
+            for (s, &v) in axis.sources.iter().zip(&axis.self_flux) {
+                out[s.name as usize] = v;
             }
         }
         out
@@ -546,7 +536,7 @@ mod tests {
             }
         }
         let mut flux = Flux::new(&all, 2)?;
-        // Force GPU even if AC_PDN_NO_GPU is set in the environment.
+        // Build fresh CPU foils and force GPU upload even if AC_PDN_NO_GPU is set.
         let means: Vec<Option<Element>> = (0..flux.foils.count)
             .map(|f| {
                 let g = &all[flux.foil_ptr[f]..flux.foil_ptr[f + 1]];
@@ -566,9 +556,12 @@ mod tests {
                     .map(Element::from)
             })
             .collect();
-        flux.foils = Foils::with_gpu(&means, 2, Some(ctx), gpu::budget_bytes())?;
+        flux.foils = Foils::new_cpu(&means, 2)?;
+        flux.foils.upload_gpu(ctx, gpu::budget_bytes(), false);
         assert!(flux.foils.axes.iter().any(Along::uses_gpu));
-        // Exercise both Q=4 (q=2) and Q=8 (q=6) and both full and coarse grids.
+        // Exercise both Q=4 (q=2) and Q=8 (q=6) and both full and coarse grids,
+        // before and after trimming resident host buffers.
+        let mut cpus = Vec::new();
         for (q, grid) in [(2usize, 0u8), (6, 0), (2, 2), (6, 2)] {
             let x: Vec<f64> = (0..all.len() * q)
                 .map(|idx| ((idx * 37 + 13) % 97) as f64 / 48.0 - 1.0)
@@ -584,6 +577,22 @@ mod tests {
             assert!(
                 off < 1e-5 * top,
                 "q={q} grid={grid}: gpu vs cpu off by {off:e} of {top:e}"
+            );
+            cpus.push((q, grid, x, cpu, top));
+        }
+        flux.foils = Foils::new_cpu(&means, 2)?;
+        flux.foils.upload_gpu(ctx, gpu::budget_bytes(), true);
+        assert!(flux.foils.axes.iter().all(|a| a.near.pairs.is_empty()));
+        for (q, grid, x, cpu, top) in cpus {
+            let gpu = flux.as_told(&x, q, grid, true);
+            let off = cpu
+                .iter()
+                .zip(&gpu)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max);
+            assert!(
+                off < 1e-5 * top,
+                "trimmed q={q} grid={grid}: gpu vs cpu off by {off:e} of {top:e}"
             );
         }
         Ok(())

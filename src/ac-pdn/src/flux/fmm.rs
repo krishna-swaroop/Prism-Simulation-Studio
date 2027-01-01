@@ -269,10 +269,26 @@ pub(super) struct NearFlat {
     pub seg_ptr: Vec<u32>,
     /// Per target `i`: starting offset in `pairs`.
     pub pair_ptr: Vec<usize>,
+    /// Base indices trimmed off the front after resident GPU upload.
+    pub seg_base: usize,
+    pub pair_base: usize,
     /// Each segment: `(source_start, source_end)`.
     pub segs: Vec<[u32; 2]>,
     /// Flat `[m, g]` values for every segment in order.
     pub pairs: Vec<[f32; 2]>,
+}
+
+impl NearFlat {
+    fn empty() -> Self {
+        Self {
+            seg_ptr: Vec::new(),
+            pair_ptr: Vec::new(),
+            seg_base: 0,
+            pair_base: 0,
+            segs: Vec::new(),
+            pairs: Vec::new(),
+        }
+    }
 }
 
 /// The currents along one axis, organized for hybrid M2L + M2P and flat near.
@@ -284,24 +300,27 @@ pub(super) struct Along {
     levels: Vec<Vec<usize>>,
     longs: Vec<f32>,
     p2m: Vec<P2mWeights>,
+    /// Cached self-inductance per source (survives host `near` trim).
+    pub self_flux: Vec<f64>,
     /// Per node: M2L source nodes and their grid index.
     m2l: Vec<Vec<(u32, u8)>>,
+    m2l_active: Vec<bool>,
     /// Per target: remaining medium boxes evaluated via M2P.
     m2p_ptr: Vec<u32>,
     m2p: Vec<(u32, u8)>,
+    near_count: usize,
+    far_count: usize,
     /// Flat near segments and pair values.
     pub near: NearFlat,
-    /// Optional GPU backend for near + M2P evaluation.
+    /// Optional GPU backend for near + M2P + M2L evaluation.
     gpu: Option<GpuAxis>,
 }
 
 impl Along {
-    pub(super) fn new(
+    pub(super) fn new_cpu(
         mut sources: Vec<Source>,
         elements: &[Option<Element>],
         threads: usize,
-        gpu_ctx: Option<&'static GpuContext>,
-        gpu_budget: &mut u64,
     ) -> Result<Self, String> {
         let n = sources.len();
         let mut nodes = Vec::new();
@@ -413,25 +432,32 @@ impl Along {
             Ok(())
         });
         fill_result?;
+        let near_count = pairs.len();
+        let m2l_count: usize = m2l.iter().map(Vec::len).sum();
+        let far_count = m2l_count + m2p.len();
+        let m2l_active: Vec<bool> = m2l.iter().map(|v| !v.is_empty()).collect();
         let near = NearFlat {
             seg_ptr,
             pair_ptr,
+            seg_base: 0,
+            pair_base: 0,
             segs,
             pairs,
         };
-        let unit = (MU0 / (4.0 * std::f64::consts::PI)) as f32;
-        let gpu = gpu_ctx.and_then(|ctx| {
-            GpuAxis::new(
-                ctx,
-                &sources,
-                &nodes,
-                &near,
-                (&m2p_ptr, &m2p),
-                &m2l,
-                unit,
-                gpu_budget,
-            )
-        });
+        let self_flux: Vec<f64> = (0..n)
+            .map(|i| {
+                let s0 = near.seg_ptr[i] as usize;
+                let s1 = near.seg_ptr[i + 1] as usize;
+                let mut p = near.pair_ptr[i];
+                for &[a, b] in &near.segs[s0..s1] {
+                    if (a as usize..b as usize).contains(&i) {
+                        return f64::from(near.pairs[p + (i - a as usize)][0]);
+                    }
+                    p += (b - a) as usize;
+                }
+                0.0
+            })
+            .collect();
         Ok(Self {
             sources,
             nodes,
@@ -440,12 +466,64 @@ impl Along {
             levels,
             longs,
             p2m,
+            self_flux,
             m2l,
+            m2l_active,
             m2p_ptr,
             m2p,
+            near_count,
+            far_count,
             near,
-            gpu,
+            gpu: None,
         })
+    }
+
+    /// Uploads this axis to `ctx` within `gpu_budget`, and when `trim_host` is
+    /// set immediately drops host arrays that are resident on the GPU so
+    /// unified-memory peak RSS does not double.
+    pub(super) fn upload_gpu(
+        &mut self,
+        ctx: &'static GpuContext,
+        gpu_budget: &mut u64,
+        trim_host: bool,
+    ) {
+        let unit = (MU0 / (4.0 * std::f64::consts::PI)) as f32;
+        let Some(gpu) = GpuAxis::new(
+            ctx,
+            &self.sources,
+            &self.nodes,
+            &self.near,
+            (&self.m2p_ptr, &self.m2p),
+            &self.m2l,
+            unit,
+            gpu_budget,
+        ) else {
+            return;
+        };
+        if trim_host {
+            if gpu.has_m2p() {
+                self.m2p = Vec::new();
+                self.m2p_ptr = Vec::new();
+            }
+            if gpu.has_m2l() {
+                self.m2l = Vec::new();
+            }
+            match gpu.streamed_starts() {
+                None => self.near = NearFlat::empty(),
+                Some((seg_keep, pair_keep)) => {
+                    if seg_keep > self.near.seg_base {
+                        self.near.segs = self.near.segs[seg_keep - self.near.seg_base..].to_vec();
+                        self.near.seg_base = seg_keep;
+                    }
+                    if pair_keep > self.near.pair_base {
+                        self.near.pairs =
+                            self.near.pairs[pair_keep - self.near.pair_base..].to_vec();
+                        self.near.pair_base = pair_keep;
+                    }
+                }
+            }
+        }
+        self.gpu = Some(gpu);
     }
 
     pub(super) fn uses_gpu(&self) -> bool {
@@ -466,8 +544,7 @@ impl Along {
 
     /// Near pairs stored and far box interactions (M2L + M2P).
     pub(super) fn seen(&self) -> (usize, usize) {
-        let m2l_count: usize = self.m2l.iter().map(Vec::len).sum();
-        (self.near.pairs.len(), m2l_count + self.m2p.len())
+        (self.near_count, self.far_count)
     }
 
     /// Flux and vertical slope for every source on this axis, `Q` patterns.
@@ -524,7 +601,7 @@ impl Along {
         let built = par_map_items(&chunks, threads, &|some| {
             some.iter()
                 .map(|&k| {
-                    if self.m2l[k].is_empty() {
+                    if !self.m2l_active[k] {
                         return Vec::new();
                     }
                     let node = &self.nodes[k];
