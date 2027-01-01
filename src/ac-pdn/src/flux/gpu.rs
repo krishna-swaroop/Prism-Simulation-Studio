@@ -34,6 +34,15 @@ struct M2pParams {
     _pad: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct M2lParams {
+    active_count: u32,
+    dispatch_x: u32,
+    least_grid: u32,
+    _pad: u32,
+}
+
 /// Shared `wgpu` device, queue, and compiled compute pipelines.
 pub(super) struct GpuContext {
     device: wgpu::Device,
@@ -44,6 +53,9 @@ pub(super) struct GpuContext {
     m2p_layout: wgpu::BindGroupLayout,
     m2p_q4: wgpu::ComputePipeline,
     m2p_q8: wgpu::ComputePipeline,
+    m2l_layout: wgpu::BindGroupLayout,
+    m2l_q4: wgpu::ComputePipeline,
+    m2l_q8: wgpu::ComputePipeline,
     max_binding: u64,
     max_wg_x: u32,
     adapter_name: String,
@@ -143,6 +155,32 @@ impl GpuContext {
         let m2p_q4 = make_pipeline(&device, &m2p_pl, &m2p_shader, "m2p_q4");
         let m2p_q8 = make_pipeline(&device, &m2p_pl, &m2p_shader, "m2p_q8");
 
+        let m2l_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("flux-m2l"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("m2l.wgsl").into()),
+        });
+        let m2l_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("flux-m2l-bgl"),
+            entries: &[
+                uniform_entry(0),
+                storage_entry(1, true),
+                storage_entry(2, true),
+                storage_entry(3, true),
+                storage_entry(4, true),
+                storage_entry(5, true),
+                storage_entry(6, true),
+                storage_entry(7, true),
+                storage_entry(8, false),
+            ],
+        });
+        let m2l_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("flux-m2l-pl"),
+            bind_group_layouts: &[Some(&m2l_layout)],
+            immediate_size: 0,
+        });
+        let m2l_q4 = make_pipeline(&device, &m2l_pl, &m2l_shader, "m2l_q4");
+        let m2l_q8 = make_pipeline(&device, &m2l_pl, &m2l_shader, "m2l_q8");
+
         let max_binding = limits.max_storage_buffer_binding_size.min(MAX_CHUNK_BYTES);
         let max_wg_x = limits.max_compute_workgroups_per_dimension.min(65_535);
         Some(Self {
@@ -154,6 +192,9 @@ impl GpuContext {
             m2p_layout,
             m2p_q4,
             m2p_q8,
+            m2l_layout,
+            m2l_q4,
+            m2l_q8,
             max_binding,
             max_wg_x,
             adapter_name: info.name,
@@ -245,13 +286,29 @@ struct StreamScratch {
     bind_group: wgpu::BindGroup,
 }
 
-struct GpuM2p {
+struct GpuM2l {
     params_buf: wgpu::Buffer,
-    moments_buf: wgpu::Buffer,
+    locals_buf: wgpu::Buffer,
+    locals_readback: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
-    /// `(node, grid)` ordering in `moments_buf`: grid 2 first, then grids 0/1.
+    active_count: u32,
+    dispatch_x: u32,
+    dispatch_y: u32,
+    /// Per `(node, grid)`: `(offset, len)` inside the returned flat locals array.
+    grid_offsets: Vec<[(usize, usize); 3]>,
+}
+
+struct GpuFar {
+    moments_buf: wgpu::Buffer,
     grid2_pts: usize,
     all_pts: usize,
+    m2p: Option<GpuM2p>,
+    m2l: Option<GpuM2l>,
+}
+
+struct GpuM2p {
+    params_buf: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
     dispatch_x: u32,
     dispatch_y: u32,
     dispatch_x_threads: u32,
@@ -270,19 +327,28 @@ pub(super) struct GpuAxis {
     n: usize,
     chunks: Vec<NearChunk>,
     stream: Option<StreamScratch>,
-    m2p: Option<GpuM2p>,
+    far: Option<GpuFar>,
     dyn_bufs: Mutex<DynamicBufs>,
+}
+
+/// Result of a GPU evaluation: near (+ M2P) outputs per target, and optional
+/// per-node M2L local grids `(node_idx, grid_idx)` layout metadata.
+pub(super) struct GpuEvalOut<const Q: usize> {
+    pub targets: Vec<[[f32; Q]; 2]>,
+    pub m2l_locals: Option<Vec<[f32; Q]>>,
 }
 
 impl GpuAxis {
     /// Uploads an axis to the GPU within `budget` remaining bytes, or returns
     /// `None` if it cannot fit even the working buffers.
+    #[allow(clippy::too_many_arguments, reason = "internal GPU axis builder")]
     pub(super) fn new(
         ctx: &'static GpuContext,
         sources: &[Source],
         nodes: &[Node],
         near: &NearFlat,
         (m2p_ptr, m2p_list): (&[u32], &[(u32, u8)]),
+        m2l: &[Vec<(u32, u8)>],
         unit: f32,
         budget: &mut u64,
     ) -> Option<Self> {
@@ -316,9 +382,10 @@ impl GpuAxis {
             mapped_at_creation: false,
         });
 
-        let m2p = if !m2p_list.is_empty() {
-            build_m2p(
-                ctx, sources, nodes, m2p_ptr, m2p_list, unit, &out_buf, budget,
+        let has_m2l = m2l.iter().any(|l| !l.is_empty());
+        let far = if !m2p_list.is_empty() || has_m2l {
+            build_far(
+                ctx, sources, nodes, m2p_ptr, m2p_list, m2l, unit, &out_buf, budget,
             )
         } else {
             None
@@ -330,7 +397,7 @@ impl GpuAxis {
             n,
             chunks,
             stream,
-            m2p,
+            far,
             dyn_bufs: Mutex::new(DynamicBufs {
                 own_buf,
                 out_buf,
@@ -340,10 +407,21 @@ impl GpuAxis {
     }
 
     pub(super) fn has_m2p(&self) -> bool {
-        self.m2p.is_some()
+        self.far.as_ref().is_some_and(|f| f.m2p.is_some())
     }
 
-    /// Evaluates near pairs (and M2P if resident on GPU) for `Q` = 4 or 8.
+    pub(super) fn has_m2l(&self) -> bool {
+        self.far.as_ref().is_some_and(|f| f.m2l.is_some())
+    }
+
+    pub(super) fn m2l_offsets(&self) -> Option<&[[(usize, usize); 3]]> {
+        self.far
+            .as_ref()
+            .and_then(|f| f.m2l.as_ref())
+            .map(|m| m.grid_offsets.as_slice())
+    }
+
+    /// Evaluates near pairs (and M2P + M2L if resident on GPU) for `Q` = 4 or 8.
     pub(super) fn eval<const Q: usize>(
         &self,
         own: &[[[f32; Q]; 2]],
@@ -351,16 +429,17 @@ impl GpuAxis {
         nodes: &[Node],
         near: &NearFlat,
         least: u8,
-    ) -> Option<Vec<[[f32; Q]; 2]>> {
+    ) -> Option<GpuEvalOut<Q>> {
         let bufs = self.dyn_bufs.lock().ok()?;
         let own_bytes: &[u8] = bytemuck::cast_slice(own);
         self.ctx.queue.write_buffer(&bufs.own_buf, 0, own_bytes);
 
-        if let Some(m2p) = &self.m2p {
+        let mut m2l_read_pts = 0usize;
+        if let Some(far) = &self.far {
             let count = if least >= 2 {
-                m2p.grid2_pts
+                far.grid2_pts
             } else {
-                m2p.all_pts
+                far.all_pts
             };
             let mut packed: Vec<[f32; Q]> = Vec::with_capacity(count);
             for m in moments {
@@ -378,16 +457,30 @@ impl GpuAxis {
             }
             self.ctx
                 .queue
-                .write_buffer(&m2p.moments_buf, 0, bytemuck::cast_slice(&packed));
-            let params = M2pParams {
-                target_count: self.n as u32,
-                dispatch_x_threads: m2p.dispatch_x_threads,
-                least_grid: u32::from(least),
-                _pad: 0,
-            };
-            self.ctx
-                .queue
-                .write_buffer(&m2p.params_buf, 0, bytemuck::bytes_of(&params));
+                .write_buffer(&far.moments_buf, 0, bytemuck::cast_slice(&packed));
+            if let Some(m2p) = &far.m2p {
+                let params = M2pParams {
+                    target_count: self.n as u32,
+                    dispatch_x_threads: m2p.dispatch_x_threads,
+                    least_grid: u32::from(least),
+                    _pad: 0,
+                };
+                self.ctx
+                    .queue
+                    .write_buffer(&m2p.params_buf, 0, bytemuck::bytes_of(&params));
+            }
+            if let Some(m2l) = &far.m2l {
+                m2l_read_pts = count;
+                let params = M2lParams {
+                    active_count: m2l.active_count,
+                    dispatch_x: m2l.dispatch_x,
+                    least_grid: u32::from(least),
+                    _pad: 0,
+                };
+                self.ctx
+                    .queue
+                    .write_buffer(&m2l.params_buf, 0, bytemuck::bytes_of(&params));
+            }
         }
 
         let near_pipe = if Q == 8 {
@@ -506,22 +599,50 @@ impl GpuAxis {
                 .ctx
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("flux-m2p-copy"),
+                    label: Some("flux-far-copy"),
                 });
         }
-        if let Some(m2p) = &self.m2p {
-            let m2p_pipe = if Q == 8 {
-                &self.ctx.m2p_q8
-            } else {
-                &self.ctx.m2p_q4
-            };
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("flux-m2p-pass"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(m2p_pipe);
-            pass.set_bind_group(0, &m2p.bind_group, &[]);
-            pass.dispatch_workgroups(m2p.dispatch_x, m2p.dispatch_y, 1);
+        if let Some(far) = &self.far {
+            if let Some(m2p) = &far.m2p {
+                let m2p_pipe = if Q == 8 {
+                    &self.ctx.m2p_q8
+                } else {
+                    &self.ctx.m2p_q4
+                };
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("flux-m2p-pass"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(m2p_pipe);
+                pass.set_bind_group(0, &m2p.bind_group, &[]);
+                pass.dispatch_workgroups(m2p.dispatch_x, m2p.dispatch_y, 1);
+            }
+            if let Some(m2l) = &far.m2l {
+                let m2l_pipe = if Q == 8 {
+                    &self.ctx.m2l_q8
+                } else {
+                    &self.ctx.m2l_q4
+                };
+                {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("flux-m2l-pass"),
+                        timestamp_writes: None,
+                    });
+                    pass.set_pipeline(m2l_pipe);
+                    pass.set_bind_group(0, &m2l.bind_group, &[]);
+                    pass.dispatch_workgroups(m2l.dispatch_x, m2l.dispatch_y, 1);
+                }
+                let l_bytes = (m2l_read_pts * Q * 4) as u64;
+                if l_bytes > 0 {
+                    encoder.copy_buffer_to_buffer(
+                        &m2l.locals_buf,
+                        0,
+                        &m2l.locals_readback,
+                        0,
+                        l_bytes,
+                    );
+                }
+            }
         }
         let out_bytes = own_bytes.len() as u64;
         encoder.copy_buffer_to_buffer(&bufs.out_buf, 0, &bufs.readback_buf, 0, out_bytes);
@@ -532,6 +653,20 @@ impl GpuAxis {
         slice.map_async(wgpu::MapMode::Read, move |res| {
             let _ = tx.send(res);
         });
+        let m2l_rx = self
+            .far
+            .as_ref()
+            .and_then(|f| f.m2l.as_ref())
+            .filter(|_| m2l_read_pts > 0)
+            .map(|m2l| {
+                let l_bytes = (m2l_read_pts * Q * 4) as u64;
+                let ls = m2l.locals_readback.slice(0..l_bytes);
+                let (ltx, lrx) = std::sync::mpsc::channel();
+                ls.map_async(wgpu::MapMode::Read, move |res| {
+                    let _ = ltx.send(res);
+                });
+                (m2l, l_bytes, lrx)
+            });
         self.ctx
             .device
             .poll(wgpu::PollType::wait_indefinitely())
@@ -539,10 +674,26 @@ impl GpuAxis {
         rx.recv().ok()?.ok()?;
         let mapped = slice.get_mapped_range().ok()?;
         let vals: &[[[f32; Q]; 2]] = bytemuck::cast_slice(&mapped);
-        let out = vals.to_vec();
+        let targets = vals.to_vec();
         drop(mapped);
         bufs.readback_buf.unmap();
-        Some(out)
+
+        let m2l_locals = if let Some((m2l, l_bytes, lrx)) = m2l_rx {
+            lrx.recv().ok()?.ok()?;
+            let ls = m2l.locals_readback.slice(0..l_bytes);
+            let mapped = ls.get_mapped_range().ok()?;
+            let lvals: &[[f32; Q]] = bytemuck::cast_slice(&mapped);
+            let out = lvals.to_vec();
+            drop(mapped);
+            m2l.locals_readback.unmap();
+            Some(out)
+        } else {
+            None
+        };
+        Some(GpuEvalOut {
+            targets,
+            m2l_locals,
+        })
     }
 }
 
@@ -559,21 +710,23 @@ fn split_hi_lo(v: f64) -> (f32, f32) {
 }
 
 #[allow(clippy::too_many_arguments, reason = "internal GPU buffer builder")]
-fn build_m2p(
+fn build_far(
     ctx: &GpuContext,
     sources: &[Source],
     nodes: &[Node],
     m2p_ptr: &[u32],
     m2p_list: &[(u32, u8)],
+    m2l_lists: &[Vec<(u32, u8)>],
     unit: f32,
     out_buf: &wgpu::Buffer,
     budget: &mut u64,
-) -> Option<GpuM2p> {
+) -> Option<GpuFar> {
     let n = sources.len();
     let nn = nodes.len();
     let mut grid_meta: Vec<[u32; 4]> = vec![[0; 4]; nn * 3];
+    let mut grid_offsets: Vec<[(usize, usize); 3]> = vec![[(0, 0); 3]; nn];
     let mut grid_pts: Vec<[f32; 4]> = Vec::new();
-    // Put grid 2 moments first so `nearly()` uploads only the grid 2 prefix.
+    // Put grid 2 moments first so `nearly()` uploads and reads only the grid 2 prefix.
     let mut mom_cursor = 0u32;
     for (k, node) in nodes.iter().enumerate() {
         let g = &node.grids[2];
@@ -583,6 +736,7 @@ fn build_m2p(
             grid_pts.push([g.all[0][j], g.all[1][j], g.all[2][j], 0.0]);
         }
         grid_meta[k * 3 + 2] = [p_off, len as u32, mom_cursor, 0];
+        grid_offsets[k][2] = (mom_cursor as usize, len);
         mom_cursor += len as u32;
     }
     let grid2_pts = mom_cursor as usize;
@@ -595,37 +749,19 @@ fn build_m2p(
                 grid_pts.push([g.all[0][j], g.all[1][j], g.all[2][j], 0.0]);
             }
             grid_meta[k * 3 + gi] = [p_off, len as u32, mom_cursor, 0];
+            grid_offsets[k][gi] = (mom_cursor as usize, len);
             mom_cursor += len as u32;
         }
     }
     let all_pts = mom_cursor as usize;
-    let packed_list: Vec<u32> = m2p_list
-        .iter()
-        .map(|&(node, g)| (node << 2) | u32::from(g))
-        .collect();
-
-    let need = (n as u64) * 32
-        + (nn as u64) * 32
-        + (grid_meta.len() as u64) * 16
-        + (grid_pts.len() as u64) * 16
-        + (m2p_ptr.len() as u64) * 4
-        + (packed_list.len() as u64) * 4
-        + (all_pts as u64) * 32;
-    if need > *budget
-        || (packed_list.len() as u64) * 4 > ctx.max_binding
-        || (all_pts as u64) * 32 > ctx.max_binding
-    {
+    let mom_bytes = ((all_pts as u64) * 32).max(32);
+    let shared_need =
+        (nn as u64) * 32 + (grid_meta.len() as u64) * 16 + (grid_pts.len() as u64) * 16 + mom_bytes;
+    if shared_need > *budget || mom_bytes > ctx.max_binding {
         return None;
     }
-    *budget -= need;
+    *budget -= shared_need;
 
-    let mut target_pos: Vec<[f32; 8]> = Vec::with_capacity(n);
-    for s in sources {
-        let (x0, x1) = split_hi_lo(s.at[0]);
-        let (y0, y1) = split_hi_lo(s.at[1]);
-        let (z0, z1) = split_hi_lo(s.at[2]);
-        target_pos.push([x0, y0, z0, unit * s.long as f32, x1, y1, z1, 0.0]);
-    }
     let mut node_pos: Vec<[f32; 8]> = Vec::with_capacity(nn);
     for node in nodes {
         let (x0, x1) = split_hi_lo(node.centre[0]);
@@ -633,7 +769,6 @@ fn build_m2p(
         let (z0, z1) = split_hi_lo(node.centre[2]);
         node_pos.push([x0, y0, z0, 0.0, x1, y1, z1, 0.0]);
     }
-
     let init_ro = |label: &str, bytes: &[u8]| {
         ctx.device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -642,85 +777,228 @@ fn build_m2p(
                 usage: wgpu::BufferUsages::STORAGE,
             })
     };
-    let wg_total = (n as u32).div_ceil(64).max(1);
-    let (dispatch_x, dispatch_y) = dispatch_2d(wg_total, ctx.max_wg_x);
-    let dispatch_x_threads = dispatch_x * 64;
-    let params = M2pParams {
-        target_count: n as u32,
-        dispatch_x_threads,
-        least_grid: 0,
-        _pad: 0,
-    };
-    let params_buf = ctx
-        .device
-        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("m2p-params"),
-            contents: bytemuck::bytes_of(&params),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-    let target_pos_buf = init_ro("m2p-tpos", bytemuck::cast_slice(&target_pos));
-    let node_pos_buf = init_ro("m2p-npos", bytemuck::cast_slice(&node_pos));
-    let meta_buf = init_ro("m2p-meta", bytemuck::cast_slice(&grid_meta));
-    let pts_buf = init_ro("m2p-pts", bytemuck::cast_slice(&grid_pts));
-    let ptr_buf = init_ro("m2p-ptr", bytemuck::cast_slice(m2p_ptr));
-    let list_buf = init_ro("m2p-list", bytemuck::cast_slice(&packed_list));
+    let node_pos_buf = init_ro("far-npos", bytemuck::cast_slice(&node_pos));
+    let meta_buf = init_ro("far-meta", bytemuck::cast_slice(&grid_meta));
+    let pts_buf = init_ro("far-pts", bytemuck::cast_slice(&grid_pts));
     let moments_buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("m2p-moments"),
-        size: ((all_pts as u64) * 32).max(32),
+        label: Some("far-moments"),
+        size: mom_bytes,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let bind_group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("m2p-bg"),
-        layout: &ctx.m2p_layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: params_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: target_pos_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: node_pos_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: meta_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 4,
-                resource: pts_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 5,
-                resource: ptr_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 6,
-                resource: list_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 7,
-                resource: moments_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 8,
-                resource: out_buf.as_entire_binding(),
-            },
-        ],
-    });
-    Some(GpuM2p {
-        params_buf,
+
+    // Optional M2P bind group.
+    let m2p = if !m2p_list.is_empty() {
+        let packed_list: Vec<u32> = m2p_list
+            .iter()
+            .map(|&(node, g)| (node << 2) | u32::from(g))
+            .collect();
+        let need =
+            (n as u64) * 32 + (m2p_ptr.len() as u64) * 4 + (packed_list.len() as u64) * 4 + 16;
+        if need <= *budget && (packed_list.len() as u64) * 4 <= ctx.max_binding {
+            *budget -= need;
+            let mut target_pos: Vec<[f32; 8]> = Vec::with_capacity(n);
+            for s in sources {
+                let (x0, x1) = split_hi_lo(s.at[0]);
+                let (y0, y1) = split_hi_lo(s.at[1]);
+                let (z0, z1) = split_hi_lo(s.at[2]);
+                target_pos.push([x0, y0, z0, unit * s.long as f32, x1, y1, z1, 0.0]);
+            }
+            let wg_total = (n as u32).div_ceil(64).max(1);
+            let (dispatch_x, dispatch_y) = dispatch_2d(wg_total, ctx.max_wg_x);
+            let dispatch_x_threads = dispatch_x * 64;
+            let params = M2pParams {
+                target_count: n as u32,
+                dispatch_x_threads,
+                least_grid: 0,
+                _pad: 0,
+            };
+            let params_buf = ctx
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("m2p-params"),
+                    contents: bytemuck::bytes_of(&params),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                });
+            let target_pos_buf = init_ro("m2p-tpos", bytemuck::cast_slice(&target_pos));
+            let ptr_buf = init_ro("m2p-ptr", bytemuck::cast_slice(m2p_ptr));
+            let list_buf = init_ro("m2p-list", bytemuck::cast_slice(&packed_list));
+            let bind_group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("m2p-bg"),
+                layout: &ctx.m2p_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: params_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: target_pos_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: node_pos_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: meta_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: pts_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: ptr_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: list_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: moments_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: out_buf.as_entire_binding(),
+                    },
+                ],
+            });
+            Some(GpuM2p {
+                params_buf,
+                bind_group,
+                dispatch_x,
+                dispatch_y,
+                dispatch_x_threads,
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    // Optional M2L bind group.
+    let mut active_nodes = Vec::new();
+    let mut m2l_ptr = Vec::with_capacity(nn + 1);
+    let mut m2l_list = Vec::new();
+    m2l_ptr.push(0u32);
+    for (k, list) in m2l_lists.iter().enumerate() {
+        if !list.is_empty() {
+            active_nodes.push(k as u32);
+            for &(s, g) in list {
+                m2l_list.push((s << 2) | u32::from(g));
+            }
+        }
+        m2l_ptr.push(m2l_list.len() as u32);
+    }
+    let m2l = if !active_nodes.is_empty() {
+        let need = (active_nodes.len() as u64) * 4
+            + (m2l_ptr.len() as u64) * 4
+            + (m2l_list.len() as u64) * 4
+            + mom_bytes * 2
+            + 16;
+        if need <= *budget && (m2l_list.len() as u64) * 4 <= ctx.max_binding {
+            *budget -= need;
+            let active_count = active_nodes.len() as u32;
+            let (dispatch_x, dispatch_y) = dispatch_2d(active_count, ctx.max_wg_x);
+            let params = M2lParams {
+                active_count,
+                dispatch_x,
+                least_grid: 0,
+                _pad: 0,
+            };
+            let params_buf = ctx
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("m2l-params"),
+                    contents: bytemuck::bytes_of(&params),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                });
+            let active_buf = init_ro("m2l-active", bytemuck::cast_slice(&active_nodes));
+            let ptr_buf = init_ro("m2l-ptr", bytemuck::cast_slice(&m2l_ptr));
+            let list_buf = init_ro("m2l-list", bytemuck::cast_slice(&m2l_list));
+            let locals_buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("m2l-locals"),
+                size: mom_bytes,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
+            let locals_readback = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("m2l-readback"),
+                size: mom_bytes,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let bind_group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("m2l-bg"),
+                layout: &ctx.m2l_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: params_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: active_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: node_pos_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: meta_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: pts_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: ptr_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: list_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: moments_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: locals_buf.as_entire_binding(),
+                    },
+                ],
+            });
+            Some(GpuM2l {
+                params_buf,
+                locals_buf,
+                locals_readback,
+                bind_group,
+                active_count,
+                dispatch_x,
+                dispatch_y,
+                grid_offsets,
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if m2p.is_none() && m2l.is_none() {
+        return None;
+    }
+    Some(GpuFar {
         moments_buf,
-        bind_group,
         grid2_pts,
         all_pts,
-        dispatch_x,
-        dispatch_y,
-        dispatch_x_threads,
+        m2p,
+        m2l,
     })
 }
 

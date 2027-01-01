@@ -421,7 +421,16 @@ impl Along {
         };
         let unit = (MU0 / (4.0 * std::f64::consts::PI)) as f32;
         let gpu = gpu_ctx.and_then(|ctx| {
-            GpuAxis::new(ctx, &sources, &nodes, &near, (&m2p_ptr, &m2p), unit, gpu_budget)
+            GpuAxis::new(
+                ctx,
+                &sources,
+                &nodes,
+                &near,
+                (&m2p_ptr, &m2p),
+                &m2l,
+                unit,
+                gpu_budget,
+            )
         });
         Ok(Self {
             sources,
@@ -470,20 +479,27 @@ impl Along {
         use_gpu: bool,
     ) -> Vec<[[f32; Q]; 2]> {
         let moments = self.upward(own, least, threads);
-        let locals = self.m2l_and_downward(&moments, least, threads);
         let unit = (MU0 / (4.0 * std::f64::consts::PI)) as f32;
         if use_gpu
             && (Q == 4 || Q == 8)
             && let Some(gpu) = &self.gpu
-            && let Some(mut out) = gpu.eval(own, &moments, &self.nodes, &self.near, least)
+            && let Some(mut gpu_out) = gpu.eval(own, &moments, &self.nodes, &self.near, least)
         {
+            let locals = if gpu.has_m2l()
+                && let (Some(raw), Some(offsets)) = (&gpu_out.m2l_locals, gpu.m2l_offsets())
+            {
+                self.downward_from_raw(raw, offsets, least, threads)
+            } else {
+                self.m2l_and_downward(&moments, least, threads)
+            };
             self.add_post_gpu(
-                &mut out,
+                &mut gpu_out.targets,
                 (&moments, &locals),
                 (least, unit, !gpu.has_m2p(), threads),
             );
-            return out;
+            return gpu_out.targets;
         }
+        let locals = self.m2l_and_downward(&moments, least, threads);
         let every: Vec<usize> = (0..self.sources.len()).collect();
         let chunks: Vec<&[usize]> = every.chunks(RUN).collect();
         let parts = par_map_items(&chunks, threads, &|some| {
@@ -492,6 +508,45 @@ impl Along {
                 .collect::<Vec<_>>()
         });
         parts.into_iter().flatten().collect()
+    }
+
+    /// Refines GPU-computed M2L grids onto each node's grid 0 and runs
+    /// top-down L2L to all leaves.
+    fn downward_from_raw<const Q: usize>(
+        &self,
+        raw: &[[f32; Q]],
+        offsets: &[[(usize, usize); 3]],
+        least: u8,
+        threads: usize,
+    ) -> Vec<Vec<[f32; Q]>> {
+        let ids: Vec<usize> = (0..self.nodes.len()).collect();
+        let chunks: Vec<&[usize]> = ids.chunks(32).collect();
+        let built = par_map_items(&chunks, threads, &|some| {
+            some.iter()
+                .map(|&k| {
+                    if self.m2l[k].is_empty() {
+                        return Vec::new();
+                    }
+                    let node = &self.nodes[k];
+                    let mut l0 = if least == 0 {
+                        let (off, len) = offsets[k][0];
+                        raw[off..off + len].to_vec()
+                    } else {
+                        vec![[0.0f32; Q]; node.grids[0].count()]
+                    };
+                    if least <= 1 {
+                        let (off, len) = offsets[k][1];
+                        node.coarsen[0].adjoint(&raw[off..off + len], &mut l0);
+                    }
+                    let (off, len) = offsets[k][2];
+                    node.coarsen[1].adjoint(&raw[off..off + len], &mut l0);
+                    l0
+                })
+                .collect::<Vec<_>>()
+        });
+        let mut locals: Vec<Vec<[f32; Q]>> = built.into_iter().flatten().collect();
+        self.downward_l2l(&mut locals, threads);
+        locals
     }
 
     /// Adds L2P (and CPU M2P if M2P did not fit on GPU) onto the GPU result.
@@ -696,6 +751,11 @@ impl Along {
                 .collect::<Vec<_>>()
         });
         let mut locals: Vec<Vec<[f32; Q]>> = built.into_iter().flatten().collect();
+        self.downward_l2l(&mut locals, threads);
+        locals
+    }
+
+    fn downward_l2l<const Q: usize>(&self, locals: &mut [Vec<[f32; Q]>], threads: usize) {
         for level in &self.levels {
             let chunks: Vec<&[usize]> = level.chunks(16).collect();
             let updates = par_map_items(&chunks, threads, &|some| {
@@ -731,7 +791,6 @@ impl Along {
                 }
             }
         }
-        locals
     }
 
     fn m2l_node<const Q: usize>(

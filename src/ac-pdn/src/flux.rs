@@ -450,14 +450,16 @@ pub(super) fn pair(
         return Ok((unit / r, -unit * up / (r * r * r)));
     }
     if r > BESIDE * size {
-        let all = || {
-            s.few
-                .iter()
-                .flat_map(|a| o.few.iter().map(|b| away(*a, *b)))
-        };
-        let m = all().map(f64::recip).sum::<f64>() / 16.0;
-        let g = all().map(|r| (r * r * r).recip()).sum::<f64>() / 16.0;
-        return Ok((unit * m, -unit * up * g));
+        let mut m = 0.0;
+        let mut g = 0.0;
+        for a in &s.few {
+            for b in &o.few {
+                let inv = away(*a, *b).recip();
+                m += inv;
+                g += inv * inv * inv;
+            }
+        }
+        return Ok((unit * m / 16.0, -unit * up * g / 16.0));
     }
     let (Some(a), Some(b)) = (&elements[s.name as usize], &elements[o.name as usize]) else {
         return Ok((0.0, 0.0));
@@ -557,7 +559,8 @@ mod tests {
                     .sum::<f64>()
                     / g.len() as f64;
                 let c = a.centre();
-                let end = |s: f64| [0, 1, 2].map(|k| if k == 2 { z } else { c[k] + s * a.extent(k) });
+                let end =
+                    |s: f64| [0, 1, 2].map(|k| if k == 2 { z } else { c[k] + s * a.extent(k) });
                 Bar::new(end(-0.5), end(0.5), a.axis())
                     .ok()
                     .map(Element::from)
