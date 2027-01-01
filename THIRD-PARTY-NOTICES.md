@@ -9,6 +9,7 @@ elsewhere, and under which licence:
 |---|---|---|---|
 | 22 test boards with measured temperatures, and `boards.json` | `fixtures/measured/{an1520,an50019,lm1117}_*` | [KiTherm](https://github.com/samerps/KiTherm), `case_studies/`; changed as `fixtures/measured/README.md` says | GPL-3.0-or-later |
 | Six test boards and their warm-up curves | `fixtures/measured/d2pak_*`, `warm_up.json` | K. Górecki, K. Posobkiewicz, Electronics 2023, 12, 4116, <https://www.mdpi.com/2079-9292/12/19/4116>; drawn anew from its figures | CC BY 4.0 |
+| Pictures of four open-hardware boards with simulation results drawn on their copper | `docs/showcase/images/` | [artix-dc-scm](https://github.com/antmicro/artix-dc-scm) (Antmicro), [nova-ax16-20l-pcb](https://github.com/seteiro/nova-ax16-20l-pcb) (seteiro), [hackrf-pro](https://github.com/greatscottgadgets/hackrf-pro) and [cynthion-hardware](https://github.com/greatscottgadgets/cynthion-hardware) (Great Scott Gadgets) | Apache-2.0; CERN-OHL-S-2.0; CERN-OHL-P-2.0 |
 | Rust standard | `docs/design/rust-standard.html` | wn-dev-std 2026.10.8, Copyright (c) 2026 Wavenumber | MIT |
 
 ## Linked into the engines
