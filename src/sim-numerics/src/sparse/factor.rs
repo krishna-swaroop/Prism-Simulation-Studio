@@ -50,7 +50,7 @@ impl SymbolicAnalysis {
     /// # Errors
     /// [`SparseError::Backend`].
     pub fn new(pattern: Arc<SymPattern>, weak: &[usize]) -> Result<Self, SparseError> {
-        let mut settings = Settings::default().with_ordering(OrderingMethod::Amf);
+        let mut settings = Settings::default().with_ordering(OrderingMethod::Auto);
         settings.serial = true;
         let mut template = CscMatrix {
             n: pattern.n(),
@@ -82,15 +82,10 @@ impl SymbolicAnalysis {
     }
 
     /// Lets a factorisation and its solves use the threads lent to them
-    /// ([`Pool`]): parts of the elimination tree side by side, each on one
-    /// thread, so the digits stay the same.
+    /// ([`Pool`]), including parallel supernode updates and triangular sweeps.
     #[must_use]
     pub fn on_lent_threads(mut self) -> Self {
         self.settings.serial = false;
-        let kernels = &mut self.settings.tuning.kernels;
-        kernels.par_gemm = usize::MAX;
-        kernels.par_cdiv = usize::MAX;
-        kernels.fork_min_flops = usize::MAX;
         self
     }
 
