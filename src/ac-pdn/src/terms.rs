@@ -37,8 +37,13 @@ impl Index {
         let col = slot
             .iter()
             .map(|&s| {
-                while cp[j + 1] <= s as usize {
-                    j += 1;
+                let s = s as usize;
+                if cp[j + 1] <= s {
+                    if j + 2 < cp.len() && cp[j + 2] > s {
+                        j += 1;
+                    } else {
+                        j += cp[j + 1..].partition_point(|&p| p <= s);
+                    }
                 }
                 j as u32
             })

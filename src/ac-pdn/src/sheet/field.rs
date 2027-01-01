@@ -62,25 +62,60 @@ impl Side {
 const REACH: f64 = 2.5;
 
 /// [`Side::smooth`] of a cavity of height 1 on the same plane or `across` it,
-/// from a table of what is left without `ln x`.
-fn cavity(x: f64, across: bool) -> f64 {
-    const STEP: f64 = 0.002;
-    const END: usize = 2500;
-    static TABLES: OnceLock<[Vec<f64>; 2]> = OnceLock::new();
-    let t = &TABLES.get_or_init(|| {
-        [false, true].map(|across| {
-            let at = |i: usize| (i as f64 * STEP).max(1e-6);
+/// and its radial derivative, from tables of what is left without `ln x`.
+struct CavityTables {
+    val: [Vec<f64>; 2],
+    der: [Vec<f64>; 2],
+}
+
+const CAVITY_STEP: f64 = 0.002;
+const CAVITY_END: usize = 2500;
+
+fn cavity_tables() -> &'static CavityTables {
+    static TABLES: OnceLock<CavityTables> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        let val = [false, true].map(|across| {
+            let at = |i: usize| (i as f64 * CAVITY_STEP).max(1e-6);
             let one = |i: usize| cavity_series(at(i), across) - at(i).ln();
-            (0..=END).map(one).collect()
-        })
-    })[usize::from(across)];
-    let k = (x / STEP).floor() as usize;
-    if k >= END {
+            (0..=CAVITY_END).map(one).collect::<Vec<f64>>()
+        });
+        let der = [0, 1].map(|idx| {
+            let t = &val[idx];
+            (0..=CAVITY_END)
+                .map(|k| {
+                    if k == 0 {
+                        (t[1] - t[0]) / CAVITY_STEP
+                    } else if k == CAVITY_END {
+                        (t[CAVITY_END] - t[CAVITY_END - 1]) / CAVITY_STEP
+                    } else {
+                        (t[k + 1] - t[k - 1]) / (2.0 * CAVITY_STEP)
+                    }
+                })
+                .collect::<Vec<f64>>()
+        });
+        CavityTables { val, der }
+    })
+}
+
+fn cavity(x: f64, across: bool) -> f64 {
+    let t = &cavity_tables().val[usize::from(across)];
+    let k = (x / CAVITY_STEP).floor() as usize;
+    if k >= CAVITY_END {
         // the modes have died out
         return if across { 0.0 } else { -1.0 / x };
     }
-    let f = x / STEP - k as f64;
+    let f = x / CAVITY_STEP - k as f64;
     t[k] * (1.0 - f) + t[k + 1] * f + x.ln()
+}
+
+fn cavity_deriv(x: f64, across: bool) -> f64 {
+    let dt = &cavity_tables().der[usize::from(across)];
+    let k = (x / CAVITY_STEP).floor() as usize;
+    if k >= CAVITY_END {
+        return if across { 0.0 } else { 1.0 / (x * x) };
+    }
+    let f = x / CAVITY_STEP - k as f64;
+    dt[k] * (1.0 - f) + dt[k + 1] * f + 1.0 / x
 }
 
 fn cavity_series(x: f64, across: bool) -> f64 {
@@ -209,18 +244,18 @@ impl Cell {
             return own;
         };
         // the table's part, by one point from afar and three near by
-        let step = 0.01 * h;
-        let mut one = |p: Pt| {
+        let min_d = 0.02 * h;
+        let inv_h2 = 1.0 / (h * h);
+        let one = |p: Pt| {
             let r = sub(x, p);
-            let d = r[0].hypot(r[1]).max(2.0 * step);
-            let f = |d: f64| cavity(d / h, over) / h;
-            let k = (f(d + step) - f(d - step)) / (2.0 * step * d);
+            let d = r[0].hypot(r[1]).max(min_d);
+            let k = cavity_deriv(d / h, over) * inv_h2 / d;
             r.map(|v| v * k)
         };
         let more = if d > FAR * self.size {
             one(self.centre)
         } else {
-            let g = self.at.map(&mut one);
+            let g = self.at.map(one);
             [0, 1].map(|k| (g[0][k] + g[1][k] + g[2][k]) / 3.0)
         };
         [own[0] + more[0], own[1] + more[1]]

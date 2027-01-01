@@ -336,6 +336,9 @@ fn row_at(i: usize, first: usize) -> usize {
 
 /// Entries of a term one thread takes at a time.
 const RUN: usize = 100_000;
+/// Terms shorter than this are accumulated directly by weight family without
+/// per-term dense buffers.
+const TINY_TERM: usize = 512;
 
 impl Small {
     /// `before` is the operator on what the space was: only its new
@@ -347,9 +350,21 @@ impl Small {
             None => vec![0; space.kinds.len()],
         };
         let mut runs: Vec<(usize, usize, usize)> = Vec::new();
+        let mut tiny_by_family: std::collections::BTreeMap<(usize, usize), Vec<usize>> =
+            std::collections::BTreeMap::new();
         for (t, term) in op.terms().iter().enumerate() {
             let n = term.1.len();
-            runs.extend((0..n.div_ceil(RUN)).map(|k| (t, k * RUN, ((k + 1) * RUN).min(n))));
+            if n == 0 {
+                continue;
+            }
+            if n < TINY_TERM {
+                let r = &weights.of[t].0;
+                if r.start < r.end {
+                    tiny_by_family.entry((r.start, r.end)).or_default().push(t);
+                }
+            } else {
+                runs.extend((0..n.div_ceil(RUN)).map(|k| (t, k * RUN, ((k + 1) * RUN).min(n))));
+            }
         }
         // columns of the result are the new directions, one after another
         let mut start = Vec::new();
@@ -469,6 +484,62 @@ impl Small {
                 &shares,
                 op.threads(),
             );
+        }
+        // Accumulate tiny terms directly by weight family without per-term buffers.
+        for ((from, to), terms) in tiny_by_family {
+            let nf = to - from;
+            let chunks: Vec<&[usize]> = terms.chunks(2048).collect();
+            let parts = par_map_items(&chunks, op.threads(), &|some| {
+                let mut acc = vec![0.0; long * nf];
+                for &t in *some {
+                    let share = &weights.of[t].1;
+                    for (_, i, j, v) in op.terms()[t].1.entries() {
+                        let vs = if i == j { 0.5 * v } else { v };
+                        let (ki, _, ri) = rows.of(i);
+                        let (kj, _, rj) = rows.of(j);
+                        let (pi_all, pj_all) = (&place[ki], &place[kj]);
+                        for (ca, &va) in ri[old[ki]..].iter().enumerate() {
+                            let pa = pi_all[old[ki] + ca];
+                            let row_off = row_at(pa, first);
+                            let s_va = vs * va;
+                            for (db, &vb) in rj.iter().enumerate() {
+                                let pb = pj_all[db];
+                                if pb <= pa {
+                                    let val = s_va * vb;
+                                    let base = (row_off + pb) * nf;
+                                    for (dst, &sh) in acc[base..base + nf].iter_mut().zip(share) {
+                                        *dst += val * sh;
+                                    }
+                                }
+                            }
+                        }
+                        for (cb, &vb) in rj[old[kj]..].iter().enumerate() {
+                            let pb = pj_all[old[kj] + cb];
+                            let row_off = row_at(pb, first);
+                            let s_vb = vs * vb;
+                            for (da, &va) in ri.iter().enumerate() {
+                                let pa = pi_all[da];
+                                if pa <= pb {
+                                    let val = s_vb * va;
+                                    let base = (row_off + pa) * nf;
+                                    for (dst, &sh) in acc[base..base + nf].iter_mut().zip(share) {
+                                        *dst += val * sh;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                acc
+            });
+            for part in parts {
+                for r in 0..long {
+                    let base = r * nf;
+                    for q in 0..nf {
+                        new[(r, from + q)] += part[base + q];
+                    }
+                }
+            }
         }
         before.push(new);
         let mut ports = Mat::zeros(m, op.ports().len());

@@ -29,11 +29,13 @@ pub(super) struct Joint {
 }
 
 /// A shape's own current on one side: which cells are felt, whether across the
-/// cavity, and in which sense.
+/// cavity, and in which sense, indexed by a spatial grid for fast lookup.
 struct Felt {
     side: Side,
     cells: Vec<(usize, bool, f64)>,
     flux: Mat<f64>,
+    bin: f64,
+    grid: HashMap<(i64, i64), Vec<usize>>,
 }
 
 impl System<'_> {
@@ -83,11 +85,11 @@ impl System<'_> {
                     let mine = from.iter().filter(move |f| f.0 == at);
                     mine.map(move |f| (m, f.1, f.2))
                 };
-                let cells: Vec<_> = (0..cells.len()).flat_map(here).collect();
-                let flux = Mat::from_fn(cells.len(), r, |m, i| {
-                    cells[m].2 / std::f64::consts::TAU * flux[cells[m].0][i]
+                let felt_cells: Vec<_> = (0..cells.len()).flat_map(here).collect();
+                let flux = Mat::from_fn(felt_cells.len(), r, |m, i| {
+                    felt_cells[m].2 / std::f64::consts::TAU * flux[felt_cells[m].0][i]
                 });
-                Felt { side, cells, flux }
+                Felt::new(side, felt_cells, flux, cells)
             });
             if felt.iter().all(|f| f.cells.is_empty()) {
                 continue;
@@ -95,10 +97,7 @@ impl System<'_> {
             let mut around: Vec<(usize, Cell)> = places
                 .into_iter()
                 .map(|t| (t, Cell::new(self.plan.corners(t))))
-                .filter(|(_, c)| {
-                    felt.iter()
-                        .any(|f| f.cells.iter().any(|m| f.near(c, &cells[m.0])))
-                })
+                .filter(|(_, c)| felt.iter().any(|f| f.any_near(c, cells)))
                 .collect();
             around.sort_by_key(|(_, c)| c.centre.map(|x| (x / PATCH).floor() as i64));
             let one =
@@ -178,9 +177,7 @@ impl System<'_> {
             }
         }
         let own = felt.each_ref().map(|f| {
-            let near: Vec<usize> = (0..f.cells.len())
-                .filter(|&m| some.iter().any(|(_, c)| f.near(c, &cells[f.cells[m].0])))
-                .collect();
+            let near = f.near_chunk(some, cells);
             let mut own = Mat::<f64>::zeros(2 * rows[0].len(), r);
             if near.is_empty() {
                 return own;
@@ -230,7 +227,85 @@ impl System<'_> {
 }
 
 impl Felt {
+    fn new(
+        side: Side,
+        felt_cells: Vec<(usize, bool, f64)>,
+        flux: Mat<f64>,
+        cells: &[Cell],
+    ) -> Self {
+        let max_size = felt_cells
+            .iter()
+            .map(|m| cells[m.0].size)
+            .fold(0.0, f64::max);
+        let bin = (side.reach() + max_size).max(1e-6);
+        let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+        for (idx, m) in felt_cells.iter().enumerate() {
+            let c = cells[m.0].centre;
+            let key = ((c[0] / bin).floor() as i64, (c[1] / bin).floor() as i64);
+            grid.entry(key).or_default().push(idx);
+        }
+        Self {
+            side,
+            cells: felt_cells,
+            flux,
+            bin,
+            grid,
+        }
+    }
+
     fn near(&self, here: &Cell, cell: &Cell) -> bool {
         dist(cell.centre, here.centre) < self.side.reach() + cell.size
+    }
+
+    fn any_near(&self, here: &Cell, cells: &[Cell]) -> bool {
+        if self.cells.is_empty() {
+            return false;
+        }
+        let ix = (here.centre[0] / self.bin).floor() as i64;
+        let iy = (here.centre[1] / self.bin).floor() as i64;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                if let Some(list) = self.grid.get(&(ix + dx, iy + dy))
+                    && list
+                        .iter()
+                        .any(|&idx| self.near(here, &cells[self.cells[idx].0]))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn near_chunk(&self, some: &[(usize, Cell)], cells: &[Cell]) -> Vec<usize> {
+        if self.cells.is_empty() || some.is_empty() {
+            return Vec::new();
+        }
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for (_, c) in some {
+            for k in 0..2 {
+                lo[k] = lo[k].min(c.centre[k]);
+                hi[k] = hi[k].max(c.centre[k]);
+            }
+        }
+        let ix0 = ((lo[0] - self.bin) / self.bin).floor() as i64;
+        let iy0 = ((lo[1] - self.bin) / self.bin).floor() as i64;
+        let ix1 = ((hi[0] + self.bin) / self.bin).floor() as i64;
+        let iy1 = ((hi[1] + self.bin) / self.bin).floor() as i64;
+        let mut out = Vec::new();
+        for ix in ix0..=ix1 {
+            for iy in iy0..=iy1 {
+                if let Some(list) = self.grid.get(&(ix, iy)) {
+                    for &idx in list {
+                        let cell = &cells[self.cells[idx].0];
+                        if some.iter().any(|(_, c)| self.near(c, cell)) {
+                            out.push(idx);
+                        }
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out
     }
 }
