@@ -5,6 +5,10 @@ impedance of the power rails, decoupling, droop, converter hot loops and board
 temperature. They run on their own from the command line, and behind the
 Simulation Studio of [KiCAD Prism](https://github.com/krishna-swaroop/KiCAD-Prism).
 
+[![Four public KiCad boards: ground current on three, temperature on one](docs/showcase/images/overview.png)](docs/showcase/README.md)
+
+[Example results, accuracy and solve times](docs/showcase/README.md)
+
 | Question | Analysis | Checked against |
 |---|---|---|
 | How much voltage is lost, where, and which vias and necks carry it? | `dc-drop` | Closed forms, boards worked by hand |
@@ -18,6 +22,54 @@ Impedance, droop and loop inductance have not been compared with a measured
 board yet, and some rules of the impedance model are empirical
 ([what each step stands for](docs/research/ac-cell-modelling.md)). Every result
 says which values it assumed because the board or the setup did not give them.
+
+## Usage
+
+**Command line.** `prism-bundle` turns a KiCad project into one file, and
+`sim-worker` solves it. Both are plain command-line programs: JSON in, JSON and
+field data out, no server and no account. They fit in a script, in CI or behind
+another tool.
+
+**KiCAD Prism.** Simulation Studio is a tab in
+[KiCAD Prism](https://github.com/krishna-swaroop/KiCAD-Prism). You set up the
+power tree in the browser, run an analysis, and see the result on the 3D board.
+It is off by default: set `PRISM_SIM_STUDIO_ENABLED=true`. Prism downloads a
+pinned release of these engines, so it can be behind `main`.
+
+## Quick start
+
+This solves one of the hand-calculated boards from this repository, a 20 mm
+track carrying 1 A, with the released engines. Builds exist for `macos-arm64`,
+`linux-x64` and `linux-arm64`.
+
+```sh
+git clone https://github.com/krishna-swaroop/Prism-Simulation-Studio
+cd Prism-Simulation-Studio
+V=v0.5.1; P=macos-arm64
+curl -LO https://github.com/krishna-swaroop/Prism-Simulation-Studio/releases/download/$V/prism-sim-$V-$P.tar.gz
+tar xzf prism-sim-$V-$P.tar.gz
+BIN=$PWD/prism-sim-$V-$P/bin
+
+mkdir -p demo/input
+cp fixtures/handcalc/track-straight/setup.json demo/input/
+$BIN/prism-bundle build fixtures/handcalc/track-straight/track-straight.kicad_pro -o demo/input/board.prism
+
+cd demo
+python3 - <<'EOF'
+import hashlib, json
+ref = lambda p: {"path": p, "sha256": hashlib.sha256(open(p, "rb").read()).hexdigest()}
+job = {"schema": "prism.sim.job", "version": "a0", "job_id": "demo",
+       "engine": {"id": "dc-drop-grid"}, "analysis_id": "dc",
+       "bundle": ref("input/board.prism"), "setup": ref("input/setup.json")}
+json.dump(job, open("job.json", "w"), indent=1)
+EOF
+$BIN/sim-worker run job.json
+python3 -c "import json; print(json.load(open('out/result.json'))['summary']['loads'][0]['max_drop_v'])"
+```
+
+It prints a drop of 39.41 mV (0.0394 V), as Ohm's law gives by hand. For your
+own board, install KiCad so that `prism-bundle` can refill the zones, and write
+a setup file with its sources, loads and currents.
 
 ## How it fits together
 
