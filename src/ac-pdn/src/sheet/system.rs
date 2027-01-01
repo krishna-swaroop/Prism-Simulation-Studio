@@ -737,10 +737,11 @@ impl<'a> System<'a> {
         tell("series");
         self.capacitance(&mut raw);
         tell("shunt");
-        let mut flux = Vec::new();
+        let mut flux = [Vec::new(), Vec::new()];
         for g in self.groups.iter().filter(|g| self.sparse(g)) {
             self.flux(g, &mut flux);
         }
+        let [flux, far] = flux;
         raw.insert(Weight::Flux, flux);
         tell("flux");
         let alone: Vec<&Group> = self.groups.iter().filter(|g| !self.sparse(g)).collect();
@@ -836,6 +837,9 @@ impl<'a> System<'a> {
         beyond.values_mut().for_each(|e| *e += n as u32);
         told.iter_mut().for_each(|t| t.edges += n);
         terms.extend(self.through(n + beyond.len(), &beyond)?);
+        if !far.is_empty() {
+            terms.push((Weight::Flux, term(n, &far, self.threads)?));
+        }
         tell("terms");
         Ok(Operator {
             system: self,
@@ -896,14 +900,7 @@ impl<'a> System<'a> {
             .into_iter()
             .map(|(w, all)| (w, all.into_iter().map(|((i, j), v)| (i, j, v)).collect()))
             .collect();
-        let one = |(w, v): &(Weight, Vec<(u32, u32, f64)>)| {
-            let pattern = SymPattern::from_lists(n, &[&v[..]], 1).map_err(text)?;
-            let mut t = TermBuilder::new(Arc::new(pattern));
-            for &(i, j, x) in v {
-                t.add(i as usize, j as usize, x).map_err(text)?;
-            }
-            Ok((*w, t.finish()))
-        };
+        let one = |(w, v): &(Weight, Vec<(u32, u32, f64)>)| Ok((*w, term(n, v, 1)?));
         par_map_items(&raw, self.threads, &one)
             .into_iter()
             .collect()
@@ -932,8 +929,10 @@ impl<'a> System<'a> {
         }
     }
 
-    /// `Cᵀ G C` of a large group, `G` as far as it is felt.
-    fn flux(&self, g: &Group, out: &mut Vec<(u32, u32, f64)>) {
+    /// `Cᵀ G C` of a large group, `G` as far as it is felt: what is close, to be
+    /// factored, and the rest. The first is `G` times a function that goes to
+    /// nothing within a few cells ([`taper`]), which leaves it positive.
+    fn flux(&self, g: &Group, out: &mut [Vec<(u32, u32, f64)>; 2]) {
         let turns: Vec<Vec<(u32, f64)>> = g
             .cells
             .iter()
@@ -988,7 +987,7 @@ impl<'a> System<'a> {
         };
         let all: Vec<usize> = (0..cells.len()).collect();
         let one = |some: &&[usize]| {
-            let mut found: HashMap<(u32, u32), f64> = HashMap::new();
+            let mut found: [HashMap<(u32, u32), f64>; 2] = Default::default();
             for &m in *some {
                 let (l, t) = g.cells[m];
                 let mut others = around(&near, cells[m].centre, short);
@@ -1010,31 +1009,36 @@ impl<'a> System<'a> {
                     if v == 0.0 {
                         continue;
                     }
-                    for &(f, a) in &turns[m] {
-                        for &(e, b) in &turns[n] {
-                            let v = v * a * b;
-                            // the pair and its mirror
-                            if m != n {
-                                let v = if f == e { 2.0 * v } else { v };
-                                *found.entry((f.min(e), f.max(e))).or_default() += v;
-                            } else if f <= e {
-                                *found.entry((f, e)).or_default() += v;
+                    let close = taper(d / (CELLS * cells[m].size.max(cells[n].size)));
+                    for (found, part) in found.iter_mut().zip([close, 1.0 - close]) {
+                        if part == 0.0 {
+                            continue;
+                        }
+                        for &(f, a) in &turns[m] {
+                            for &(e, b) in &turns[n] {
+                                let v = part * v * a * b;
+                                // the pair and its mirror
+                                if m != n {
+                                    let v = if f == e { 2.0 * v } else { v };
+                                    *found.entry((f.min(e), f.max(e))).or_default() += v;
+                                } else if f <= e {
+                                    *found.entry((f, e)).or_default() += v;
+                                }
                             }
                         }
                     }
                 }
             }
-            found
-                .into_iter()
-                .map(|((i, j), v)| (i, j, v))
-                .collect::<Vec<_>>()
+            found.map(|found| {
+                let all = found.into_iter().map(|((i, j), v)| (i, j, v));
+                all.collect::<Vec<_>>()
+            })
         };
         let chunks: Vec<&[usize]> = all.chunks(256).collect();
-        out.extend(
-            par_map_items(&chunks, self.threads, &one)
-                .into_iter()
-                .flatten(),
-        );
+        for [close, far] in par_map_items(&chunks, self.threads, &one) {
+            out[0].extend(close);
+            out[1].extend(far);
+        }
     }
 
     /// The shapes a small group's field takes: those that answer the voltages
@@ -1627,6 +1631,27 @@ impl<'a> System<'a> {
     }
 }
 
+/// A term on a pattern of its own.
+fn term(n: usize, all: &[(u32, u32, f64)], threads: usize) -> Result<Term, String> {
+    let pattern = SymPattern::from_lists(n, &[all], threads).map_err(text)?;
+    let mut t = TermBuilder::new(Arc::new(pattern));
+    for &(i, j, x) in all {
+        t.add(i as usize, j as usize, x).map_err(text)?;
+    }
+    Ok(t.finish())
+}
+
+/// How many cells' sizes around a cell its field is factored with others': the
+/// rest is small and smooth, and a few steps of iteration add it.
+const CELLS: f64 = 2.0;
+
+/// From one at no distance to nothing at one, a positive function in the plane
+/// (Wendland): a positive kernel times it stays positive.
+fn taper(d: f64) -> f64 {
+    let left = (1.0 - d).max(0.0);
+    left.powi(4) * (4.0 * d + 1.0)
+}
+
 /// Near the edge of a foil of thickness `t`, where the current far from it is
 /// `C / √d` and flux runs straight through the foil: for a triangle on the
 /// edge, `H` high, by `ln(H/t)`, the mean flux in it over `C / √H`, and what
@@ -2091,10 +2116,12 @@ impl Operator<'_> {
                 .collect(),
             shapes: Vec::new(),
         };
-        let flux = self.terms.iter().find(|t| t.0 == Weight::Flux);
+        let flux: Vec<&Term> = {
+            let all = self.terms.iter().filter(|t| t.0 == Weight::Flux);
+            all.map(|t| &t.1).collect()
+        };
         let groups = self.system.groups.iter().filter(|g| self.system.sparse(g));
         for (g, own) in groups.zip(owns) {
-            let Some((_, flux)) = flux else { continue };
             let mine: std::collections::HashSet<usize> = g
                 .edges
                 .iter()
@@ -2112,7 +2139,8 @@ impl Operator<'_> {
                 on
             };
             let entries: Vec<(usize, usize, f64)> = flux
-                .entries()
+                .iter()
+                .flat_map(|t| t.entries())
                 .filter_map(|(_, i, j, v)| Some((*place.get(&i)?, *place.get(&j)?, v)))
                 .collect();
             let far = columns(place.len(), m, self.threads, &|j, to: &mut [f64]| {
@@ -2274,7 +2302,14 @@ impl Solver<'_> {
         for (p, c) in self.ports.iter().enumerate() {
             c.iter().for_each(|&(i, v)| b[p * n + i] = v);
         }
+        let show = std::env::var_os("TIMES").is_some();
         let one = |f: &f64| {
+            let t0 = std::time::Instant::now();
+            let tell = |what: &str| {
+                if show {
+                    eprintln!("  {f:.2e} Hz {:.2} s {what}", t0.elapsed().as_secs_f64());
+                }
+            };
             let w = std::f64::consts::TAU * f;
             let mut a = SymMatrix::zeros(Arc::clone(&self.op.pattern));
             let values = a.values_mut();
@@ -2284,7 +2319,9 @@ impl Solver<'_> {
                     values[slot] += theta * v;
                 }
             }
+            tell("matrix");
             let factor = Factorization::with_least(&self.symbolic, &a, LEAST).map_err(text)?;
+            tell("factor");
             let seen = |x: &[Complex64]| {
                 let z = |i: usize, j: usize| -> Complex64 {
                     self.ports[i].iter().map(|&(k, v)| v * x[j * n + k]).sum()
@@ -2317,7 +2354,9 @@ impl Solver<'_> {
             // it: what the factor does not have, a foil's two faces, is not
             // small at the lowest frequencies
             let mut x = factor.solve(&left, ports).map_err(text)?;
+            tell("solve");
             let mut of_x = self.op.besides(w, &x, ports);
+            tell("faces");
             left = of_x.iter().map(|v| -v).collect();
             let mut z = seen(&whole(&x));
             let mut way = vec![zero; n * ports];
@@ -2357,6 +2396,7 @@ impl Solver<'_> {
                     return Err(format!("the fields at {f:.1e} Hz do not settle"));
                 }
             }
+            tell("settled");
             let x = whole(&x);
             Ok((z, x))
         };
