@@ -7,7 +7,7 @@ Simulation Studio of [KiCAD Prism](https://github.com/krishna-swaroop/KiCAD-Pris
 
 [![Four public KiCad boards: ground current on three, temperature on one](docs/showcase/images/overview.png)](docs/showcase/README.md)
 
-[See the results on real boards, and how close they are to measurements.](docs/showcase/README.md)
+[Example results, accuracy and solve times](docs/showcase/README.md)
 
 | Question | Analysis | Checked against |
 |---|---|---|
@@ -23,14 +23,14 @@ board yet, and some rules of the impedance model are empirical
 ([what each step stands for](docs/research/ac-cell-modelling.md)). Every result
 says which values it assumed because the board or the setup did not give them.
 
-## Two ways to use it
+## Usage
 
-**On its own.** `prism-bundle` turns a KiCad project into one file, and
+**Command line.** `prism-bundle` turns a KiCad project into one file, and
 `sim-worker` solves it. Both are plain command-line programs: JSON in, JSON and
 field data out, no server and no account. They fit in a script, in CI or behind
 another tool.
 
-**Inside KiCAD Prism.** Simulation Studio is a tab in
+**KiCAD Prism.** Simulation Studio is a tab in
 [KiCAD Prism](https://github.com/krishna-swaroop/KiCAD-Prism). You set up the
 power tree in the browser, run an analysis, and see the result on the 3D board.
 It is off by default: set `PRISM_SIM_STUDIO_ENABLED=true`. Prism downloads a
