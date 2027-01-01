@@ -11,9 +11,11 @@ repository.workspace = true
 [dependencies]
 faer = { version = "0.24.4", default-features = false, features = ["std", "linalg", "rayon"] }
 board-model = { path = "../board-model" }
+bytemuck = { version = "1.25.2", features = ["derive"] }
 dc-grid = { path = "../dc-grid" }
 peec-loop = { path = "../peec-loop" }
 pi-board = { path = "../pi-board" }
+pollster = "1.0.3"
 prism-geometry.workspace = true
 prism-bundle = { path = "../prism-bundle" }
 serde.workspace = true
@@ -23,6 +25,7 @@ libm = "0.2"
 sim-numerics = { path = "../sim-numerics" }
 # Same version mesh-pack pins.
 spade = { version = "=2.15.1", default-features = false, features = ["std"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "vulkan", "metal"] }
 
 [lints]
 workspace = true

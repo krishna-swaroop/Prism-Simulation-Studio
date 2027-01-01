@@ -6,6 +6,7 @@
 //! the near-pair list never expands beyond the direct neighborhood; near pairs
 //! are packed into flat contiguous arrays for cache locality and GPU upload.
 
+use super::gpu::{GpuAxis, GpuContext};
 use super::{APART, POINTS, STEP, Source, away, pair};
 use crate::kernel::cut::par_map_items;
 use crate::policy::MU0;
@@ -290,6 +291,8 @@ pub(super) struct Along {
     m2p: Vec<(u32, u8)>,
     /// Flat near segments and pair values.
     pub near: NearFlat,
+    /// Optional GPU backend for near + M2P evaluation.
+    gpu: Option<GpuAxis>,
 }
 
 impl Along {
@@ -297,6 +300,8 @@ impl Along {
         mut sources: Vec<Source>,
         elements: &[Option<Element>],
         threads: usize,
+        gpu_ctx: Option<&'static GpuContext>,
+        gpu_budget: &mut u64,
     ) -> Result<Self, String> {
         let n = sources.len();
         let mut nodes = Vec::new();
@@ -408,6 +413,16 @@ impl Along {
             Ok(())
         });
         fill_result?;
+        let near = NearFlat {
+            seg_ptr,
+            pair_ptr,
+            segs,
+            pairs,
+        };
+        let unit = (MU0 / (4.0 * std::f64::consts::PI)) as f32;
+        let gpu = gpu_ctx.and_then(|ctx| {
+            GpuAxis::new(ctx, &sources, &nodes, &near, (&m2p_ptr, &m2p), unit, gpu_budget)
+        });
         Ok(Self {
             sources,
             nodes,
@@ -419,13 +434,13 @@ impl Along {
             m2l,
             m2p_ptr,
             m2p,
-            near: NearFlat {
-                seg_ptr,
-                pair_ptr,
-                segs,
-                pairs,
-            },
+            near,
+            gpu,
         })
+    }
+
+    pub(super) fn uses_gpu(&self) -> bool {
+        self.gpu.is_some()
     }
 
     /// Near neighbors of source `i`: `(name, m, g)`.
@@ -452,10 +467,23 @@ impl Along {
         own: &[[[f32; Q]; 2]],
         least: u8,
         threads: usize,
+        use_gpu: bool,
     ) -> Vec<[[f32; Q]; 2]> {
         let moments = self.upward(own, least, threads);
         let locals = self.m2l_and_downward(&moments, least, threads);
         let unit = (MU0 / (4.0 * std::f64::consts::PI)) as f32;
+        if use_gpu
+            && (Q == 4 || Q == 8)
+            && let Some(gpu) = &self.gpu
+            && let Some(mut out) = gpu.eval(own, &moments, &self.nodes, &self.near, least)
+        {
+            self.add_post_gpu(
+                &mut out,
+                (&moments, &locals),
+                (least, unit, !gpu.has_m2p(), threads),
+            );
+            return out;
+        }
         let every: Vec<usize> = (0..self.sources.len()).collect();
         let chunks: Vec<&[usize]> = every.chunks(RUN).collect();
         let parts = par_map_items(&chunks, threads, &|some| {
@@ -464,6 +492,95 @@ impl Along {
                 .collect::<Vec<_>>()
         });
         parts.into_iter().flatten().collect()
+    }
+
+    /// Adds L2P (and CPU M2P if M2P did not fit on GPU) onto the GPU result.
+    fn add_post_gpu<const Q: usize>(
+        &self,
+        out: &mut [[[f32; Q]; 2]],
+        (moments, locals): (&[[Vec<[f32; Q]>; 3]], &[Vec<[f32; Q]>]),
+        (least, unit, need_m2p, threads): (u8, f32, bool, usize),
+    ) {
+        let n = self.sources.len();
+        let every: Vec<usize> = (0..n).collect();
+        let chunks: Vec<&[usize]> = every.chunks(RUN).collect();
+        let deltas = par_map_items(&chunks, threads, &|some| {
+            some.iter()
+                .map(|&i| self.eval_far_target(i, moments, locals, least, unit, need_m2p))
+                .collect::<Vec<_>>()
+        });
+        for (dst, [df, dg]) in out.iter_mut().zip(deltas.into_iter().flatten()) {
+            for c in 0..Q {
+                dst[0][c] += df[c];
+                dst[1][c] += dg[c];
+            }
+        }
+    }
+
+    fn eval_far_target<const Q: usize>(
+        &self,
+        i: usize,
+        moments: &[[Vec<[f32; Q]>; 3]],
+        locals: &[Vec<[f32; Q]>],
+        least: u8,
+        unit: f32,
+        need_m2p: bool,
+    ) -> [[f32; Q]; 2] {
+        let (mut flux, mut slope) = ([0.0f32; Q], [0.0f32; Q]);
+        let u = unit * self.longs[i];
+        if need_m2p {
+            let s = &self.sources[i];
+            let m0 = self.m2p_ptr[i] as usize;
+            let m1 = self.m2p_ptr[i + 1] as usize;
+            let (mut w_buf, mut g_buf) = ([0.0f32; MOST], [0.0f32; MOST]);
+            for &(k, raw_grid) in &self.m2p[m0..m1] {
+                let grid = raw_grid.max(least) as usize;
+                let node = &self.nodes[k as usize];
+                let d = [0, 1, 2].map(|c| (s.at[c] - node.centre[c]) as f32);
+                let from = &moments[k as usize][grid];
+                let n = from.len().min(MOST);
+                let [xs, ys, zs] = node.grids[grid].all.each_ref().map(|v| &v[..n]);
+                for j in 0..n {
+                    let (x, y, z) = (d[0] - xs[j], d[1] - ys[j], d[2] - zs[j]);
+                    let one = (x * x + y * y + z * z).sqrt().recip();
+                    w_buf[j] = u * one;
+                    g_buf[j] = -u * one * one * one * z;
+                }
+                for (m, (&w, &g)) in from.iter().zip(w_buf[..n].iter().zip(&g_buf[..n])) {
+                    for c in 0..Q {
+                        flux[c] += w * m[c];
+                        slope[c] += g * m[c];
+                    }
+                }
+            }
+        }
+        let leaf_node = self.leaves[self.leaf_of[i] as usize];
+        let local = &locals[leaf_node];
+        if !local.is_empty() {
+            let [nx, ny, nz] = self.nodes[leaf_node].grids[0].dims();
+            let pw = &self.p2m[i];
+            let (mut af, mut ag) = ([0.0f32; Q], [0.0f32; Q]);
+            for ix in 0..nx {
+                let wx = pw.wx[ix];
+                for iy in 0..ny {
+                    let wxy = wx * pw.wy[iy];
+                    let base = (ix * ny + iy) * nz;
+                    for iz in 0..nz {
+                        let (cf, cg) = (wxy * pw.wz[iz], wxy * pw.dwz[iz]);
+                        let lv = &local[base + iz];
+                        for c in 0..Q {
+                            af[c] += cf * lv[c];
+                            ag[c] += cg * lv[c];
+                        }
+                    }
+                }
+            }
+            for c in 0..Q {
+                flux[c] += u * af[c];
+                slope[c] += u * ag[c];
+            }
+        }
+        [flux, slope]
     }
 
     /// Upward pass: P2M at leaves, level-parallel M2M up the tree, and

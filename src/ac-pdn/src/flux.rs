@@ -6,10 +6,12 @@
 //! Chebyshev FMM ([`fmm`]).
 
 mod fmm;
+mod gpu;
 
 use crate::kernel::cut::par_map_items;
 use crate::policy::MU0;
 use fmm::Along;
+use gpu::GpuContext;
 use peec_loop::kernel::{Axis, Bar, Element, evaluate};
 
 /// Points of a box along each way that stand for what is in it, by how far
@@ -167,17 +169,17 @@ impl Flux {
     /// `L x` for `q` patterns of current, `x` with an element's side by side.
     #[must_use]
     pub fn times(&self, x: &[f64], q: usize) -> Vec<f64> {
-        self.as_told(x, q, 0)
+        self.as_told(x, q, 0, true)
     }
 
     /// The same within a few percent, for much less work.
     #[must_use]
     pub fn nearly(&self, x: &[f64], q: usize) -> Vec<f64> {
-        self.as_told(x, q, 2)
+        self.as_told(x, q, 2, true)
     }
 
     /// With far boxes' grid no finer than the one of this number.
-    fn as_told(&self, x: &[f64], q: usize, grid: u8) -> Vec<f64> {
+    fn as_told(&self, x: &[f64], q: usize, grid: u8, use_gpu: bool) -> Vec<f64> {
         let nf = self.foils.count;
         let threads = self.foils.threads;
         // per foil its current, and that times its height over the middle
@@ -204,7 +206,7 @@ impl Flux {
         for chunk in sum_chunks {
             sums.extend_from_slice(&chunk);
         }
-        let all = self.foils.times(&sums, q, grid);
+        let all = self.foils.times(&sums, q, grid, use_gpu);
         let ne = self.of.len();
         let elem_ranges: Vec<(usize, usize)> = (0..ne)
             .step_by(4096)
@@ -282,6 +284,15 @@ impl Foils {
     /// # Errors
     /// A pair the kernel cannot take.
     fn new(elements: &[Option<Element>], threads: usize) -> Result<Self, String> {
+        Self::with_gpu(elements, threads, GpuContext::get(), gpu::budget_bytes())
+    }
+
+    fn with_gpu(
+        elements: &[Option<Element>],
+        threads: usize,
+        gpu_ctx: Option<&'static GpuContext>,
+        mut gpu_budget: u64,
+    ) -> Result<Self, String> {
         let mut axes = Vec::new();
         for axis in [Axis::X, Axis::Y, Axis::Z] {
             let of = |(k, e): (usize, &Option<Element>)| source(k, e.as_ref()?, axis);
@@ -289,7 +300,19 @@ impl Foils {
             if sources.is_empty() {
                 continue;
             }
-            axes.push(Along::new(sources, elements, threads)?);
+            axes.push(Along::new(
+                sources,
+                elements,
+                threads,
+                gpu_ctx,
+                &mut gpu_budget,
+            )?);
+        }
+        if std::env::var_os("TIMES").is_some()
+            && let Some(ctx) = gpu_ctx
+            && axes.iter().any(Along::uses_gpu)
+        {
+            eprintln!("  flux gpu: {}", ctx.adapter_name());
         }
         Ok(Self {
             axes,
@@ -300,15 +323,15 @@ impl Foils {
 
     /// Per foil, for `q` patterns, the flux and then its slope as the foil
     /// rises, from the currents and then the currents times their height.
-    fn times(&self, x: &[f64], q: usize, grid: u8) -> Vec<f64> {
+    fn times(&self, x: &[f64], q: usize, grid: u8, use_gpu: bool) -> Vec<f64> {
         let mut out = vec![0.0; self.count * 2 * q];
         let mut from = 0;
         while from < q {
             let to = (from + 8).min(q);
             if to - from > 4 {
-                self.some::<8>(x, (from..to, q, grid), &mut out);
+                self.some::<8>(x, (from..to, q, grid, use_gpu), &mut out);
             } else {
-                self.some::<4>(x, (from..to, q, grid), &mut out);
+                self.some::<4>(x, (from..to, q, grid, use_gpu), &mut out);
             }
             from = to;
         }
@@ -319,7 +342,7 @@ impl Foils {
     fn some<const Q: usize>(
         &self,
         x: &[f64],
-        (which, q, grid): (std::ops::Range<usize>, usize, u8),
+        (which, q, grid, use_gpu): (std::ops::Range<usize>, usize, u8, bool),
         out: &mut [f64],
     ) {
         for axis in &self.axes {
@@ -332,7 +355,7 @@ impl Foils {
                 to
             };
             let own: Vec<[[f32; Q]; 2]> = axis.sources.iter().map(one).collect();
-            let parts = axis.eval(&own, grid, self.threads);
+            let parts = axis.eval(&own, grid, self.threads, use_gpu);
             for (s, [flux, slope]) in axis.sources.iter().zip(parts) {
                 let to = &mut out[s.name as usize * 2 * q..(s.name as usize + 1) * 2 * q];
                 for (n, k) in which.clone().enumerate() {
@@ -501,6 +524,64 @@ mod tests {
                 off = off.max((fast[2 * k + n] - sum).abs());
             }
             assert!(off < 2e-3 * top, "{off:e} of {top:e}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn gpu_and_cpu_give_the_same_product() -> Result<(), String> {
+        let Some(ctx) = GpuContext::probe_for_test() else {
+            return Ok(());
+        };
+        let mut all = Vec::new();
+        for (z, _) in [(0.0, 1.0), (-0.2e-3, -1.0)] {
+            for (k, t) in (0..576).flat_map(|k| [(k, 9e-6), (k, -9e-6)]) {
+                let (i, j, d) = (f64::from(k % 24), f64::from(k / 24), 0.5e-3);
+                let lo = [i * d, (j - 0.5) * d, z + t];
+                let hi = [(i + 1.0) * d, (j + 0.5) * d, z + t];
+                let bar = Bar::new(lo, hi, Axis::X).map_err(|e| e.to_string())?;
+                all.push(Some(bar.into()));
+            }
+        }
+        let mut flux = Flux::new(&all, 2)?;
+        // Force GPU even if AC_PDN_NO_GPU is set in the environment.
+        let means: Vec<Option<Element>> = (0..flux.foils.count)
+            .map(|f| {
+                let g = &all[flux.foil_ptr[f]..flux.foil_ptr[f + 1]];
+                let Some(Element::Bar(a)) = g[0].as_ref() else {
+                    return g[0];
+                };
+                let z = g
+                    .iter()
+                    .map(|e| e.map_or(0.0, |e| middle(&e)[2]))
+                    .sum::<f64>()
+                    / g.len() as f64;
+                let c = a.centre();
+                let end = |s: f64| [0, 1, 2].map(|k| if k == 2 { z } else { c[k] + s * a.extent(k) });
+                Bar::new(end(-0.5), end(0.5), a.axis())
+                    .ok()
+                    .map(Element::from)
+            })
+            .collect();
+        flux.foils = Foils::with_gpu(&means, 2, Some(ctx), gpu::budget_bytes())?;
+        assert!(flux.foils.axes.iter().any(Along::uses_gpu));
+        // Exercise both Q=4 (q=2) and Q=8 (q=6) and both full and coarse grids.
+        for (q, grid) in [(2usize, 0u8), (6, 0), (2, 2), (6, 2)] {
+            let x: Vec<f64> = (0..all.len() * q)
+                .map(|idx| ((idx * 37 + 13) % 97) as f64 / 48.0 - 1.0)
+                .collect();
+            let cpu = flux.as_told(&x, q, grid, false);
+            let gpu = flux.as_told(&x, q, grid, true);
+            let top = cpu.iter().map(|v| v.abs()).fold(0.0, f64::max);
+            let off = cpu
+                .iter()
+                .zip(&gpu)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max);
+            assert!(
+                off < 1e-5 * top,
+                "q={q} grid={grid}: gpu vs cpu off by {off:e} of {top:e}"
+            );
         }
         Ok(())
     }
