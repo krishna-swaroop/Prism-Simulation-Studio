@@ -201,6 +201,7 @@ fn track_model(w: f64, h: f64, t: [f64; 2]) -> Model {
         columns: Vec::new(),
         openings: Vec::new(),
         zones: Vec::new(),
+        tracks: Vec::new(),
         bare: Vec::new(),
     }
 }

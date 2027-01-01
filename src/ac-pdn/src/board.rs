@@ -56,6 +56,9 @@ pub struct Model {
     pub openings: Vec<crate::perforation::Opening>,
     /// The copper from the parts' pads to their chains.
     pub zones: Vec<Zone>,
+    /// Points along the rail's tracks that join barrels: there is no other way
+    /// for its current.
+    pub tracks: Vec<Pt>,
     /// The parts whose pads and barrels above the first plane are left out,
     /// and why.
     pub bare: Vec<(String, String)>,
@@ -268,6 +271,27 @@ fn pieces(c: &Conductor) -> (Vec<Option<usize>>, Vec<bool>) {
     (piece, planes)
 }
 
+/// Points no farther apart than this tell where a track is (m).
+const STEP: f64 = 0.4e-3;
+
+/// Points from one end of a piece of track to the other.
+fn along(s: &Solid) -> Vec<Pt> {
+    let at: Vec<Pt> = s.shape.loops.iter().flatten().map(|c| c.at(0.0)).collect();
+    let Some(&first) = at.first() else {
+        return Vec::new();
+    };
+    let far = |from: Pt| {
+        let all = at.iter().copied();
+        all.max_by(|a, b| dist(from, *a).total_cmp(&dist(from, *b)))
+            .unwrap_or(from)
+    };
+    let a = far(first);
+    let b = far(a);
+    let n = (dist(a, b) / STEP).ceil().max(1.0) as usize;
+    let on = |i: usize| [0, 1].map(|k| a[k] + (b[k] - a[k]) * i as f64 / n as f64);
+    (0..=n).map(on).collect()
+}
+
 /// Takes the pieces of conductor `k` that join two barrels or more for planes;
 /// whether there are any.
 fn join(c: &Conductor, (piece, plane): &mut Pieces, barrels: &[Barrel], k: usize) -> bool {
@@ -461,11 +485,19 @@ fn build(
     let conductors: Vec<Conductor> = m.conductors.iter().map(conductor_of).collect();
     let mut parts: Vec<Pieces> = conductors.iter().map(pieces).collect();
     let mut bars = barrels(&m);
+    let mut tracks = Vec::new();
     if flat.is_some() {
         // a track that joins barrels carries current like a plane does
         for (k, c) in conductors.iter().enumerate() {
+            let fills = parts[k].1.clone();
             if join(c, &mut parts[k], &bars, k) {
                 planes.insert(k);
+            }
+            if m.layers[k].1 == rail {
+                let new = |p: &usize| parts[k].1[*p] && !fills[*p];
+                let mine = c.solids.iter().zip(&parts[k].0);
+                let mine = mine.filter(|(s, p)| s.role == Role::Add && p.as_ref().is_some_and(new));
+                tracks.extend(mine.flat_map(|(s, _)| along(s)));
             }
         }
     }
@@ -600,6 +632,7 @@ fn build(
         columns: Vec::new(),
         openings: Vec::new(),
         zones,
+        tracks,
         bare,
     };
     Ok((model, more))

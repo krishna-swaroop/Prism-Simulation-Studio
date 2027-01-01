@@ -472,6 +472,7 @@ fn solve_sheet(
         let all = chains.iter().flat_map(along);
         sizes.focus.extend(all.map(|p| (p, from)));
     }
+    sizes.focus.extend(m.tracks.iter().map(|&p| (p, 0.0)));
     let local = sheet::plan::Local::new(&sizes);
     let edges = layers.edges(&m.conductors, &local, threads);
     tell("copper edges");
