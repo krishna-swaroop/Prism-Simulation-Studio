@@ -8,8 +8,8 @@
 //! loses less than it would at direct current.
 
 use super::{
-    Cell, Group, Loss, Mat, OUTER, On, PATCH, Pt, Row, Rows, Side, State, System, by_shape,
-    par_map_items, through,
+    Cell, Group, Loss, Mat, OUTER, On, PATCH, Pt, Row, Rows, Side, State, System, at_point, box_of,
+    by_shape, par_map_items, product, through, times,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -25,6 +25,26 @@ pub(super) struct Joint {
     pub meet: [Mat<f64>; 2],
     /// The same with the even one of a voltage.
     pub met: [Rows; 2],
+}
+
+impl Joint {
+    /// Transforms this joint's matrices for shapes mixed by `by`.
+    pub(super) fn turn(&mut self, by: &Mat<f64>, threads: usize) {
+        self.own = times(by, &product(&self.own, by, threads), threads);
+        for m in &mut self.meet {
+            *m = times(by, &product(m, by, threads), threads);
+        }
+        for rows in &mut self.met {
+            if rows.is_empty() {
+                continue;
+            }
+            let (names, from): (Vec<u32>, Vec<Vec<f64>>) = rows.drain().unzip();
+            let from = Mat::from_fn(by.nrows(), from.len(), |i, k| from[k][i]);
+            let to = times(by, &from, threads);
+            let to = to.col_iter().map(|c| c.iter().copied().collect());
+            rows.extend(names.into_iter().zip(to));
+        }
+    }
 }
 
 /// Spatial grid indexing opening cells by their centre for `O(1)` local
@@ -121,7 +141,10 @@ struct Felt {
 }
 
 impl System<'_> {
-    pub(super) fn joint(
+    /// Computes both face losses ([`Loss`] by `(layer, cavity)`) and two-face
+    /// [`Joint`] terms in a single pass over copper triangles so `Cell::slope`
+    /// and `turned * felt` are never evaluated twice.
+    pub(super) fn faces_and_joint(
         &self,
         g: &Group,
         (cells, turns, shapes, name): (
@@ -131,14 +154,16 @@ impl System<'_> {
             &HashMap<On, usize>,
         ),
         threads: usize,
-    ) -> Vec<Joint> {
+    ) -> (Vec<((usize, usize), Loss)>, Vec<Joint>) {
         let (r, nl) = (shapes.ncols(), self.layers.len());
         let flux = through(turns, shapes);
+        let round = self.round(cells);
+        let mut face_losses: BTreeMap<(usize, usize), Loss> = BTreeMap::new();
         // copper by what lies over and under it: the next layer and the height
         type Next = Option<(usize, f64)>;
         let mut places: BTreeMap<(usize, [Option<usize>; 2]), ([Next; 2], Vec<usize>)> =
             BTreeMap::new();
-        for &t in &self.round(cells) {
+        for &t in &round {
             for l in (0..nl).filter(|&l| self.state[l][t] == State::Copper) {
                 let next = [false, true].map(|below| {
                     let c = self.beside(l, t, below).filter(|c| !c.straight)?;
@@ -148,7 +173,7 @@ impl System<'_> {
                 places.entry(key).or_insert((next, Vec::new())).1.push(t);
             }
         }
-        let mut out = Vec::new();
+        let mut joints = Vec::new();
         for ((l, _), (next, places)) in places {
             let felt = [false, true].map(|below| {
                 let sense = if below { 1.0 } else { -1.0 };
@@ -182,15 +207,19 @@ impl System<'_> {
                 .filter(|(_, c)| felt.iter().any(|f| f.any_near(c, cells)))
                 .collect();
             around.sort_by_key(|(_, c)| c.centre.map(|x| (x / PATCH).floor() as i64));
-            let one =
-                |some: &&[(usize, Cell)]| self.some((l, next), some, &felt, (cells, shapes, name));
-            let mut sum: Option<([Mat<f64>; 3], [Rows; 2])> = None;
+            let one = |some: &&[(usize, Cell)]| {
+                self.some_both((l, next), some, &felt, (cells, shapes, name))
+            };
+            let mut sum_j: Option<([Mat<f64>; 3], [Rows; 2])> = None;
+            let mut sum_f = [Loss::new(r), Loss::new(r)];
             let chunks: Vec<&[(usize, Cell)]> = around.chunks(64).collect();
             // a part is as large as the sum: few at a time
             for few in chunks.chunks(2 * threads.max(1)) {
-                for (all, rows) in par_map_items(few, threads, &one) {
-                    let Some((to, to_rows)) = &mut sum else {
-                        sum = Some((all, rows));
+                for ((all, rows), [f0, f1]) in par_map_items(few, threads, &one) {
+                    sum_f[0].add(f0);
+                    sum_f[1].add(f1);
+                    let Some((to, to_rows)) = &mut sum_j else {
+                        sum_j = Some((all, rows));
                         continue;
                     };
                     to.iter_mut().zip(all).for_each(|(a, b)| *a += b);
@@ -202,11 +231,22 @@ impl System<'_> {
                     }
                 }
             }
-            let Some(([own, up, down], met)) = sum else {
+            let [f0, f1] = sum_f;
+            for (k, loss) in [(0usize, f0), (1usize, f1)] {
+                if !felt[k].cells.is_empty() {
+                    let own_c = if k == 1 { l } else { l.max(1) - 1 };
+                    let weight = (l, own_c.min(nl - 2));
+                    face_losses
+                        .entry(weight)
+                        .or_insert_with(|| Loss::new(r))
+                        .add(loss);
+                }
+            }
+            let Some(([own, up, down], met)) = sum_j else {
                 continue;
             };
             let cavity = |below: usize| next[below].map(|_| (l + below).max(1) - 1);
-            out.push(Joint {
+            joints.push(Joint {
                 layer: l,
                 sides: [cavity(0), cavity(1)].map(|c| c.map(|c| c.min(nl - 2))),
                 own,
@@ -214,6 +254,7 @@ impl System<'_> {
                 met,
             });
         }
+        self.missing_faces(g, &round, (cells, shapes, name), threads, &mut face_losses);
         // right at the copper edges the two currents are alike, and run the
         // same way: on the flat faces of [`Self::walls`]' plate `C² [ln(D/t) +
         // ln 4π]` each, so twice that in common
@@ -227,7 +268,7 @@ impl System<'_> {
                 2.0 * (4.0 * std::f64::consts::PI).ln(),
                 &mut both,
             );
-            out.push(Joint {
+            joints.push(Joint {
                 layer: l,
                 sides: [None; 2],
                 own: both * faer::Scale(-0.5),
@@ -235,18 +276,89 @@ impl System<'_> {
                 met: Default::default(),
             });
         }
-        out
+        (face_losses.into_iter().collect(), joints)
     }
 
-    /// On some triangles of a layer: own above with own below, own with the even
-    /// one across, by shape and by voltage.
-    fn some(
+    /// Subtracts the even current's loss where a layer has no copper (missing
+    /// triangles inside the cavity reach of this group's cells).
+    fn missing_faces(
+        &self,
+        g: &Group,
+        round: &[usize],
+        (cells, shapes, name): (&[Cell], &Mat<f64>, &HashMap<On, usize>),
+        threads: usize,
+        face_losses: &mut BTreeMap<(usize, usize), Loss>,
+    ) {
+        let (r, nl) = (shapes.ncols(), self.layers.len());
+        for (l, below) in (0..nl).flat_map(|l| [(l, false), (l, true)]) {
+            let mut within: BTreeMap<usize, (f64, Vec<usize>)> = BTreeMap::new();
+            for &t in round
+                .iter()
+                .filter(|&&t| self.state[l][t] != State::Gone && self.missing[l][t])
+            {
+                if let Some(c) = self.beside(l, t, below).filter(|c| !c.straight) {
+                    let other = if below { c.lower } else { c.upper };
+                    within.entry(other).or_insert((c.h, Vec::new())).1.push(t);
+                }
+            }
+            let own_c = if below { l } else { l.max(1) - 1 };
+            let weight = (l, own_c.min(nl - 2));
+            for (k, (h, places)) in within {
+                let mine: Vec<usize> = (0..cells.len())
+                    .filter(|&m| g.cells[m].0 == l || g.cells[m].0 == k)
+                    .collect();
+                if mine.is_empty() {
+                    continue;
+                }
+                let reach = Side::Cavity { h }.reach();
+                let b = box_of(mine.iter().map(|&m| &cells[m]), reach);
+                let around: Vec<usize> = places
+                    .into_iter()
+                    .filter(|&t| {
+                        let p = self.plan.centre(t);
+                        (0..2).all(|axis| b[0][axis] < p[axis] && p[axis] < b[1][axis])
+                    })
+                    .collect();
+                if around.is_empty() {
+                    continue;
+                }
+                let one = |some: &&[usize]| {
+                    let mut part = Loss::new(r);
+                    let mut taken = Vec::new();
+                    for &t in *some {
+                        let here = Cell::new(self.plan.corners(t));
+                        let w = self.plan.area[t] / 3.0;
+                        let even = self
+                            .beside(l, t, below)
+                            .map(|c| self.even(c, t, shapes, name));
+                        if even.as_ref().is_some_and(|e| !e.1.is_empty()) {
+                            let at = |x: &Pt| (w, even.as_ref().map(|e| at_point(e, &here, *x)));
+                            taken.extend(here.points().iter().map(at));
+                        }
+                    }
+                    part.missing(&taken);
+                    part
+                };
+                let chunks: Vec<&[usize]> = around.chunks(64).collect();
+                let entry = face_losses.entry(weight).or_insert_with(|| Loss::new(r));
+                for few in chunks.chunks(2 * threads.max(1)) {
+                    for part in par_map_items(few, threads, &one) {
+                        entry.add(part);
+                    }
+                }
+            }
+        }
+    }
+
+    /// On some copper triangles of a layer: computes each side's own current
+    /// once and feeds both face losses and two-face joint terms.
+    fn some_both(
         &self,
         (l, next): (usize, [Option<(usize, f64)>; 2]),
         some: &[(usize, Cell)],
         felt: &[Felt; 2],
         (cells, shapes, name): (&[Cell], &Mat<f64>, &HashMap<On, usize>),
-    ) -> ([Mat<f64>; 3], [Rows; 2]) {
+    ) -> (([Mat<f64>; 3], [Rows; 2]), [Loss; 2]) {
         let r = shapes.ncols();
         let mut rows: [Vec<Row>; 2] = [Vec::new(), Vec::new()];
         for (t, here) in some {
@@ -258,7 +370,9 @@ impl System<'_> {
                 rows.extend(here.points().iter().map(at));
             }
         }
-        let own = felt.each_ref().map(|f| {
+        let mut has_hit = [false; 2];
+        let own = [0usize, 1].map(|k| {
+            let f = &felt[k];
             let near = f.near_chunk(some, cells);
             let mut own = Mat::<f64>::zeros(2 * rows[0].len(), r);
             if near.is_empty() {
@@ -268,6 +382,7 @@ impl System<'_> {
             let reach = f.side.reach();
             let mut turned = Mat::<f64>::zeros(own.nrows(), n);
             let mut hits = Vec::new();
+            let mut any_hit = false;
             for (t_idx, (_, c)) in some.iter().enumerate() {
                 hits.clear();
                 for (pos, &m_idx) in near.iter().enumerate() {
@@ -282,6 +397,7 @@ impl System<'_> {
                 if hits.is_empty() {
                     continue;
                 }
+                any_hit = true;
                 for (p_idx, x) in c.points().iter().enumerate() {
                     let r0 = 2 * (3 * t_idx + p_idx);
                     for &pos in &hits {
@@ -292,17 +408,32 @@ impl System<'_> {
                     }
                 }
             }
+            if !any_hit {
+                return own;
+            }
+            has_hit[k] = true;
             let flux = Mat::from_fn(n, r, |m, i| f.flux[(near[m], i)]);
             super::add_product(&mut own, &turned, &flux);
             own
         });
+        let mut face_parts = [Loss::new(r), Loss::new(r)];
+        for k in 0..2 {
+            if has_hit[k] {
+                face_parts[k].copper(&rows[k], &own[k]);
+            }
+        }
         let mut both = Mat::zeros(r, r);
-        let weighed = Mat::from_fn(own[1].nrows(), r, |i, j| rows[1][i / 2].0 * own[1][(i, j)]);
-        super::add(&mut both, &own[0], &weighed, 1.0);
+        if has_hit[0] && has_hit[1] {
+            let weighed = Mat::from_fn(own[1].nrows(), r, |i, j| rows[1][i / 2].0 * own[1][(i, j)]);
+            super::add(&mut both, &own[0], &weighed, 1.0);
+        }
         let mut met: [Rows; 2] = Default::default();
         let meet = [0, 1].map(|k| {
-            let (own, even) = (&own[k], &rows[1 - k]);
             let mut meet = Mat::zeros(r, r);
+            if !has_hit[k] {
+                return meet;
+            }
+            let (own, even) = (&own[k], &rows[1 - k]);
             if even
                 .iter()
                 .any(|e| e.1.as_ref().is_some_and(|e| !e.1.is_empty()))
@@ -313,7 +444,7 @@ impl System<'_> {
             meet
         });
         let [up, down] = meet;
-        ([both, up, down], met)
+        (([both, up, down], met), face_parts)
     }
 }
 

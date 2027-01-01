@@ -238,27 +238,38 @@ impl Cell {
     /// it. Without what is even over a cavity's height.
     #[must_use]
     pub fn slope(&self, x: Pt, side: Side, over: bool) -> Pt {
-        let d = dist(self.centre, x);
+        let rx = x[0] - self.centre[0];
+        let ry = x[1] - self.centre[1];
+        let d2 = rx * rx + ry * ry;
+        let far_lim = FAR * self.size;
+        if d2 > far_lim * far_lim {
+            let d = d2.sqrt();
+            let mut scale = if over { 0.0 } else { -1.0 / (d2 * d) };
+            if let Side::Cavity { h } = side {
+                let dm = d.max(0.02 * h);
+                scale += cavity_deriv(dm / h, over) / (h * h * dm);
+            }
+            return [rx * scale, ry * scale];
+        }
         let own = if over { [0.0; 2] } else { self.pull(x) };
         let Side::Cavity { h } = side else {
             return own;
         };
-        // the table's part, by one point from afar and three near by
+        // the table's part, by three points near by
         let min_d = 0.02 * h;
         let inv_h2 = 1.0 / (h * h);
         let one = |p: Pt| {
-            let r = sub(x, p);
-            let d = r[0].hypot(r[1]).max(min_d);
+            let dx = x[0] - p[0];
+            let dy = x[1] - p[1];
+            let d = (dx * dx + dy * dy).sqrt().max(min_d);
             let k = cavity_deriv(d / h, over) * inv_h2 / d;
-            r.map(|v| v * k)
+            [dx * k, dy * k]
         };
-        let more = if d > FAR * self.size {
-            one(self.centre)
-        } else {
-            let g = self.at.map(one);
-            [0, 1].map(|k| (g[0][k] + g[1][k] + g[2][k]) / 3.0)
-        };
-        [own[0] + more[0], own[1] + more[1]]
+        let g = self.at.map(one);
+        [
+            own[0] + (g[0][0] + g[1][0] + g[2][0]) / 3.0,
+            own[1] + (g[0][1] + g[1][1] + g[2][1]) / 3.0,
+        ]
     }
 
     /// The three edge functions at `x`, each along its edge.

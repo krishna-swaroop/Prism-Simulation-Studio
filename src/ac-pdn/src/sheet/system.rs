@@ -1079,7 +1079,8 @@ impl<'a> System<'a> {
         let shapes = shapes(&q, &x, threads)?;
         tell("shapes");
         // by how their own flux crowds the current
-        let mut faces = self.faces(g, (&cells, &turns, &shapes, &name), threads);
+        let (mut faces, mut joints) =
+            self.faces_and_joint(g, (&cells, &turns, &shapes, &name), threads);
         let mut loss = Mat::<f64>::zeros(shapes.ncols(), shapes.ncols());
         faces.iter().for_each(|f| loss += &f.1.own);
         self.walls(g, &through(&turns, &shapes), &mut loss);
@@ -1090,6 +1091,7 @@ impl<'a> System<'a> {
         let (mix, modes) = crowding((&flux, &potential), &loss, threads)?;
         let shapes = product(&shapes, &mix, threads);
         faces.iter_mut().for_each(|f| f.1.turn(&mix, threads));
+        joints.iter_mut().for_each(|j| j.turn(&mix, threads));
         tell("crowding");
         let r = shapes.ncols();
         if std::env::var_os("OPENINGS").is_some() {
@@ -1139,7 +1141,6 @@ impl<'a> System<'a> {
         }
         tell("own");
         let layer = g.cells[0].0;
-        let joints = self.joint(g, (&cells, &turns, &shapes, &name), threads);
         let t = self.layers.thickness[layer];
         let alike = |j: &joint::Joint| (self.layers.thickness[j.layer] / t - 1.0).abs() < 1e-3;
         let rate = |i: usize| {
@@ -1236,197 +1237,6 @@ impl<'a> System<'a> {
         round
     }
 
-    /// What a group changes in the loss on every face of the copper: the
-    /// current there is the cavity's even one and the group's own field, and
-    /// there is none where a layer is missing. By layer and cavity of
-    /// [`Weight::Face`].
-    fn faces(
-        &self,
-        g: &Group,
-        (cells, turns, shapes, name): (
-            &[Cell],
-            &[Vec<(usize, f64)>],
-            &Mat<f64>,
-            &HashMap<On, usize>,
-        ),
-        threads: usize,
-    ) -> Vec<((usize, usize), Loss)> {
-        let mut out = Vec::new();
-        let r = shapes.ncols();
-        let nl = self.layers.len();
-        // each shape's flux through each cell
-        let flux = through(turns, shapes);
-        let round = self.round(cells);
-        for (l, below) in (0..nl).flat_map(|l| [(l, false), (l, true)]) {
-            // the triangles by what lies on this side of the layer
-            let mut open: Vec<usize> = Vec::new();
-            let mut within: BTreeMap<usize, (f64, Vec<usize>)> = BTreeMap::new();
-            for &t in round.iter().filter(|&&t| self.state[l][t] != State::Gone) {
-                match self.beside(l, t, below) {
-                    None => open.push(t),
-                    // the copper under a layer that is far off faces the air
-                    Some(c) if c.straight && !self.missing[l][t] => open.push(t),
-                    Some(c) if c.straight => {}
-                    Some(c) => {
-                        let other = if below { c.lower } else { c.upper };
-                        within.entry(other).or_insert((c.h, Vec::new())).1.push(t);
-                    }
-                }
-            }
-            let outer = if below { nl - 1 } else { 0 };
-            let mut sides = vec![(None, Side::Open { reach: OUTER }, open)];
-            sides.extend(
-                within
-                    .into_iter()
-                    .map(|(k, (h, t))| (Some((k, h)), Side::Cavity { h }, t)),
-            );
-            for (cavity, side, places) in sides {
-                // the layers whose flux is felt here, and its sense
-                let from = match cavity {
-                    None => vec![(outer, false, 1.0)],
-                    Some((k, _)) => {
-                        // the even current turns the other way seen from below
-                        let sense = if below { 1.0 } else { -1.0 };
-                        vec![(l, false, sense), (k, true, -sense)]
-                    }
-                };
-                let mine: Vec<(usize, bool, f64)> = (0..cells.len())
-                    .flat_map(|m| {
-                        let at = g.cells[m].0;
-                        let here = from.iter().filter(move |f| f.0 == at);
-                        here.map(move |f| (m, f.1, f.2))
-                    })
-                    .collect();
-                if mine.is_empty() {
-                    continue;
-                }
-                let reach = side.reach();
-                let grid = joint::CellGrid::new(reach, &mine, cells);
-                let near_ids: Vec<usize> = mine.iter().map(|m| m.0).collect();
-                let b = box_of(near_ids.iter().map(|&m| &cells[m]), reach);
-                let mut around: Vec<usize> = places
-                    .into_iter()
-                    .filter(|&t| {
-                        let p = self.plan.centre(t);
-                        if self.missing[l][t] {
-                            cavity.is_some() && (0..2).all(|k| b[0][k] < p[k] && p[k] < b[1][k])
-                        } else {
-                            grid.any_near(p, &mine, cells)
-                        }
-                    })
-                    .collect();
-                // neighbours together: a run of them then feels few cells
-                around.sort_by_key(|&t| {
-                    let p = self.plan.centre(t);
-                    [0, 1].map(|k| ((p[k] - b[0][k]) / PATCH) as i64)
-                });
-                let own = if below { l } else { l.max(1) - 1 };
-                let weight = (l, own.min(nl - 2));
-                // each shape's flux through the cells felt here
-                let felt = Mat::from_fn(mine.len(), r, |m, i| {
-                    mine[m].2 / std::f64::consts::TAU * flux[mine[m].0][i]
-                });
-                let one = |some: &&[usize]| {
-                    let mut part = Loss::new(r);
-                    let mut rows: Vec<Row> = Vec::new();
-                    let mut taken = Vec::new();
-                    // the cells any of them feels
-                    let mut seen = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
-                    for &t in *some {
-                        let p = self.plan.centre(t);
-                        for k in 0..2 {
-                            seen[0][k] = seen[0][k].min(p[k]);
-                            seen[1][k] = seen[1][k].max(p[k]);
-                        }
-                    }
-                    let near = grid.near_box(seen[0], seen[1], &mine, cells);
-                    let mut active: Vec<(Cell, Vec<usize>)> = Vec::new();
-                    for &t in *some {
-                        let missing = self.missing[l][t];
-                        if missing && cavity.is_none() {
-                            continue;
-                        }
-                        let here = Cell::new(self.plan.corners(t));
-                        let w = self.plan.area[t] / 3.0;
-                        if missing {
-                            let even = self
-                                .beside(l, t, below)
-                                .map(|c| self.even(c, t, shapes, name));
-                            // unless it is another group's opening
-                            if even.as_ref().is_some_and(|e| !e.1.is_empty()) {
-                                let points = here.points().iter();
-                                let at =
-                                    |x: &Pt| (w, even.as_ref().map(|e| at_point(e, &here, *x)));
-                                taken.extend(points.map(at));
-                            }
-                            continue;
-                        }
-                        let mut hits = Vec::new();
-                        for (pos, &m_idx) in near.iter().enumerate() {
-                            let c = &cells[mine[m_idx].0];
-                            let d0 = c.centre[0] - here.centre[0];
-                            let d1 = c.centre[1] - here.centre[1];
-                            let lim = reach + c.size;
-                            if d0 * d0 + d1 * d1 < lim * lim {
-                                hits.push(pos);
-                            }
-                        }
-                        if hits.is_empty() {
-                            continue;
-                        }
-                        let even = self
-                            .beside(l, t, below)
-                            .filter(|_| cavity.is_some())
-                            .map(|c| self.even(c, t, shapes, name));
-                        for x in here.points() {
-                            rows.push((w, even.as_ref().map(|e| at_point(e, &here, *x))));
-                        }
-                        active.push((here, hits));
-                    }
-                    if !rows.is_empty() {
-                        let n = near.len();
-                        let mut turned = Mat::<f64>::zeros(2 * rows.len(), n);
-                        for (t_idx, (here, hits)) in active.iter().enumerate() {
-                            for (p_idx, x) in here.points().iter().enumerate() {
-                                let r0 = 2 * (3 * t_idx + p_idx);
-                                for &pos in hits {
-                                    let m = &mine[near[pos]];
-                                    let s = cells[m.0].slope(*x, side, m.1);
-                                    turned[(r0, pos)] = s[1];
-                                    turned[(r0 + 1, pos)] = -s[0];
-                                }
-                            }
-                        }
-                        let felt = Mat::from_fn(n, r, |m, i| felt[(near[m], i)]);
-                        let mut own = Mat::zeros(2 * rows.len(), r);
-                        let (to, one) = (faer::Accum::Replace, 1.0);
-                        faer::linalg::matmul::matmul(
-                            own.as_mut(),
-                            to,
-                            &turned,
-                            &felt,
-                            one,
-                            Par::Seq,
-                        );
-                        part.copper(&rows, &own);
-                    }
-                    part.missing(&taken);
-                    part
-                };
-                let chunks: Vec<&[usize]> = around.chunks(64).collect();
-                let mut sum = Loss::new(r);
-                // a part is as large as the sum: few at a time
-                for few in chunks.chunks(2 * threads.max(1)) {
-                    for part in par_map_items(few, threads, &one) {
-                        sum.add(part);
-                    }
-                }
-                out.push((weight, sum));
-            }
-        }
-        out
-    }
-
     /// What crowding costs in the groups too large to be solved on their own,
     /// for `m` patterns of all unknowns: `row` has an unknown's part in those
     /// from some on. What the even current's loss changes by, by weight, and
@@ -1472,7 +1282,9 @@ impl<'a> System<'a> {
                     }
                 }
             };
-            for ((l, c), part) in self.faces(g, (&cells, &turns, &shapes, &name), self.threads) {
+            let (faces, joints) =
+                self.faces_and_joint(g, (&cells, &turns, &shapes, &name), self.threads);
+            for ((l, c), part) in faces {
                 *own.alone.entry(l).or_insert_with(zero) += &part.own;
                 onto(
                     own.meet.entry((l, c)).or_insert_with(zero),
@@ -1503,7 +1315,7 @@ impl<'a> System<'a> {
                 by.iter().for_each(|(&f, v)| both(v, f));
                 out.push((Weight::Face(l, c), all));
             }
-            for j in self.joint(g, (&cells, &turns, &shapes, &name), self.threads) {
+            for j in joints {
                 *own.both.entry(j.layer).or_insert_with(zero) += &j.own + j.own.transpose();
                 for (side, (meet, met)) in j.meet.iter().zip(j.met).enumerate() {
                     let Some(c) = j.sides[1 - side] else { continue };
