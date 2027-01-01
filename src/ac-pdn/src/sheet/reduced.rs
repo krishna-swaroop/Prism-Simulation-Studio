@@ -15,6 +15,7 @@ use super::dense::{add_product, product, solve, times};
 use super::system::Operator;
 use crate::kernel::cut::par_map_items;
 use faer::Mat;
+use faer::linalg::matmul::matmul;
 use sim_numerics::Complex64;
 use sim_numerics::matrix::CMatrix;
 
@@ -232,45 +233,85 @@ fn remove(v: &mut [f64], q: &[f64]) {
     v.iter_mut().zip(q).for_each(|(v, q)| *v -= d * q);
 }
 
-/// What a space has besides its operator, in the space's order: matrices, and
-/// shapes `c` that stand for `c cᵀ`, each with a weight at each frequency. There
-/// are thousands of shapes, far too many to write out as matrices.
+/// What a space has besides its operator, in the space's order: matrices with
+/// a weight at each frequency, and the fields that lose some of their energy.
 #[derive(Default)]
 pub(super) struct More {
     pub whole: Vec<(Vec<Complex64>, Mat<f64>)>,
-    pub shapes: Vec<(Vec<Complex64>, Vec<f64>)>,
+    pub fields: Vec<Field>,
 }
 
-/// Shapes taken together at one time.
-const SHAPES: usize = 1024;
+/// The field of some openings, which the operator has without the loss of the
+/// currents its own flux drives. Its weights are at each frequency.
+pub(super) struct Field {
+    /// Per flux of energy one (column), that of each direction of the space.
+    pub shapes: Mat<f64>,
+    /// `jωμ₀`, and what joins it between each two fluxes.
+    pub free: Vec<Complex64>,
+    pub lost: Vec<(Vec<Complex64>, Mat<f64>)>,
+    /// Between each flux and the directions of the space.
+    pub met: Vec<(Vec<Complex64>, Mat<f64>)>,
+}
+
+fn weighed(all: &[(Vec<Complex64>, Mat<f64>)], f: usize, to: &mut Mat<Complex64>) {
+    for (theta, d) in all {
+        let t = theta[f];
+        for (to, d) in to.col_iter_mut().zip(d.col_iter()) {
+            to.iter_mut().zip(d.iter()).for_each(|(a, v)| *a += t * v);
+        }
+    }
+}
+
+impl Field {
+    /// What the loss changes at frequency `f`: with `A` of all the fluxes
+    /// have, `S (A⁻¹ − 1 / jωμ₀) Sᵀ + S A⁻¹ M + (S A⁻¹ M)ᵀ`.
+    fn at(&self, f: usize) -> Mat<Complex64> {
+        let (m, k) = (self.shapes.nrows(), self.shapes.ncols());
+        let free = self.free[f];
+        let mut a = Mat::zeros(k, k);
+        weighed(&self.lost, f, &mut a);
+        (0..k).for_each(|i| a[(i, i)] += free);
+        let flux = Mat::from_fn(k, m, |i, j| Complex64::new(self.shapes[(j, i)], 0.0));
+        let x = solve(&mut a, &flux);
+        let mut met = Mat::zeros(k, m);
+        weighed(&self.met, f, &mut met);
+        let change = Mat::from_fn(k, m, |i, j| x[(i, j)] - flux[(i, j)] / free);
+        let multiply = |a: &Mat<Complex64>, b: &Mat<Complex64>| {
+            let mut to = Mat::<Complex64>::zeros(m, m);
+            let (one, seq) = (Complex64::new(1.0, 0.0), faer::Par::Seq);
+            matmul(
+                to.as_mut(),
+                faer::Accum::Replace,
+                a.transpose(),
+                b,
+                one,
+                seq,
+            );
+            to
+        };
+        let (own, even) = (multiply(&flux, &change), multiply(&x, &met));
+        Mat::from_fn(m, m, |i, j| own[(i, j)] + even[(i, j)] + even[(j, i)])
+    }
+}
 
 impl More {
     fn is_empty(&self) -> bool {
-        self.whole.is_empty() && self.shapes.is_empty()
+        self.whole.is_empty() && self.fields.is_empty()
     }
 
     /// Adds it at frequency `f` to `a`, where direction `i` stands at
     /// `came[i]`.
     fn add(&self, f: usize, came: &[usize], a: &mut Mat<Complex64>) {
         let m = came.len();
-        for (theta, d) in &self.whole {
-            for (j, &from) in came.iter().enumerate() {
-                for (i, &to) in came.iter().enumerate() {
-                    a[(to, from)] += theta[f] * d[(i, j)];
-                }
-            }
+        if self.is_empty() {
+            return;
         }
-        for some in self.shapes.chunks(SHAPES) {
-            let c = Mat::from_fn(some.len(), m, |k, i| some[k].1[i]);
-            let with = |part: &dyn Fn(Complex64) -> f64| {
-                let weighed = Mat::from_fn(some.len(), m, |k, i| part(some[k].0[f]) * c[(k, i)]);
-                times(&c, &weighed, 1)
-            };
-            let (re, im) = (with(&|v| v.re), with(&|v| v.im));
-            for (j, &from) in came.iter().enumerate() {
-                for (i, &to) in came.iter().enumerate() {
-                    a[(to, from)] += Complex64::new(re[(i, j)], im[(i, j)]);
-                }
+        let mut all = Mat::zeros(m, m);
+        weighed(&self.whole, f, &mut all);
+        self.fields.iter().for_each(|x| all += x.at(f));
+        for (j, &from) in came.iter().enumerate() {
+            for (i, &to) in came.iter().enumerate() {
+                a[(to, from)] += all[(i, j)];
             }
         }
     }

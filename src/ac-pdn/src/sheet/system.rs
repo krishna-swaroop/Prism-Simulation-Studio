@@ -19,7 +19,7 @@ use faer::{Mat, Par};
 use sim_numerics::Complex64;
 use sim_numerics::matrix::CMatrix;
 use sim_numerics::sparse::{Factorization, Pool, SymMatrix, SymPattern, SymbolicAnalysis};
-use std::collections::{BTreeMap, HashMap, hash_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry};
 use std::f64::consts::PI;
 use std::sync::Arc;
 
@@ -34,6 +34,33 @@ const TIE: f64 = 0.01;
 /// with all; larger ones go into the sparse system.
 const ALONE: usize = 3000;
 
+/// What a shape's own currents lose over its field's energy (1/m), so that
+/// those that lose about the same are one term.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Rate {
+    /// On each face alone: `2^(n/8)`.
+    alone: i32,
+    /// What the two faces have in common, in eighths of that.
+    shared: i32,
+}
+
+impl Rate {
+    fn new(alone: f64, shared: f64) -> Self {
+        // one without loss of its own is far below any other
+        let alone = alone.max(1e-3);
+        Self {
+            alone: (8.0 * alone.log2()).round() as i32,
+            shared: (8.0 * (shared / alone).clamp(-1.0, 1.0)).round() as i32,
+        }
+    }
+
+    /// Its loss in foil `t` thick.
+    fn at(self, t: f64, w: f64) -> Complex64 {
+        let both = through_impedance(t, COPPER_SIGMA, w) * (f64::from(self.shared) / 8.0);
+        (wall_impedance(t, COPPER_SIGMA, w) + both) * (f64::from(self.alone) / 8.0).exp2()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Weight {
     /// `1 / Z_ser` of all cavities between two layers.
@@ -45,13 +72,12 @@ pub(super) enum Weight {
     /// `−Z_wall (h / Z_ser)²`: what the loss on a layer's face differs from
     /// that of the even current of a cavity between closed planes.
     Face(usize, usize),
-    /// `1 / (jωμ₀ + 2^(n/8) Z_wall)`: a shape's field energy and the loss of
-    /// the currents its own flux drives, `2^(n/8) / m` of it, on foil as
-    /// thick as a layer.
-    Crowd(usize, i32, i32),
+    /// One over `jωμ₀` and the loss by its rate: a shape's field energy and the
+    /// loss of the currents its own flux drives, on foil as thick as a layer.
+    Crowd(usize, Rate),
     /// [`Self::Face`] where a shape's own current meets the even one: less by
     /// as [`Self::Crowd`] is less than `1 / jωμ₀`.
-    Meet(usize, usize, i32),
+    Meet(usize, usize, Rate),
     /// Between the cavities above and below a layer: `(above, layer, below)`,
     /// the layers that bound them. The current on one face of its foil has a
     /// field on the other.
@@ -59,11 +85,11 @@ pub(super) enum Weight {
     /// What that changes in the cavity above (`true`) or below alone.
     Back(usize, usize, usize, bool),
     /// Between the two faces of a layer's foil, of the openings' own currents,
-    /// each as by [`Self::Crowd`] of its number ([`joint`]).
-    Both(usize, i32, i32),
+    /// each as by [`Self::Crowd`] of its rate ([`joint`]).
+    Both(usize, Rate, Rate),
     /// The same of an own current on one face and a cavity's even one on the
     /// other.
-    Across(usize, usize, i32),
+    Across(usize, usize, Rate),
     /// A barrel's voltage and current.
     One,
     /// `−Z_wall` of a barrel, by its plating in nm.
@@ -1264,27 +1290,23 @@ impl<'a> System<'a> {
         }
         tell("own");
         let layer = g.cells[0].0;
-        // a shape without loss of its own is far below any other
-        let bins: Vec<i32> = modes
-            .iter()
-            .map(|v| (8.0 * v.max(1e-3).log2()).round() as i32)
-            .collect();
         let joints = self.joint(g, (&cells, &turns, &shapes, &name), threads);
         let t = self.layers.thickness[layer];
         let alike = |j: &joint::Joint| (self.layers.thickness[j.layer] / t - 1.0).abs() < 1e-3;
+        let rate = |i: usize| {
+            let same = joints.iter().filter(|j| alike(j));
+            Rate::new(modes[i], same.map(|j| -2.0 * j.own[(i, i)]).sum())
+        };
+        let rates: Vec<Rate> = (0..r).map(rate).collect();
         for i in (0..r).filter(|&i| modes[i] >= 0.0) {
             // their field energies are one
             let k = i as u32;
-            let same = joints.iter().filter(|j| alike(j));
-            let shared: f64 = same.map(|j| -2.0 * j.own[(i, i)]).sum();
-            let share = (8.0 * (shared / modes[i].max(1e-3)).clamp(-1.0, 1.0)).round() as i32;
-            out.own
-                .push((Weight::Crowd(layer, bins[i], share), k, k, 1.0));
+            out.own.push((Weight::Crowd(layer, rates[i]), k, k, 1.0));
         }
         for ((a, b), part) in faces {
             let weight = Weight::Face(a, b);
             for i in 0..r {
-                let meet = Weight::Meet(a, b, bins[i]);
+                let meet = Weight::Meet(a, b, rates[i]);
                 for j in 0..r {
                     let (p, q) = (i.min(j) as u32, i.max(j) as u32);
                     if i <= j {
@@ -1299,7 +1321,7 @@ impl<'a> System<'a> {
             }
             for (f, v) in part.met {
                 let one = v.iter().enumerate();
-                let one = one.map(|(i, &v)| (Weight::Meet(a, b, bins[i]), i as u32, f, v));
+                let one = one.map(|(i, &v)| (Weight::Meet(a, b, rates[i]), i as u32, f, v));
                 out.drives.extend(one);
             }
             for (f, v) in part.mixed {
@@ -1311,22 +1333,20 @@ impl<'a> System<'a> {
             out.voltages
                 .extend(volts.map(|((f, e), v)| (weight, f, e, v)));
         }
-        // few kinds of crowding are enough for what is small itself
-        let bin = |i: usize| bins[i].div_euclid(4) * 4;
         for j in joints {
             let within = alike(&j);
             for i in 0..r {
                 for k in 0..r {
                     let (p, q) = (i.min(k) as u32, i.max(k) as u32);
                     let twice = if i == k { 2.0 } else { 1.0 };
-                    let (n, m) = (bin(i).min(bin(k)), bin(i).max(bin(k)));
+                    let (n, m) = (rates[i].min(rates[k]), rates[i].max(rates[k]));
                     let own = Weight::Both(j.layer, n, m);
                     if i != k || !within {
                         out.own.push((own, p, q, twice * j.own[(i, k)]));
                     }
                     for (side, meet) in j.meet.iter().enumerate() {
                         if let Some(c) = j.sides[1 - side].filter(|_| meet[(i, k)] != 0.0) {
-                            let w = Weight::Across(j.layer, c, bin(i));
+                            let w = Weight::Across(j.layer, c, rates[i]);
                             out.own.push((w, p, q, twice * meet[(i, k)]));
                         }
                     }
@@ -1337,7 +1357,7 @@ impl<'a> System<'a> {
                 for (f, v) in met {
                     let one = v.iter().enumerate();
                     let one =
-                        one.map(|(i, &v)| (Weight::Across(j.layer, c, bin(i)), i as u32, f, v));
+                        one.map(|(i, &v)| (Weight::Across(j.layer, c, rates[i]), i as u32, f, v));
                     out.drives.extend(one);
                 }
             }
@@ -1548,13 +1568,12 @@ impl<'a> System<'a> {
     /// What crowding costs in the groups too large to be solved on their own,
     /// for `m` patterns of all unknowns: `row` has an unknown's part in those
     /// from some on. What the even current's loss changes by, by weight, and
-    /// per group the loss of its field's own current and what the two faces
-    /// have in common.
+    /// per group what its field's own current loses.
     pub(super) fn crowded<'r>(
         &self,
         m: usize,
         row: &dyn Fn(usize) -> (usize, &'r [f64]),
-    ) -> (Vec<(Weight, Mat<f64>)>, Vec<(Mat<f64>, Common)>) {
+    ) -> (Vec<(Weight, Mat<f64>)>, Vec<Own>) {
         let (mut out, mut owns) = (Vec::new(), Vec::new());
         for g in self.groups.iter().filter(|g| self.sparse(g)) {
             let name: HashMap<On, usize> =
@@ -1574,11 +1593,31 @@ impl<'a> System<'a> {
                     own.map(|(_, e, s)| (name[&e], s)).collect()
                 })
                 .collect();
-            let mut own = Mat::<f64>::zeros(m, m);
-            self.walls(g, &through(&turns, &shapes), &mut own);
+            let zero = || Mat::<f64>::zeros(m, m);
+            let mut own = Own::default();
+            let flux = through(&turns, &shapes);
+            for l in g.cells.iter().map(|c| c.0).collect::<BTreeSet<_>>() {
+                let to = own.alone.entry(l).or_insert_with(zero);
+                self.rims((g, l), &flux, WALL, to);
+            }
+            // own (row) with even current
+            let onto = |to: &mut Mat<f64>, meet: &Mat<f64>, met: Rows| {
+                *to += meet;
+                for (f, v) in met {
+                    let (from, r) = row(f as usize);
+                    for (k, &b) in (from..).zip(r).filter(|x| *x.1 != 0.0) {
+                        v.iter().enumerate().for_each(|(i, &a)| to[(i, k)] += a * b);
+                    }
+                }
+            };
             for ((l, c), part) in self.faces(g, (&cells, &turns, &shapes, &name), self.threads) {
-                own += &part.own;
-                let mut all = &part.even + &part.meet + part.meet.transpose();
+                *own.alone.entry(l).or_insert_with(zero) += &part.own;
+                onto(
+                    own.meet.entry((l, c)).or_insert_with(zero),
+                    &part.meet,
+                    part.met,
+                );
+                let mut all = part.even;
                 let mut both = |v: &[f64], f: u32| {
                     let (from, r) = row(f as usize);
                     for (j, &b) in (from..).zip(r).filter(|x| *x.1 != 0.0) {
@@ -1588,7 +1627,7 @@ impl<'a> System<'a> {
                         }
                     }
                 };
-                for (&f, v) in part.met.iter().chain(&part.mixed) {
+                for (&f, v) in &part.mixed {
                     both(v, f);
                 }
                 // the voltages among themselves, by the first of each pair
@@ -1602,23 +1641,15 @@ impl<'a> System<'a> {
                 by.iter().for_each(|(&f, v)| both(v, f));
                 out.push((Weight::Face(l, c), all));
             }
-            let mut common = Common::default();
-            let zero = || Mat::<f64>::zeros(m, m);
             for j in self.joint(g, (&cells, &turns, &shapes, &name), self.threads) {
-                *common.own.entry(j.layer).or_insert_with(zero) += &j.own + j.own.transpose();
-                for (side, (meet, met)) in j.meet.into_iter().zip(j.met).enumerate() {
+                *own.both.entry(j.layer).or_insert_with(zero) += &j.own + j.own.transpose();
+                for (side, (meet, met)) in j.meet.iter().zip(j.met).enumerate() {
                     let Some(c) = j.sides[1 - side] else { continue };
-                    let to = common.across.entry((j.layer, c)).or_insert_with(zero);
-                    *to += meet;
-                    for (f, v) in met {
-                        let (from, r) = row(f as usize);
-                        for (k, &b) in (from..).zip(r).filter(|x| *x.1 != 0.0) {
-                            v.iter().enumerate().for_each(|(i, &a)| to[(i, k)] += a * b);
-                        }
-                    }
+                    let to = own.across.entry((j.layer, c)).or_insert_with(zero);
+                    onto(to, meet, met);
                 }
             }
-            owns.push((own, common));
+            owns.push(own);
         }
         (out, owns)
     }
@@ -1630,9 +1661,8 @@ impl<'a> System<'a> {
     /// far as `D`. [`Self::faces`] sees less of it on the triangle at the edge:
     /// [`at_edge`].
     fn walls(&self, g: &Group, flux: &[Vec<f64>], out: &mut Mat<f64>) {
-        let whole = 2.0 * (PI + (4.0 * PI).ln());
         for l in 0..self.layers.len() {
-            self.rims((g, l), flux, whole, out);
+            self.rims((g, l), flux, WALL, out);
         }
     }
 
@@ -1692,16 +1722,23 @@ impl<'a> System<'a> {
     }
 }
 
-/// What the two faces of a group's copper have in common ([`joint`]), for
-/// patterns of all unknowns.
+/// What the currents lose that a group's own flux drives, for patterns of all
+/// unknowns, over the square of its flux.
 #[derive(Default)]
-pub(super) struct Common {
-    /// By layer, of the group's own field, as by [`Weight::Both`].
-    own: BTreeMap<usize, Mat<f64>>,
-    /// By layer and cavity, of its own field (row) with the even current, as by
-    /// [`Weight::Across`].
+pub(super) struct Own {
+    /// By layer, on each face alone as by its wall impedance, and what the two
+    /// have in common, less than nothing, as by its [`through_impedance`].
+    alone: BTreeMap<usize, Mat<f64>>,
+    both: BTreeMap<usize, Mat<f64>>,
+    /// By layer and cavity, with the even current (column) on the same face as
+    /// by [`Weight::Face`], and on the other as by [`Operator::across`].
+    meet: BTreeMap<(usize, usize), Mat<f64>>,
     across: BTreeMap<(usize, usize), Mat<f64>>,
 }
+
+/// `2π + 2 ln 4π`, of the two faces and the wall at a foil's edge
+/// ([`System::walls`]).
+const WALL: f64 = 11.345_234;
 
 /// A term on a pattern of its own.
 fn term(n: usize, all: &[(u32, u32, f64)], threads: usize) -> Result<Term, String> {
@@ -1976,9 +2013,6 @@ const TOO_MANY: u64 = 2 * MOST_BYTES;
 /// Frequencies solved at once: more take memory and are no faster.
 const AT_ONCE: usize = 2;
 
-/// Loss over energy (1/m) below which a field counts as without loss.
-const FREE: f64 = 1024.0;
-
 /// Share of the strongest answer below which a shape is left out.
 const WEAK: f64 = 1e-13;
 
@@ -2115,14 +2149,11 @@ impl Operator<'_> {
                 let q = self.layers.cavities[c].h / z(c, c + 1);
                 -wall_impedance(self.layers.thickness[l], COPPER_SIGMA, w) * q * q
             }
-            Weight::Crowd(l, n, share) => {
-                let t = self.layers.thickness[l];
-                let both = through_impedance(t, COPPER_SIGMA, w) * (f64::from(share) / 8.0);
-                let wall = wall_impedance(t, COPPER_SIGMA, w) + both;
-                (Complex64::new(0.0, w * MU0) + wall * (f64::from(n) / 8.0).exp2()).inv()
+            Weight::Crowd(l, n) => {
+                (Complex64::new(0.0, w * MU0) + n.at(self.layers.thickness[l], w)).inv()
             }
             Weight::Meet(l, c, n) => {
-                let more = self.weight(Weight::Crowd(l, n, 0), w) / self.weight(Weight::Flux, w);
+                let more = self.weight(Weight::Crowd(l, n), w) / self.weight(Weight::Flux, w);
                 self.weight(Weight::Face(l, c), w) * more
             }
             Weight::Through(a, l, b) | Weight::Back(a, l, b, _) => {
@@ -2137,18 +2168,21 @@ impl Operator<'_> {
                 }
             }
             Weight::Both(l, n, m) => {
-                let own = |n| self.weight(Weight::Crowd(l, n, 0), w);
+                let own = |n| self.weight(Weight::Crowd(l, n), w);
                 through_impedance(self.layers.thickness[l], COPPER_SIGMA, w) * own(n) * own(m)
             }
-            Weight::Across(l, c, n) => {
-                let own = self.weight(Weight::Crowd(l, n, 0), w);
-                let even = self.layers.cavities[c].h / z(c, c + 1);
-                through_impedance(self.layers.thickness[l], COPPER_SIGMA, w) * own * even
-            }
+            Weight::Across(l, c, n) => self.across(l, c, w) * self.weight(Weight::Crowd(l, n), w),
             Weight::One => Complex64::new(1.0, 0.0),
             Weight::Barrel(t) => -wall_impedance(f64::from(t) * 1e-9, COPPER_SIGMA, w),
             Weight::Thin => Complex64::new(0.0, -w * MU0),
         }
+    }
+
+    /// An own current on one face of a layer's foil with cavity `c`'s even one
+    /// on the other.
+    fn across(&self, l: usize, c: usize, w: f64) -> Complex64 {
+        let even = self.layers.cavities[c].h / self.layers.series(c, c + 1, w);
+        through_impedance(self.layers.thickness[l], COPPER_SIGMA, w) * even
     }
 
     /// The terms that are not factored, times `x` (a column per port).
@@ -2202,8 +2236,7 @@ impl Operator<'_> {
     }
 
     /// [`System::crowded`] on a space of `m` patterns, with its weight at each
-    /// of `freqs`. A field's energy and the loss of the currents its own flux
-    /// drives are diagonal together, as [`Weight::Crowd`] has it.
+    /// of `freqs`.
     ///
     /// # Errors
     /// A matrix without eigenvalues.
@@ -2216,35 +2249,27 @@ impl Operator<'_> {
             freqs.iter().map(|x| f(std::f64::consts::TAU * x)).collect()
         };
         let (even, owns) = self.system.crowded(m, row);
+        let whole = even.into_iter();
+        let whole = whole.map(|(k, d)| (at(&|w| self.weight(k, w)), d));
         let mut out = reduced::More {
-            whole: even
-                .into_iter()
-                .map(|(k, d)| (at(&|w| self.weight(k, w)), d))
-                .collect(),
-            shapes: Vec::new(),
+            whole: whole.collect(),
+            fields: Vec::new(),
         };
         let flux: Vec<&Term> = {
             let all = self.terms.iter().filter(|t| t.0 == Weight::Flux);
             all.map(|t| &t.1).collect()
         };
+        let free = |w: f64| Complex64::new(0.0, w * MU0);
         let groups = self.system.groups.iter().filter(|g| self.system.sparse(g));
-        for (g, (own, common)) in groups.zip(owns) {
-            let mine: std::collections::HashSet<usize> = g
-                .edges
-                .iter()
-                .map(|e| self.system.edge[e] as usize)
-                .collect();
+        for (g, own) in groups.zip(owns) {
             // the flux's energy on the space
-            let place: HashMap<usize, usize> =
-                mine.iter().enumerate().map(|(k, &e)| (e, k)).collect();
-            let on = {
-                let mut on = Mat::<f64>::zeros(place.len(), m);
-                for (&e, &k) in &place {
-                    let (from, r) = row(e);
-                    (from..).zip(r).for_each(|(j, &v)| on[(k, j)] = v);
-                }
-                on
-            };
+            let all = g.edges.iter().map(|e| self.system.edge[e] as usize);
+            let place: BTreeMap<usize, usize> = all.enumerate().map(|(k, e)| (e, k)).collect();
+            let mut on = Mat::<f64>::zeros(place.len(), m);
+            for (&e, &k) in &place {
+                let (from, r) = row(e);
+                (from..).zip(r).for_each(|(j, &v)| on[(k, j)] = v);
+            }
             let entries: Vec<(usize, usize, f64)> = flux
                 .iter()
                 .flat_map(|t| t.entries())
@@ -2263,94 +2288,36 @@ impl Operator<'_> {
             let (s, u) = eigen(&energy, self.threads)?;
             let least = STILL * s.iter().copied().fold(0.0, f64::max);
             let kept: Vec<usize> = (0..m).filter(|&i| s[i] > least).collect();
+            // patterns whose flux has energy one
             let one = Mat::from_fn(m, kept.len(), |i, k| u[(i, kept[k])] / s[kept[k]].sqrt());
-            let lost = times(&one, &product(&own, &one, self.threads), self.threads);
-            let (rates, turn) = eigen(&lost, self.threads)?;
-            // the space's flux by shapes of energy one
-            let shapes = product(&energy, &product(&one, &turn, self.threads), self.threads);
-            let patterns = product(&one, &turn, self.threads);
-            let t = self.layers.thickness[g.cells[0].0];
-            let shared = self.common(
-                (common, t),
-                (&rates, &patterns, &shapes),
-                &at,
-                &mut out.whole,
-            );
-            for (k, rate) in rates.iter().enumerate() {
-                let free = |w: f64| Complex64::new(0.0, w * MU0);
-                let theta = at(&|w| {
-                    let wall = wall_impedance(t, COPPER_SIGMA, w);
-                    let both = through_impedance(t, COPPER_SIGMA, w) * shared[k];
-                    (free(w) + wall * rate.max(0.0) + both).inv() - free(w).inv()
-                });
-                out.shapes
-                    .push((theta, shapes.col(k).iter().copied().collect()));
-            }
+            let onto = |d: &Mat<f64>| times(&one, d, self.threads);
+            let square = |d: &Mat<f64>| product(&onto(d), &one, self.threads);
+            let t = |l: usize| self.layers.thickness[l];
+            let alone = own.alone.iter().map(|(&l, d)| {
+                let wall = at(&|w| wall_impedance(t(l), COPPER_SIGMA, w));
+                (wall, square(d))
+            });
+            let both = own.both.iter().map(|(&l, d)| {
+                let through = at(&|w| -through_impedance(t(l), COPPER_SIGMA, w));
+                (through, square(d))
+            });
+            // the even current's own part is over `jωμ₀` already
+            let meet = own.meet.iter().map(|(&(l, c), d)| {
+                let face = at(&|w| self.weight(Weight::Face(l, c), w) * free(w));
+                (face, onto(d))
+            });
+            let across = own.across.iter().map(|(&(l, c), d)| {
+                let across = at(&|w| self.across(l, c, w));
+                (across, onto(d))
+            });
+            out.fields.push(reduced::Field {
+                free: at(&free),
+                lost: alone.chain(both).collect(),
+                met: meet.chain(across).collect(),
+                shapes: product(&energy, &one, self.threads),
+            });
         }
         Ok(out)
-    }
-
-    /// What the two faces of a group's copper have in common, on its
-    /// `patterns` of flux energy one and loss `rates`, whose flux is `shapes`:
-    /// each pattern's with itself, over its energy, in foil `t` thick; the rest
-    /// goes to `out`.
-    fn common(
-        &self,
-        (common, t): (Common, f64),
-        (rates, patterns, shapes): (&[f64], &Mat<f64>, &Mat<f64>),
-        at: &dyn Fn(&dyn Fn(f64) -> Complex64) -> Vec<Complex64>,
-        out: &mut Vec<(Vec<Complex64>, Mat<f64>)>,
-    ) -> Vec<f64> {
-        let (m, n) = (patterns.nrows(), rates.len());
-        // patterns that lose about the same, together
-        let mut by: BTreeMap<i32, Vec<usize>> = BTreeMap::new();
-        for (k, rate) in rates.iter().enumerate() {
-            let bin = (rate.max(FREE).log2() / 2.0).round() as i32 * 16;
-            by.entry(bin).or_default().push(k);
-        }
-        let flux = |some: &[usize]| Mat::from_fn(m, some.len(), |i, k| shapes[(i, some[k])]);
-        let mut add = |weight: Weight, half: Mat<f64>| {
-            out.push((at(&|w| self.weight(weight, w)), &half + half.transpose()));
-        };
-        let mut shared = vec![0.0; n];
-        for (l, own) in common.own {
-            let mut own = times(
-                patterns,
-                &product(&own, patterns, self.threads),
-                self.threads,
-            );
-            if (self.layers.thickness[l] / t - 1.0).abs() < 1e-3 {
-                for (k, s) in shared.iter_mut().enumerate() {
-                    *s -= std::mem::take(&mut own[(k, k)]);
-                }
-            }
-            for (&a, left) in &by {
-                for (&b, right) in by.range(a..) {
-                    let twice = if a == b { 0.5 } else { 1.0 };
-                    let part = Mat::from_fn(left.len(), right.len(), |i, k| {
-                        twice * own[(left[i], right[k])]
-                    });
-                    let half = product(&flux(left), &part, self.threads);
-                    let right = flux(right).transpose().to_owned();
-                    add(Weight::Both(l, a, b), product(&half, &right, self.threads));
-                }
-            }
-        }
-        for ((l, c), meet) in common.across {
-            let meet = times(patterns, &meet, self.threads);
-            for (&a, left) in &by {
-                let part = Mat::from_fn(left.len(), m, |i, k| meet[(left[i], k)]);
-                add(
-                    Weight::Across(l, c, a),
-                    product(&flux(left), &part, self.threads),
-                );
-            }
-        }
-        // no more than what each face loses alone
-        for (s, rate) in shared.iter_mut().zip(rates) {
-            *s = s.clamp(-rate.max(0.0), rate.max(0.0));
-        }
-        shared
     }
 
     pub(super) fn told(&self) -> &[Told] {
@@ -2363,13 +2330,14 @@ impl Operator<'_> {
 
     /// The terms whose weights differ by a loss's one number only, together.
     pub(super) fn families(&self) -> Vec<Vec<usize>> {
+        let none = Rate::default();
         let mut all: BTreeMap<Weight, Vec<usize>> = BTreeMap::new();
         for (t, (w, _)) in self.terms.iter().enumerate() {
             let family = match *w {
-                Weight::Crowd(l, ..) => Weight::Crowd(l, 0, 0),
-                Weight::Meet(l, c, _) => Weight::Meet(l, c, 0),
-                Weight::Both(l, ..) => Weight::Both(l, 0, 0),
-                Weight::Across(l, c, _) => Weight::Across(l, c, 0),
+                Weight::Crowd(l, _) => Weight::Crowd(l, none),
+                Weight::Meet(l, c, _) => Weight::Meet(l, c, none),
+                Weight::Both(l, ..) => Weight::Both(l, none, none),
+                Weight::Across(l, c, _) => Weight::Across(l, c, none),
                 w => w,
             };
             all.entry(family).or_default().push(t);
