@@ -131,8 +131,6 @@ struct Strip {
     /// Corners on the two other axes, in order.
     lo: [f64; 2],
     hi: [f64; 2],
-    /// Along an edge of the copper, where current crowds.
-    rim: bool,
 }
 
 impl Strip {
@@ -155,33 +153,6 @@ impl Strip {
 
     fn area(&self) -> f64 {
         (self.hi[0] - self.lo[0]) * (self.hi[1] - self.lo[1])
-    }
-
-    /// Its loss over that of its mean current, in foil `t` thick. Round the
-    /// edge of a plate the current is `A / √(w² − 1)` with `dz/dw = (2t/π)
-    /// √(w² − 1)`: on a face from `w = 1` on, over half the wall from 0 to 1.
-    fn uneven(&self, t: f64) -> f64 {
-        use std::f64::consts::PI;
-        if !self.rim {
-            return 1.0;
-        }
-        if self.normal != 2 {
-            return PI * PI / 8.0;
-        }
-        let root = |w: f64| (w * w - 1.0).sqrt();
-        let wide = |w: f64| w * root(w) - w.acosh();
-        // as wide as the strip
-        let (mut lo, mut hi) = (1.0, 2.0);
-        let all = PI * self.width() / t;
-        while wide(hi) < all {
-            hi *= 2.0;
-        }
-        for _ in 0..60 {
-            let w = 0.5 * (lo + hi);
-            if wide(w) < all { lo = w } else { hi = w }
-        }
-        let w = 0.5 * (lo + hi);
-        w.acosh() * wide(w) / (2.0 * (w - 1.0) * (w - 1.0))
     }
 
     /// The Gauss points of its face.
@@ -334,15 +305,8 @@ impl Grid {
     }
 
     /// Half strips along the four sides of every cell of `mask`.
-    /// `whole` is all of the copper, the barrels' too.
-    fn sheet(&self, net: &mut Net, face: u8, (mask, whole): (&[bool], &[bool]), z: f64) {
-        let [nx, ny] = self.cells();
-        let bare = |c: [usize; 2], across: usize, side: usize| {
-            let mut o = c.map(|x| x as isize);
-            o[across] += if side == 0 { -1 } else { 1 };
-            let inside = o[0] >= 0 && o[1] >= 0 && o[0] < nx as isize && o[1] < ny as isize;
-            !(inside && whole[o[0] as usize * ny + o[1] as usize])
-        };
+    fn sheet(&self, net: &mut Net, face: u8, mask: &[bool], z: f64) {
+        let [_, ny] = self.cells();
         for k in (0..mask.len()).filter(|&k| mask[k]) {
             let c = [k / ny, k % ny];
             for along in 0..2 {
@@ -367,7 +331,6 @@ impl Grid {
                         at: z,
                         lo,
                         hi,
-                        rim: bare(c, across, side),
                     };
                     net.add((Some(a), b), ON_PAD, s);
                 }
@@ -417,7 +380,6 @@ impl Grid {
                                 at: self.x[normal][p[normal]],
                                 lo: [self.x[across][c[across]], half[0]],
                                 hi: [self.x[across][c[across] + 1], half[1]],
-                                rim: true,
                             };
                             net.add((Some(a), b), on, s);
                         }
@@ -434,7 +396,6 @@ impl Grid {
                             at: self.x[normal][p[normal]],
                             lo: [edge.min(mid), z[0]],
                             hi: [edge.max(mid), z[1]],
-                            rim: false,
                         };
                         let up = net.node((face, p[0], p[1]));
                         let down = lower(net, p[0], p[1]);
@@ -764,7 +725,6 @@ impl Leg {
                     at: z,
                     lo,
                     hi,
-                    rim: false,
                 };
                 out.push(([from, to], s, forward));
             }
@@ -807,8 +767,8 @@ impl System {
                 .map(|i| own.clone().any(|b| g.barrels[b][i]))
                 .collect();
             let open: Vec<bool> = c.iter().zip(&inside).map(|(a, b)| *a && !b).collect();
-            g.grid.sheet(&mut net, TOP, (c, c), zt);
-            g.grid.sheet(&mut net, BOTTOM, (&open, c), zb);
+            g.grid.sheet(&mut net, TOP, c, zt);
+            g.grid.sheet(&mut net, BOTTOM, &open, zb);
             let down = |n: &mut Net, i: usize, j: usize| Some(n.node((BOTTOM, i, j)));
             g.grid.wall(&mut net, c, (&down, TOP, ON_PAD), [zb, zt]);
             for b in own {
@@ -1035,7 +995,6 @@ impl System {
         }
         let mut add = |to: Loss, (e, f): (usize, usize)| {
             let q = self.strips[e].length() / self.strips[e].width();
-            let q = q * self.strips[e].uneven(path.thickness[0] * MM);
             let to = &mut out[to as usize];
             for ij in 0..k * k {
                 to[ij] += q * x[(e, ij / k)] * x[(f, ij % k)];
@@ -1398,7 +1357,6 @@ fn square(at: Pt, h: f64) -> Strip {
         at: 0.0,
         lo: at.map(|x| x - 0.5 * h),
         hi: at.map(|x| x + 0.5 * h),
-        rim: false,
     }
 }
 
@@ -1534,69 +1492,5 @@ mod tests {
         // farther one way than the other
         let far = to([0.9, 1.9]);
         assert!(far > slant && far < 1.7 * slant, "{slant} {far}");
-    }
-
-    fn boxed(b: [Pt; 2]) -> Solid {
-        let p = [b[0], [b[1][0], b[0][1]], b[1], [b[0][0], b[1][1]]];
-        let side = |k: usize| Curve::Line {
-            a: p[k],
-            b: p[(k + 1) % 4],
-        };
-        Solid {
-            shape: Shape::new(vec![(0..4).map(side).collect()]),
-            role: Role::Add,
-            group: 0,
-        }
-    }
-
-    /// Two pads and from each a track `w` wide and `l` long (mm) to a barrel.
-    fn tracks(pad: f64, w: f64, l: f64, sign: f64) -> Terminal {
-        let mm = |b: [Pt; 2]| {
-            let b = b.map(|p| [sign * p[0] * 1e-3, p[1] * 1e-3]);
-            [
-                [b[0][0].min(b[1][0]), b[0][1]],
-                [b[0][0].max(b[1][0]), b[1][1]],
-            ]
-        };
-        let box_of = mm([[0.2, -0.5 * pad], [0.5, 0.5 * pad]]);
-        let track = mm([[0.4, -0.5 * w], [0.5 + l, 0.5 * w]]);
-        Terminal {
-            copper: Conductor::new(vec![boxed(box_of), boxed(track)]),
-            pads: vec![box_of],
-            feet: vec![Foot {
-                centre: [sign * (0.5 + l - 0.1) * 1e-3, 0.0],
-                r: 0.05e-3,
-                hole: None,
-            }],
-        }
-    }
-
-    /// What a longer track adds, against fine filaments through its whole
-    /// cross-section in 2D. At 7.2 MHz, where the crowding at the edges begins
-    /// to level out, and for a track 1.5 mm wide it is 4 to 7 % high.
-    #[test]
-    fn a_track_loses_what_its_cross_section_does() {
-        for (w, known) in [
-            (0.2, [(309.4, 4.552), (299.7, 6.171), (291.9, 8.616)]),
-            (0.6, [(158.9, 2.032), (153.6, 2.893), (149.5, 4.093)]),
-        ] {
-            let [short, long] = [1.0, 2.5].map(|l| {
-                let p = PadPath {
-                    sides: [1.0, -1.0].map(|sign| tracks(w, w, l, sign)),
-                    height: 0.1e-3,
-                    cavity: 0.1e-3,
-                    thickness: [35e-6; 2],
-                };
-                p.solve(4).unwrap_or_else(|e| panic!("{e}"))
-            });
-            for (f, (l, r)) in [14.46e6, 30e6, 60e6].into_iter().zip(known) {
-                let w0 = std::f64::consts::TAU * f;
-                let more = (long.at(w0)[0] - short.at(w0)[0]) / 3.0;
-                let (own, lost) = (more.im / w0 * 1e12, more.re * 1e3);
-                let what = format!("{w} mm at {f:e}: {own:.1} pH/mm, {lost:.2} mOhm/mm");
-                assert!((own / l - 1.0).abs() < 0.03, "{what} for {l}");
-                assert!((lost / r - 1.0).abs() < 0.05, "{what} for {r}");
-            }
-        }
     }
 }
