@@ -245,8 +245,8 @@ pub fn run_from_dc(
     let (alone, seen) = (common(TAU * middle).norm(), two.get(0, 0).norm());
     if seen < JOINED * alone {
         return Err(format!(
-            "the two nets are joined in the fields: {seen:.1e} ohm between them, their \
-             capacitance alone has {alone:.1e}"
+            "the fields have {seen:.1e} ohm between the two nets, their capacitance \
+             alone {alone:.1e}"
         ));
     }
     let gap = apart(&one, two);
@@ -569,11 +569,21 @@ fn solve_sheet(
         })
         .collect::<Result<Vec<_>, String>>()?;
     let strips = m.strips.iter().map(|(&c, s)| {
+        let layer = layers.of[s.on];
+        let ends = (s.from, s.to);
+        let free = sheet::layers::free_width(&plan, &missing[layer], ends);
         let strip = sheet::system::Strip {
-            layer: layers.of[s.on],
-            ends: (s.from, s.to),
-            width: s.width,
+            layer,
+            ends,
+            width: s.width.min(free),
         };
+        if show && free < s.width {
+            tell(&format!(
+                "lane {c}: {:.3} of its {:.3} mm on copper",
+                free * 1e3,
+                s.width * 1e3
+            ));
+        }
         (c, strip)
     });
     // the lanes of a part's pads are at one voltage

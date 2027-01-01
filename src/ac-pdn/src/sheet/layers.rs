@@ -118,6 +118,37 @@ fn simpler(outlines: &[Vec<Pt>], local: &Local) -> Vec<Curve> {
     out
 }
 
+/// How wide (m) a straight current between `ends` can be for both its ends to
+/// stand on copper as the mesh has it, which `missing` lacks. What stands
+/// beside it would miss some of the voltage between the two, and lanes that
+/// tell one voltage differently, tied to each other, join the nets.
+#[must_use]
+pub fn free_width(plan: &Plan, missing: &[bool], (a, b): (Pt, Pt)) -> f64 {
+    let d = sub(b, a);
+    let long = d[0].hypot(d[1]);
+    let across = [-d[1] / long, d[0] / long];
+    let lacks = |t: u32| t == NONE || missing[t as usize];
+    let mut free = f64::INFINITY;
+    for (e, [s, t]) in plan.e2t.iter().enumerate() {
+        if lacks(*s) == lacks(*t) {
+            continue;
+        }
+        let [p, q] = plan.edges[e].map(|v| plan.p[v as usize]);
+        for end in [a, b] {
+            // the copper's edge where the line across the end meets it
+            let along = |x: Pt| (x[0] - end[0]) * d[0] / long + (x[1] - end[1]) * d[1] / long;
+            let (u, v) = (along(p), along(q));
+            if (u > 0.0) == (v > 0.0) {
+                continue;
+            }
+            let k = u / (u - v);
+            let x = sub([0, 1].map(|i| p[i] + k * (q[i] - p[i])), end);
+            free = free.min((x[0] * across[0] + x[1] * across[1]).abs());
+        }
+    }
+    2.0 * free
+}
+
 /// Area and middle of a closed run of points.
 fn area_of(p: &[Pt]) -> (f64, Pt) {
     let (mut a, mut m) = (0.0, [0.0; 2]);

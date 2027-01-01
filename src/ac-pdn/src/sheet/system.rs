@@ -1471,8 +1471,11 @@ impl<'a> System<'a> {
                 };
                 let chunks: Vec<&[usize]> = around.chunks(64).collect();
                 let mut sum = Loss::new(r);
-                for part in par_map_items(&chunks, threads, &one) {
-                    sum.add(part);
+                // a part is as large as the sum: few at a time
+                for few in chunks.chunks(2 * threads.max(1)) {
+                    for part in par_map_items(few, threads, &one) {
+                        sum.add(part);
+                    }
                 }
                 out.push((weight, sum));
             }
