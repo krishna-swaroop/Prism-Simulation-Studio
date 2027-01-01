@@ -1830,6 +1830,8 @@ fn crowding(
 
 /// What the factors of the frequencies solved at once may take (bytes).
 const MOST_BYTES: u64 = 6_000_000_000;
+/// Memory one frequency alone may take; past it the rail is refused.
+const TOO_MANY: u64 = 2 * MOST_BYTES;
 
 /// Frequencies solved at once: more take memory and are no faster.
 const AT_ONCE: usize = 2;
@@ -2055,15 +2057,18 @@ impl Operator<'_> {
         &self,
         (m, freqs): (usize, &[f64]),
         row: &(dyn Fn(usize) -> (usize, &'r [f64]) + Sync),
-    ) -> Result<Vec<(Vec<Complex64>, Mat<f64>)>, String> {
+    ) -> Result<reduced::More, String> {
         let at = |f: &dyn Fn(f64) -> Complex64| -> Vec<Complex64> {
             freqs.iter().map(|x| f(std::f64::consts::TAU * x)).collect()
         };
         let (even, owns) = self.system.crowded(m, row);
-        let mut out: Vec<_> = even
-            .into_iter()
-            .map(|(k, d)| (at(&|w| self.weight(k, w)), d))
-            .collect();
+        let mut out = reduced::More {
+            whole: even
+                .into_iter()
+                .map(|(k, d)| (at(&|w| self.weight(k, w)), d))
+                .collect(),
+            shapes: Vec::new(),
+        };
         let flux = self.terms.iter().find(|t| t.0 == Weight::Flux);
         let groups = self.system.groups.iter().filter(|g| self.system.sparse(g));
         for (g, own) in groups.zip(owns) {
@@ -2113,8 +2118,8 @@ impl Operator<'_> {
                     let wall = wall_impedance(t, COPPER_SIGMA, w);
                     (free(w) + wall * rate.max(0.0)).inv() - free(w).inv()
                 });
-                let c = shapes.col(k);
-                out.push((theta, Mat::from_fn(m, m, |i, j| c[i] * c[j])));
+                out.shapes
+                    .push((theta, shapes.col(k).iter().copied().collect()));
             }
         }
         Ok(out)
@@ -2167,7 +2172,7 @@ impl Operator<'_> {
         };
         let ports: Vec<Vec<(usize, Complex64)>> = self.ports.iter().map(complex).collect();
         let need = symbolic.bytes(ports.len()).max(1);
-        if need > MOST_BYTES {
+        if need > TOO_MANY {
             return Err(format!("one frequency needs {:.0} GB", need as f64 / 1e9));
         }
         let at_once = ((MOST_BYTES / need) as usize).clamp(1, AT_ONCE.min(self.threads));

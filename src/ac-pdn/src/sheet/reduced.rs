@@ -232,8 +232,49 @@ fn remove(v: &mut [f64], q: &[f64]) {
     v.iter_mut().zip(q).for_each(|(v, q)| *v -= d * q);
 }
 
-/// See [`Small::at`].
-type More = [(Vec<Complex64>, Mat<f64>)];
+/// What a space has besides its operator, in the space's order: matrices, and
+/// shapes `c` that stand for `c cᵀ`, each with a weight at each frequency. There
+/// are thousands of shapes, far too many to write out as matrices.
+#[derive(Default)]
+pub(super) struct More {
+    pub whole: Vec<(Vec<Complex64>, Mat<f64>)>,
+    pub shapes: Vec<(Vec<Complex64>, Vec<f64>)>,
+}
+
+/// Shapes taken together at one time.
+const SHAPES: usize = 1024;
+
+impl More {
+    fn is_empty(&self) -> bool {
+        self.whole.is_empty() && self.shapes.is_empty()
+    }
+
+    /// Adds it at frequency `f` to `a`, where direction `i` stands at
+    /// `came[i]`.
+    fn add(&self, f: usize, came: &[usize], a: &mut Mat<Complex64>) {
+        let m = came.len();
+        for (theta, d) in &self.whole {
+            for (j, &from) in came.iter().enumerate() {
+                for (i, &to) in came.iter().enumerate() {
+                    a[(to, from)] += theta[f] * d[(i, j)];
+                }
+            }
+        }
+        for some in self.shapes.chunks(SHAPES) {
+            let c = Mat::from_fn(some.len(), m, |k, i| some[k].1[i]);
+            let with = |part: &dyn Fn(Complex64) -> f64| {
+                let weighed = Mat::from_fn(some.len(), m, |k, i| part(some[k].0[f]) * c[(k, i)]);
+                times(&c, &weighed, 1)
+            };
+            let (re, im) = (with(&|v| v.re), with(&|v| v.im));
+            for (j, &from) in came.iter().enumerate() {
+                for (i, &to) in came.iter().enumerate() {
+                    a[(to, from)] += Complex64::new(re[(i, j)], im[(i, j)]);
+                }
+            }
+        }
+    }
+}
 
 /// The operator on the space. Its directions are in the order they came, so
 /// a wider space adds rows and leaves the ones there are.
@@ -446,13 +487,7 @@ impl Small {
                     i += 1;
                 }
             }
-            for (theta, d) in more {
-                for (i, &to) in came.iter().enumerate() {
-                    for (j, &from) in came.iter().enumerate() {
-                        a[(to, from)] += theta[freqs[f]] * d[(i, j)];
-                    }
-                }
-            }
+            more.add(freqs[f], &came, &mut a);
             self.solve(&mut a)
         })
     }
@@ -584,7 +619,7 @@ pub fn sweep(
         };
         let now_small = Small::new(op, &weights, &space, small.take());
         let t2 = t1.elapsed().as_secs_f64();
-        let now = now_small.at(op, &weights, &[]);
+        let now = now_small.at(op, &weights, &More::default());
         small = Some(now_small);
         if show {
             eprintln!(

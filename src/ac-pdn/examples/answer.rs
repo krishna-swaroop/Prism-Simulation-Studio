@@ -1,7 +1,7 @@
 //! `answer BUNDLE RAIL REFERENCE PARTS FREQS_HZ [OUT]`: the impedance between a
 //! rail's parts from direct current up. `FREQS_HZ` is a list or
 //! `from:to:count` (log); `WINDOW_MM=x0,y0,x1,y1` takes the circuit's copper
-//! inside alone, `CIRCUIT=1` asks no fields.
+//! inside alone, `CIRCUIT=1` asks no fields and `FIELDS=1` no circuit.
 #![allow(clippy::print_stdout, reason = "a command line tool")]
 
 use std::io::Write;
@@ -43,6 +43,12 @@ fn main() -> Result<(), String> {
         let top = std::f64::consts::TAU * copper.top();
         let slow = ac_pdn::slow::Slow::new(&copper, top, settings.2)?;
         ac_pdn::rail::alone(&copper, &slow, (copper.top(), &freqs))?
+    } else if std::env::var_os("FIELDS").is_some() {
+        ac_pdn::rail::run_sheet(
+            &ac_pdn::board::plain(&bytes, nets, &parts)?,
+            settings,
+            &freqs,
+        )?
     } else {
         ac_pdn::rail::answer(&bytes, (nets, &parts), settings, (area, &freqs))?
     };
