@@ -45,6 +45,7 @@ pub struct Foot {
 }
 
 /// The copper of one side of the part.
+#[derive(Debug)]
 pub struct Terminal {
     pub copper: Conductor,
     /// Boxes of its pads, m.
@@ -53,6 +54,7 @@ pub struct Terminal {
 }
 
 /// What lies between a part and the first plane, m.
+#[derive(Debug)]
 pub struct PadPath {
     /// The side whose barrels cross the first plane, then the other.
     pub sides: [Terminal; 2],
@@ -433,9 +435,21 @@ fn joined(mask: &[bool], seeds: &[bool], ny: usize) -> Vec<bool> {
     out
 }
 
-/// A sheet across the gap between two pad boxes, mm: a strip and the pads'
-/// facing edges as `(axis, coordinate)` of its start and end.
-fn bridge(a: &[Pt; 2], b: &[Pt; 2]) -> Option<(usize, [f64; 2], [f64; 2])> {
+/// A straight part of a sheet from pad to pad, mm.
+#[derive(Clone, Copy, Debug)]
+struct Leg {
+    axis: usize,
+    /// Where it starts and ends along the axis.
+    ends: [f64; 2],
+    across: [f64; 2],
+    /// Half of the pad it starts on and of the one it ends on; `None`: it goes
+    /// on from, or into, the other leg.
+    pads: [Option<f64>; 2],
+}
+
+/// The sheet between two pad boxes: straight across the gap where they face
+/// each other, and for pads at a slant round one corner, as wide as each pad.
+fn bridge(a: &[Pt; 2], b: &[Pt; 2]) -> Vec<Leg> {
     let between = |k: usize| {
         if a[1][k] <= b[0][k] {
             Some([a[1][k], b[0][k]])
@@ -445,32 +459,46 @@ fn bridge(a: &[Pt; 2], b: &[Pt; 2]) -> Option<(usize, [f64; 2], [f64; 2])> {
             None
         }
     };
-    let shared = |k: usize| [a[0][k].max(b[0][k]), a[1][k].min(b[1][k])];
-    let k = match (between(0), between(1)) {
-        (Some(x), Some(y)) => usize::from((x[1] - x[0]).abs() < (y[1] - y[0]).abs()),
-        (Some(_), None) => 0,
-        (None, Some(_)) => 1,
-        (None, None) => return None,
-    };
-    let mut across = shared(1 - k);
-    if across[1] - across[0] < 1e-3 {
-        // diagonal pads: a strip a third of the smaller pad wide
-        let mid = 0.5 * (across[0] + across[1]);
-        let w = [a, b]
-            .iter()
-            .map(|p| p[1][1 - k] - p[0][1 - k])
-            .fold(f64::INFINITY, f64::min)
-            / 6.0;
-        across = [mid - w, mid + w];
+    let half = |p: &[Pt; 2], k: usize| 0.5 * (p[1][k] - p[0][k]);
+    let middle = |p: &[Pt; 2], k: usize| 0.5 * (p[0][k] + p[1][k]);
+    let span = |p: &[Pt; 2], k: usize| [p[0][k], p[1][k]];
+    match (between(0), between(1)) {
+        (Some(x), Some(y)) => {
+            let k = usize::from((x[1] - x[0]).abs() < (y[1] - y[0]).abs());
+            let (out, back) = if k == 0 { (x, y) } else { (y, x) };
+            vec![
+                Leg {
+                    axis: k,
+                    ends: [out[0], middle(b, k)],
+                    across: span(a, 1 - k),
+                    pads: [Some(half(a, k)), None],
+                },
+                Leg {
+                    axis: 1 - k,
+                    ends: [middle(a, 1 - k), back[1]],
+                    across: span(b, k),
+                    pads: [None, Some(half(b, 1 - k))],
+                },
+            ]
+        }
+        (None, None) => Vec::new(),
+        (x, y) => {
+            let k = usize::from(x.is_none());
+            let o = 1 - k;
+            let one = |ends| Leg {
+                axis: k,
+                ends,
+                across: [a[0][o].max(b[0][o]), a[1][o].min(b[1][o])],
+                pads: [a, b].map(|p| Some(half(p, k))),
+            };
+            x.or(y).map(one).into_iter().collect()
+        }
     }
-    between(k).map(|g| (k, g, across))
 }
 
-/// Solves every path, those of one shape once.
-///
-/// # Errors
-/// As [`PadPath::solve`].
-pub fn solve_all(paths: &[&PadPath], threads: usize) -> Result<Vec<PathZ>, String> {
+/// Every path's own answer or what it lacks ([`PadPath::solve`]), those of one
+/// shape solved once.
+pub fn solve_all(paths: &[&PadPath], threads: usize) -> Vec<Result<PathZ, String>> {
     let shapes: Vec<Vec<i64>> = par_map_items(paths, threads, &|p| p.shape());
     let mut first: BTreeMap<&[i64], usize> = BTreeMap::new();
     let of: Vec<usize> = shapes
@@ -641,6 +669,76 @@ impl PadPath {
     }
 }
 
+/// A strip of a leg, the joints at its ends and the sign of its current.
+type Part = ([Option<usize>; 2], Strip, f64);
+
+impl Leg {
+    /// Its strips over the pads' copper, a strip for each half of a cell
+    /// across.
+    fn parts(&self, g: &Geometry, net: &Net, z: f64) -> Vec<Part> {
+        let (axis, other) = (self.axis, 1 - self.axis);
+        let lines = &g.grid.x[axis];
+        let off = |i: usize, at: f64| (lines[i] - at).abs();
+        let first = self.ends.map(|at| {
+            let nearest = |&i: &usize, &j: &usize| off(i, at).total_cmp(&off(j, at));
+            (0..lines.len()).min_by(nearest).unwrap_or(0)
+        });
+        // current leaves a pad's copper at the first node there is from its
+        // edge inwards: a round pad's starts behind its box
+        let node = |k: usize, line: usize| {
+            let Some(deep) = self.pads[k] else {
+                return Some((None, self.ends[k]));
+            };
+            let up = self.ends[k] >= self.ends[1 - k];
+            let inwards = (0..lines.len()).map_while(|n| {
+                if up {
+                    Some(first[k] + n).filter(|i| *i < lines.len())
+                } else {
+                    first[k].checked_sub(n)
+                }
+            });
+            inwards
+                .take_while(|&i| off(i, self.ends[k]) <= deep)
+                .find_map(|i| {
+                    let mut p = [0; 2];
+                    (p[axis], p[other]) = (i, line);
+                    let n = net.nodes.get(&(TOP, p[0], p[1])).copied();
+                    n.map(|n| (Some(n), lines[i]))
+                })
+        };
+        let forward = if self.ends[1] > self.ends[0] {
+            1.0
+        } else {
+            -1.0
+        };
+        let mut out = Vec::new();
+        for j in 0..g.grid.cells()[other] {
+            let mid = g.grid.mid(other, j);
+            if !(self.across[0] < mid && mid < self.across[1]) {
+                continue;
+            }
+            for line in [j, j + 1] {
+                let (Some((from, a)), Some((to, b))) = (node(0, line), node(1, line)) else {
+                    continue;
+                };
+                let edge = g.grid.x[other][line];
+                let (mut lo, mut hi) = ([0.0; 2], [0.0; 2]);
+                (lo[axis], hi[axis]) = (a.min(b), a.max(b));
+                (lo[other], hi[other]) = (edge.min(mid), edge.max(mid));
+                let s = Strip {
+                    along: axis,
+                    normal: 2,
+                    at: z,
+                    lo,
+                    hi,
+                };
+                out.push(([from, to], s, forward));
+            }
+        }
+        out
+    }
+}
+
 /// The strips, their joints and the drives.
 struct System {
     strips: Vec<Strip>,
@@ -722,91 +820,36 @@ impl System {
         };
         let others = boxes(1);
         for a in boxes(0) {
-            let best = others
-                .iter()
-                .filter_map(|b| {
-                    let (axis, gap, across) = bridge(&a, b)?;
-                    // to the middle of each pad
-                    let deep = [&a, b].map(|p| 0.5 * (p[1][axis] - p[0][axis]));
-                    Some((axis, gap, across, deep))
-                })
-                .min_by(|p, q| (p.1[0] - p.1[1]).abs().total_cmp(&(q.1[0] - q.1[1]).abs()));
-            let Some((axis, gap, across, deep)) = best else {
-                continue;
+            let long = |legs: &Vec<Leg>| -> f64 {
+                legs.iter().map(|l| (l.ends[1] - l.ends[0]).abs()).sum()
             };
-            let near = |at: f64| {
-                (0..g.grid.x[axis].len())
-                    .min_by(|&i, &j| {
-                        (g.grid.x[axis][i] - at)
-                            .abs()
-                            .total_cmp(&(g.grid.x[axis][j] - at).abs())
-                    })
-                    .unwrap_or(0)
-            };
-            // current leaves the crossing side's pad
-            let ends = gap.map(near);
-            let other = 1 - axis;
-            let mut parts = Vec::new();
-            for j in 0..g.grid.cells()[other] {
-                let mid = g.grid.mid(other, j);
-                if !(across[0] < mid && mid < across[1]) {
-                    continue;
-                }
-                for side in 0..2 {
-                    // a round pad's copper starts behind its box
-                    let node = |k: usize| {
-                        let up = ends[k] >= ends[1 - k];
-                        let lines = g.grid.x[axis].len();
-                        (0..lines)
-                            .map_while(|n| {
-                                if up {
-                                    Some(ends[k] + n).filter(|i| *i < lines)
-                                } else {
-                                    ends[k].checked_sub(n)
-                                }
-                            })
-                            .take_while(|&i| (g.grid.x[axis][i] - gap[k]).abs() <= deep[k])
-                            .find_map(|i| {
-                                let mut p = [0; 2];
-                                p[axis] = i;
-                                p[other] = j + side;
-                                let n = net.nodes.get(&(TOP, p[0], p[1])).copied();
-                                n.map(|n| (n, g.grid.x[axis][i]))
-                            })
-                    };
-                    let (Some((from, a)), Some((to, b))) = (node(0), node(1)) else {
-                        continue;
-                    };
-                    let edge = g.grid.x[other][j + side];
-                    let (mut lo, mut hi) = ([0.0; 2], [0.0; 2]);
-                    lo[axis] = a.min(b);
-                    hi[axis] = a.max(b);
-                    lo[other] = edge.min(mid);
-                    hi[other] = edge.max(mid);
-                    let s = Strip {
-                        along: axis,
-                        normal: 2,
-                        at: z,
-                        lo,
-                        hi,
-                    };
-                    parts.push((from, to, s));
-                }
-            }
-            let total: f64 = parts.iter().map(|p| p.2.width()).sum();
-            if total <= 0.0 {
+            let all = others.iter().map(|b| bridge(&a, b));
+            let best = all
+                .filter(|l| !l.is_empty())
+                .min_by(|p, q| long(p).total_cmp(&long(q)));
+            let legs: Vec<Vec<_>> = best
+                .into_iter()
+                .flatten()
+                .map(|leg| leg.parts(g, net, z))
+                .collect();
+            if legs.is_empty() || legs.iter().any(Vec::is_empty) {
                 continue;
             }
-            let forward = if gap[1] > gap[0] { 1.0 } else { -1.0 };
             let unknown = branches + self.drives.len();
             let mut shares = Vec::new();
-            for (from, to, s) in parts {
-                let share = s.width() / total;
-                self.joints[from].push((unknown, share));
-                self.joints[to].push((unknown, -share));
-                shares.push((self.strips.len(), forward * share));
-                self.strips.push(s);
-                self.kinds.push(ON_PAD);
+            for parts in legs {
+                let total: f64 = parts.iter().map(|p| p.1.width()).sum();
+                for ([from, to], s, forward) in parts {
+                    let share = s.width() / total;
+                    for (node, sign) in [(from, 1.0), (to, -1.0)] {
+                        if let Some(n) = node {
+                            self.joints[n].push((unknown, sign * share));
+                        }
+                    }
+                    shares.push((self.strips.len(), forward * share));
+                    self.strips.push(s);
+                    self.kinds.push(ON_PAD);
+                }
             }
             self.drives.push(shares);
         }
@@ -1384,7 +1427,11 @@ mod tests {
 
     /// An 0.8 mm square pad at `x` (mm) with a 0.3 mm barrel in its middle.
     fn side(x: f64, hole: Option<(f64, f64)>) -> Terminal {
-        let b = [[(x - 0.4) * 1e-3, -0.4e-3], [(x + 0.4) * 1e-3, 0.4e-3]];
+        side_at([x, 0.0], hole)
+    }
+
+    fn side_at([x, y]: Pt, hole: Option<(f64, f64)>) -> Terminal {
+        let b = [[x - 0.4, y - 0.4], [x + 0.4, y + 0.4]].map(|p| p.map(|v| v * 1e-3));
         let p = [b[0], [b[1][0], b[0][1]], b[1], [b[0][0], b[1][1]]];
         let ring = (0..4)
             .map(|k| Curve::Line {
@@ -1400,7 +1447,7 @@ mod tests {
             }]),
             pads: vec![b],
             feet: vec![Foot {
-                centre: [x * 1e-3, 0.0],
+                centre: [x * 1e-3, y * 1e-3],
                 r: 0.15e-3,
                 hole,
             }],
@@ -1451,5 +1498,28 @@ mod tests {
         assert!(closed > 85.0 && closed < 105.0, "{closed}");
         assert!(ph(75e-6, 75e-6, Some((0.5e-3, 0.3e-3))) > 1.15 * closed);
         assert!(ph(150e-6, 75e-6, None) > 1.4 * closed);
+    }
+
+    #[test]
+    fn a_pad_at_a_slant_is_reached_round_the_corner() {
+        let to = |at: Pt| {
+            let p = PadPath {
+                sides: [side_at([0.0; 2], None), side_at(at, None)],
+                height: 75e-6,
+                cavity: 75e-6,
+                thickness: [35e-6; 2],
+            };
+            p.solve(4).unwrap_or_else(|e| panic!("{e}")).inductance[0] * 1e12
+        };
+        let (one, two) = (to([1.0, 0.0]), to([2.0, 0.0]));
+        let slant = to([1.0, 1.0]);
+        assert!(
+            slant > 1.3 * one && slant < 1.1 * two,
+            "{one} {slant} {two}"
+        );
+        assert!((to([-1.0, 1.0]) / slant - 1.0).abs() < 0.02);
+        // farther one way than the other
+        let far = to([0.9, 1.9]);
+        assert!(far > slant && far < 1.7 * slant, "{slant} {far}");
     }
 }

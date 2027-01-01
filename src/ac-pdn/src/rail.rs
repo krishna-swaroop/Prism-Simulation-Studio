@@ -10,7 +10,7 @@ use crate::kernel::agg::ETA;
 use crate::kernel::bg::{BgSpec, background};
 use crate::kernel::curve::bbox_union;
 use crate::material::{Series, wall_impedance};
-use crate::padpath::solve_all;
+use crate::padpath::{PathZ, solve_all};
 use crate::policy::{COPPER_SIGMA, PLATING_M};
 use crate::sheet;
 use crate::slow::Slow;
@@ -106,7 +106,8 @@ pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
         .with_rims(rim_terms);
     let z = sys.sweep(&columns, freqs, s.threads).map_err(text)?;
     let every: Vec<usize> = (0..m.chains.len()).collect();
-    let z = from_pads(m, (z, &every), (freqs, s.threads))?;
+    let (above, warnings) = above_planes(m, s.threads);
+    let z = from_pads(m, &above, (z, &every), freqs)?;
     Ok(Outcome {
         parts: m.parts.iter().map(|p| p.0.clone()).collect(),
         z,
@@ -114,16 +115,35 @@ pub fn run(m: &Model, s: Settings, freqs: &[f64]) -> Result<Outcome, String> {
         elements,
         left_open: slots.left_open,
         gap: None,
-        warnings: Vec::new(),
+        warnings,
         worst_circle: on_ports.into_iter().chain(on_barrels).fold(1.0, f64::min),
     })
+}
+
+/// What each zone's pads and barrels have above the first plane, and what a
+/// reader has to know of those that have no answer.
+fn above_planes(m: &Model, threads: usize) -> (Vec<Option<PathZ>>, Vec<String>) {
+    let paths: Vec<_> = m.zones.iter().map(|z| &z.path).collect();
+    let (mut out, mut without) = (Vec::new(), Vec::new());
+    for (zone, path) in m.zones.iter().zip(solve_all(&paths, threads)) {
+        if let Err(why) = &path {
+            let of = |p: &&(String, Vec<usize>)| zone.chains.iter().any(|c| p.1.contains(c));
+            let name = m.parts.iter().find(of).map_or("a part", |p| p.0.as_str());
+            without.push(format!(
+                "{name} without the way from its pads to the plane: {why}"
+            ));
+        }
+        out.push(path.ok());
+    }
+    (out, without)
 }
 
 /// The chains' matrix with what lies above the first plane, by part.
 fn from_pads(
     m: &Model,
+    above: &[Option<PathZ>],
     (z, kept): (Vec<CMatrix>, &[usize]),
-    (freqs, threads): (&[f64], usize),
+    freqs: &[f64],
 ) -> Result<Vec<CMatrix>, String> {
     let row = |c: &usize| kept.iter().position(|k| k == c);
     let nodes: Vec<Vec<usize>> = m
@@ -131,8 +151,6 @@ fn from_pads(
         .iter()
         .map(|p| p.1.iter().filter_map(row).collect())
         .collect();
-    let paths: Vec<_> = m.zones.iter().map(|z| &z.path).collect();
-    let above = solve_all(&paths, threads)?;
     z.into_iter()
         .zip(freqs)
         .map(|(mut z, f)| {
@@ -141,7 +159,8 @@ fn from_pads(
                 let Some(c) = row(&c) else { continue };
                 z.set(c, c, z.get(c, c) + wall * squares);
             }
-            for (zone, p) in m.zones.iter().zip(&above) {
+            for (zone, p) in m.zones.iter().zip(above) {
+                let Some(p) = p else { continue };
                 let own = p.at(std::f64::consts::TAU * f);
                 for (i, a) in zone.chains.iter().enumerate() {
                     for (j, b) in zone.chains.iter().enumerate() {
@@ -425,6 +444,7 @@ fn solve_sheet(
     (mut sizes, reach, threads): (sheet::plan::Sizes, f64, usize),
     freqs: &[f64],
 ) -> Result<(Outcome, Facing), String> {
+    let (above, warnings) = above_planes(m, threads);
     let show = std::env::var_os("TIMES").is_some();
     let t0 = std::time::Instant::now();
     let tell = |what: &str| {
@@ -609,13 +629,13 @@ fn solve_sheet(
     let facing = facing(m, &layers, (&plan, &missing));
     let out = Outcome {
         parts: m.parts.iter().map(|p| p.0.clone()).collect(),
-        z: from_pads(m, (z, &kept), (freqs, threads))?,
+        z: from_pads(m, &above, (z, &kept), freqs)?,
         unknowns: sys.n(),
         elements: plan.t.len(),
         left_open: 0,
         worst_circle: 1.0,
         gap: None,
-        warnings: Vec::new(),
+        warnings,
     };
     Ok((out, facing))
 }
