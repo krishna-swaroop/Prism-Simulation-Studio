@@ -63,6 +63,17 @@ fn outlines(curves: &[Curve]) -> Vec<Vec<Pt>> {
     out
 }
 
+/// Share of a piece of the mesh that may differ from the rest and go with it.
+const ALIKE: f64 = 0.1;
+
+/// An outline no longer than this many times its size is about as wide as
+/// long: a circle's has 3.5, a square's 4.
+const COMPACT: f64 = 6.0;
+
+/// Two places of an outline are across from each other where the way along it
+/// is this many times the way between them.
+const ACROSS: f64 = 3.0;
+
 /// A layer's outlines as few straight lines, each close to the drawn one:
 /// fills are drawn with thousands of short steps. The same outline comes out
 /// the same wherever its curves start; one that is small where little detail
@@ -72,18 +83,26 @@ fn simpler(outlines: &[Vec<Pt>], local: &Local) -> Vec<Curve> {
     let mut grid = Grid::new(0.3e-3);
     let mut all = Vec::new();
     for (n, p) in outlines.iter().enumerate() {
+        let mut along = 0.0;
         for w in p.windows(2) {
             let (lo, hi) = span(w[0], w[1], 0.0);
             grid.put(lo, hi, all.len() as u32);
-            all.push((n, w[0], w[1]));
+            all.push((n, w[0], w[1], along));
+            along += dist(w[0], w[1]);
         }
     }
-    let next = |n: usize, p: Pt, most: f64| {
+    // or to its own other side, where the way along it is far longer: across
+    // a track or a neck
+    let next = |n: usize, (p, along): (Pt, f64), whole: f64, most: f64| {
         let (lo, hi) = span(p, p, most);
         let others = grid.near(lo, hi).into_iter().map(|k| all[k as usize]);
         others
-            .filter(|o| o.0 != n)
-            .map(|o| to_segment(p, o.1, o.2).1)
+            .filter_map(|(m, a, b, from)| {
+                let away = to_segment(p, a, b).1;
+                let way = (from - along).abs().min((from + dist(a, b) - along).abs());
+                let way = way.min(whole - way.min(whole));
+                (m != n || way > ACROSS * away).then_some(away)
+            })
             .fold(most, f64::min)
     };
     let mut out = Vec::new();
@@ -94,14 +113,21 @@ fn simpler(outlines: &[Vec<Pt>], local: &Local) -> Vec<Curve> {
             .unwrap_or(0);
         let (area, middle) = area_of(loops);
         let own = area.abs().sqrt();
+        let mut long = vec![0.0];
+        long.extend(loops.windows(2).scan(0.0, |sum, w| {
+            *sum += dist(w[0], w[1]);
+            Some(*sum)
+        }));
+        let whole = long.last().copied().unwrap_or(0.0);
         let off: Vec<f64> = loops
             .iter()
-            .map(|&p| {
+            .zip(&long)
+            .map(|(&p, &along)| {
                 let free = (OFF_PLACE * local.least(p)).min(OFF_OWN * own);
                 if free <= OFF {
                     return OFF;
                 }
-                (OFF_NEXT * next(n, p, free / OFF_NEXT)).max(OFF)
+                (OFF_NEXT * next(n, (p, along), whole, free / OFF_NEXT)).max(OFF)
             })
             .collect();
         let mut kept = vec![0];
@@ -109,7 +135,9 @@ fn simpler(outlines: &[Vec<Pt>], local: &Local) -> Vec<Curve> {
         fewer(loops, (far, loops.len() - 1), &off, &mut kept);
         let mut few: Vec<Pt> = kept.iter().map(|&k| loops[k]).collect();
         let (left, _) = area_of(&few);
-        if own < 5.0 * local.least(middle) && left.abs() > 0.3 * area.abs() {
+        // a track's far ends would leave their place
+        let compact = whole < COMPACT * own;
+        if compact && own < 5.0 * local.least(middle) && left.abs() > 0.3 * area.abs() {
             let k = (area / left).abs().sqrt();
             for p in &mut few {
                 *p = [0, 1].map(|i| middle[i] + k * (p[i] - middle[i]));
@@ -421,9 +449,10 @@ impl Layers {
     }
 
     /// Per layer, whether each triangle lacks copper there. Triangles that no
-    /// copper edge parts are alike, so one of them is asked. Where a gap
-    /// between two nets is too narrow for the mesh to follow both its edges
-    /// they would be one piece: there each is asked, and stands by itself.
+    /// copper edge parts are alike and go by most of them; where an outline
+    /// too fine for the mesh has a gap they are not, and each goes by itself.
+    /// Where a gap between two nets is too narrow for the mesh to follow both
+    /// its edges they would be one piece: there each is asked too.
     #[must_use]
     pub fn missing(
         &self,
@@ -432,18 +461,15 @@ impl Layers {
         threads: usize,
     ) -> Vec<Vec<bool>> {
         let mut part = vec![NONE; plan.t.len()];
-        let mut largest: Vec<usize> = Vec::new();
+        let mut pieces = 0;
         for first in 0..plan.t.len() {
             if part[first] != NONE {
                 continue;
             }
-            let n = largest.len() as u32;
+            let n = pieces as u32;
             part[first] = n;
-            let (mut queue, mut best) = (vec![first], first);
+            let mut queue = vec![first];
             while let Some(t) = queue.pop() {
-                if plan.area[t] > plan.area[best] {
-                    best = t;
-                }
                 for e in plan.t2e[t].map(|e| e as usize) {
                     if plan.rim[e] {
                         continue;
@@ -456,7 +482,7 @@ impl Layers {
                     }
                 }
             }
-            largest.push(best);
+            pieces += 1;
         }
         let every: Vec<usize> = (0..self.len()).collect();
         crate::kernel::cut::par_map_items(&every, threads, &|&l| {
@@ -467,14 +493,31 @@ impl Layers {
                     .find(|&&k| conductors[k].contains(plan.centre(t)));
                 on.map(|&k| planes[k].1.as_str())
             };
-            let whole: Vec<Option<&str>> = largest.iter().map(|&t| net(t)).collect();
-            let mut out: Vec<bool> = part.iter().map(|&n| whole[n as usize].is_none()).collect();
+            let own: Vec<Option<&str>> = (0..part.len()).map(net).collect();
+            // per piece its area, and that with copper
+            let mut area = vec![[0.0; 2]; pieces];
+            for (t, net) in own.iter().enumerate() {
+                let of = &mut area[part[t] as usize];
+                of[0] += plan.area[t];
+                of[1] += if net.is_some() { plan.area[t] } else { 0.0 };
+            }
+            let lacks = |(t, &n): (usize, &u32)| {
+                let [all, copper] = area[n as usize];
+                if copper < ALIKE * all {
+                    true
+                } else if copper > (1.0 - ALIKE) * all {
+                    false
+                } else {
+                    own[t].is_none()
+                }
+            };
+            let mut out: Vec<bool> = part.iter().enumerate().map(lacks).collect();
             // one net on the layer cannot meet another
             if mine.iter().all(|&k| planes[k].1 == planes[mine[0]].1) {
                 return out;
             }
             let each: Vec<Option<&str>> = (0..out.len())
-                .map(|t| if out[t] { None } else { net(t) })
+                .map(|t| if out[t] { None } else { own[t] })
                 .collect();
             // the nets that meet at each corner
             let mut at: BTreeMap<u32, Vec<&str>> = BTreeMap::new();

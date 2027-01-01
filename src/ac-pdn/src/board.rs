@@ -823,10 +823,11 @@ impl Builder<'_> {
             let (from, to) = (at(&plus[i]), at(&minus[j]));
             let d = [to[0] - from[0], to[1] - from[1]];
             let l = d[0].hypot(d[1]);
-            // a pad's extent across the current
+            // a pad's width through its middle across the current: that of the
+            // ellipse in its box, which at a slant a round pad has too
             let wide = |r: &Reach| {
                 let s = [0, 1].map(|k| r.bounds[1][k] - r.bounds[0][k]);
-                (s[0] * d[1] / l).abs().max((s[1] * d[0] / l).abs())
+                (d[1] / l / s[0]).hypot(d[0] / l / s[1]).recip()
             };
             let width = wide(&plus[i]).min(wide(&minus[j]));
             group.iter_mut().filter(|g| **g == b).for_each(|g| *g = a);

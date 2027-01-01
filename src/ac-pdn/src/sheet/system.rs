@@ -2053,10 +2053,14 @@ impl Operator<'_> {
         let n = self.n();
         let whole = n + self.told.iter().map(|t| t.of.nrows()).sum::<usize>();
         let mut out = vec![Complex64::new(0.0, 0.0); n * columns];
-        let theta: Vec<Complex64> = self.terms[self.main..]
-            .iter()
-            .map(|t| self.weight(t.0, w))
-            .collect();
+        // what the factor does not have, and what it has too much of
+        let factored = self.terms[..self.main].iter();
+        let less = factored
+            .map(|t| (&t.1, self.weight(t.0, w) * (1.0 - held(t.0, w))))
+            .filter(|t| t.1.norm() > 0.0);
+        let more = self.terms[self.main..].iter();
+        let more = more.map(|t| (&t.1, self.weight(t.0, w)));
+        let terms: Vec<(&Term, Complex64)> = less.chain(more).collect();
         for (x, out) in x.chunks(n).zip(out.chunks_mut(n)) {
             let mut from = x.to_vec();
             from.resize(whole, Complex64::new(0.0, 0.0));
@@ -2070,7 +2074,7 @@ impl Operator<'_> {
                 }
             }
             let mut to = vec![Complex64::new(0.0, 0.0); whole];
-            for ((_, t), theta) in self.terms[self.main..].iter().zip(&theta) {
+            for (t, theta) in &terms {
                 for (_, i, j, v) in t.entries() {
                     to[i] += theta * from[j] * v;
                     if i != j {
@@ -2270,6 +2274,20 @@ impl Operator<'_> {
 const SETTLED: f64 = 1e-5;
 const STEPS: usize = 40;
 
+/// The factor has the charge between the planes as it would weigh at this
+/// frequency (rad/s) at least, far below where they resonate.
+const CHARGED: f64 = std::f64::consts::TAU * 30e6;
+
+/// How many times its weight a term has in the factor. At low frequency the
+/// planes' charge alone holds what two nets have in common, too weakly for the
+/// digits there are; the iteration takes the rest back.
+fn held(k: Weight, w: f64) -> f64 {
+    match k {
+        Weight::Shunt(..) => (CHARGED / w).powi(2).max(1.0),
+        _ => 1.0,
+    }
+}
+
 /// Reciprocal condition number below which a system has no answer. What two
 /// nets have in common is held by their capacitance alone, far weaker than
 /// all else at low frequency; the loops, solved apart from it, do not feel it.
@@ -2314,7 +2332,7 @@ impl Solver<'_> {
             let mut a = SymMatrix::zeros(Arc::clone(&self.op.pattern));
             let values = a.values_mut();
             for (k, t) in &self.op.terms[..self.op.main] {
-                let theta = self.op.weight(*k, w);
+                let theta = self.op.weight(*k, w) * held(*k, w);
                 for (slot, _, _, v) in t.entries() {
                     values[slot] += theta * v;
                 }
