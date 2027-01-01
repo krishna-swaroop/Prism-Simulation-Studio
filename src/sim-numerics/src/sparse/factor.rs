@@ -122,11 +122,33 @@ impl Factorization {
     /// [`SparseError::PatternMismatch`], [`SparseError::Singular`],
     /// [`SparseError::NumericallyBroken`] or a backend error.
     pub fn new(symbolic: &SymbolicAnalysis, a: &SymMatrix) -> Result<Self, SparseError> {
+        Self::checked(symbolic, a, None)
+    }
+
+    /// As [`Self::new`], for a matrix known to have one weak mode that the
+    /// answer does not need to all digits: it is singular only where its
+    /// reciprocal condition number is less than `least`.
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    pub fn with_least(
+        symbolic: &SymbolicAnalysis,
+        a: &SymMatrix,
+        least: f64,
+    ) -> Result<Self, SparseError> {
+        Self::checked(symbolic, a, Some(least))
+    }
+
+    fn checked(
+        symbolic: &SymbolicAnalysis,
+        a: &SymMatrix,
+        least: Option<f64>,
+    ) -> Result<Self, SparseError> {
         if !Arc::ptr_eq(&symbolic.pattern, a.pattern()) && symbolic.pattern != *a.pattern() {
             return Err(SparseError::PatternMismatch);
         }
         let f = Self(symbolic.ldlt.factor(a.csc(), &symbolic.settings)?);
-        check::verify(a, |b| f.solve(b, 1))?;
+        check::verify(a, least, |b| f.solve(b, 1))?;
         Ok(f)
     }
 

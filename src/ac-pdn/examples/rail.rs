@@ -54,7 +54,21 @@ fn main() -> Result<(), String> {
             across: v.get(5).copied().unwrap_or(3.0),
         };
         let settings = (sizes, v[2] * 1e-3, s.threads);
-        ac_pdn::rail::run_sheet(&m, settings, &freqs)?
+        // STEADY=1: joined with the circuit's answer below, in the same window
+        if std::env::var_os("STEADY").is_some() {
+            let area = match std::env::var("WINDOW_MM") {
+                Ok(w) => Some(window(&w)?),
+                Err(_) => None,
+            };
+            let nets = (rail.as_str(), reference.as_str());
+            let copper = ac_pdn::steady::circuit(&bytes, nets, &parts, area)?;
+            let copper = copper.ok_or("no copper joins the parts")?;
+            let top = std::f64::consts::TAU * ac_pdn::rail::meeting(&m)?[1];
+            let slow = ac_pdn::slow::Slow::new(&copper, top, s.threads)?;
+            ac_pdn::rail::run_from_dc(&m, settings, (&slow, &freqs))?
+        } else {
+            ac_pdn::rail::run_sheet(&m, settings, &freqs)?
+        }
     } else {
         ac_pdn::rail::run(&m, s, &freqs)?
     };
@@ -68,6 +82,9 @@ fn main() -> Result<(), String> {
         r.worst_circle,
         t0.elapsed().as_secs_f64()
     );
+    if let Some(gap) = r.gap {
+        println!("the halves differ by {:.1} %", 100.0 * gap);
+    }
     if r.left_open > 0 {
         println!("left open: {} openings", r.left_open);
     }
@@ -151,6 +168,18 @@ fn num(s: &str) -> Result<f64, String> {
     s.parse::<f64>().map_err(|e| format!("{s}: {e}"))
 }
 
+/// `x0,y0,x1,y1` in mm.
+fn window(w: &str) -> Result<[[f64; 2]; 2], String> {
+    let w: Vec<f64> = w
+        .split(',')
+        .map(|x| num(x).map(|v| v * 1e-3))
+        .collect::<Result<_, _>>()?;
+    let [x0, y0, x1, y1] = w[..] else {
+        return Err("WINDOW_MM=x0,y0,x1,y1".into());
+    };
+    Ok([[x0, y0], [x1, y1]])
+}
+
 /// What the environment changes in the model, for reference checks.
 fn adjust(m: &mut ac_pdn::board::Model) -> Result<(), String> {
     if let Some(r) = std::env::var("BARREL_MM")
@@ -165,11 +194,7 @@ fn adjust(m: &mut ac_pdn::board::Model) -> Result<(), String> {
     }
     // WINDOW_MM=x0,y0,x1,y1 (board coordinates): keep the copper inside
     if let Ok(w) = std::env::var("WINDOW_MM") {
-        let w: Vec<f64> = w
-            .split(',')
-            .map(|x| num(x).map(|v| v * 1e-3))
-            .collect::<Result<_, _>>()?;
-        crop(m, [[w[0], w[1]], [w[2], w[3]]]);
+        crop(m, window(&w)?);
     }
     // SOLID=1: every plane without its holes, to see what they add
     if std::env::var_os("SOLID").is_some() {

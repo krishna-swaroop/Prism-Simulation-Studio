@@ -268,6 +268,42 @@ fn pieces(c: &Conductor) -> (Vec<Option<usize>>, Vec<bool>) {
     (piece, planes)
 }
 
+/// Takes the pieces of conductor `k` that join two barrels or more for planes;
+/// whether there are any.
+fn join(c: &Conductor, (piece, plane): &mut Pieces, barrels: &[Barrel], k: usize) -> bool {
+    let mut on = vec![0; plane.len()];
+    for b in barrels.iter().filter(|b| b.meets.contains_key(&k)) {
+        let solids = c.solids.iter().zip(piece.iter());
+        let under = solids.filter(|(s, _)| s.role == Role::Add && s.shape.contains(b.centre));
+        let mine: BTreeSet<usize> = under.filter_map(|(_, p)| *p).collect();
+        mine.into_iter().for_each(|p| on[p] += 1);
+    }
+    let mut any = false;
+    for (plane, _) in plane.iter_mut().zip(on).filter(|(_, n)| *n > 1) {
+        *plane = true;
+        any = true;
+    }
+    any
+}
+
+/// The pieces of a conductor that a pad is part of.
+fn pieces_of(
+    c: &Conductor,
+    piece: &[Option<usize>],
+    pad: &board_region::Region,
+) -> BTreeSet<usize> {
+    let held = |s: &Solid| {
+        let mut rim = s.shape.loops.iter().flatten();
+        rim.any(|c| board_region::contains(pad, c.at(0.5)))
+            || board_region::corner(pad).is_some_and(|p| s.shape.contains(p))
+    };
+    let solids = c.solids.iter().zip(piece);
+    solids
+        .filter(|(s, _)| held(s))
+        .filter_map(|(_, p)| *p)
+        .collect()
+}
+
 /// A zone fill the size of a plane.
 fn is_fill(s: &Solid) -> bool {
     let b = s.shape.bbox;
@@ -282,17 +318,10 @@ fn with_pads(
     (piece, _): &Pieces,
     (planes, pads): (&Conductor, &[&board_region::Region]),
 ) -> Conductor {
-    let held = |s: &Solid| {
-        pads.iter().any(|pad| {
-            let mut rim = s.shape.loops.iter().flatten();
-            rim.any(|c| board_region::contains(pad, c.at(0.5)))
-                || board_region::corner(pad).is_some_and(|p| s.shape.contains(p))
-        })
-    };
     let all = || c.solids.iter().zip(piece);
-    let mine: BTreeSet<usize> = all()
-        .filter(|(s, _)| held(s))
-        .filter_map(|(_, p)| *p)
+    let mine: BTreeSet<usize> = pads
+        .iter()
+        .flat_map(|pad| pieces_of(c, piece, pad))
         .collect();
     let mut solids = planes.solids.clone();
     let there = |s: &Solid| planes.solids.iter().any(|o| o.shape.bbox == s.shape.bbox);
@@ -314,19 +343,7 @@ fn reached(
         .collect();
     let (piece, planes) = &parts[k];
     let solids = &conductors[k].solids;
-    let mine: BTreeSet<usize> = solids
-        .iter()
-        .zip(piece)
-        .filter(|(s, _)| {
-            s.shape
-                .loops
-                .iter()
-                .flatten()
-                .any(|c| board_region::contains(pad, c.at(0.5)))
-                || board_region::corner(pad).is_some_and(|p| s.shape.contains(p))
-        })
-        .filter_map(|(_, p)| *p)
-        .collect();
+    let mine = pieces_of(&conductors[k], piece, pad);
     let pour = mine.iter().any(|&p| planes[p]);
     if !inside.is_empty() || pour {
         return (inside, pour);
@@ -442,7 +459,16 @@ fn build(
         }
     }
     let conductors: Vec<Conductor> = m.conductors.iter().map(conductor_of).collect();
-    let parts: Vec<Pieces> = conductors.iter().map(pieces).collect();
+    let mut parts: Vec<Pieces> = conductors.iter().map(pieces).collect();
+    let mut bars = barrels(&m);
+    if flat.is_some() {
+        // a track that joins barrels carries current like a plane does
+        for (k, c) in conductors.iter().enumerate() {
+            if join(c, &mut parts[k], &bars, k) {
+                planes.insert(k);
+            }
+        }
+    }
     // a plane is the pieces with a large fill; the lands beside it are not
     let whole: Vec<Conductor> = conductors
         .iter()
@@ -454,7 +480,6 @@ fn build(
         })
         .collect();
     let mut whole = whole;
-    let mut bars = barrels(&m);
     if let Some(flat) = flat {
         // the layer of a part in a pour, with all its copper
         for (n, port) in m.pad_ports.iter().enumerate() {

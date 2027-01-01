@@ -2,7 +2,7 @@
 
 use super::dense::{add, eigen, lower, par, product, times};
 use super::field::{Cell, Side, across, same};
-use super::layers::Layers;
+use super::layers::{Layers, WIDE};
 use super::plan::{NONE, Plan};
 use super::reduced;
 use crate::kernel::curve::{Pt, cross, sub};
@@ -73,7 +73,8 @@ enum State {
     /// None far and wide, nor beyond it: flux runs straight on to the next
     /// layer (`true`: below), whose field it has.
     Follows(bool),
-    /// None far and wide, between two layers: the two cavities are one.
+    /// None far and wide, between two layers that have copper or a field: the
+    /// two cavities are one.
     Gone,
 }
 
@@ -242,16 +243,28 @@ impl<'a> System<'a> {
 
     fn states(&self, copper: &[Vec<bool>]) -> Vec<Vec<State>> {
         let (nl, nt) = (self.layers.len(), self.plan.t.len());
+        // how far a field on layer `l` spreads at a triangle: by the way to
+        // the nearest copper over or under it
+        let spread = |l: usize, t: usize| -> f64 {
+            let above = (0..l).rev().find(|&k| !self.missing[k][t]);
+            let below = (l + 1..nl).find(|&k| !self.missing[k][t]);
+            let up = above.map(|k| self.layers.height(k, l));
+            let down = below.map(|k| self.layers.height(l, k));
+            let nearest = up.into_iter().chain(down).reduce(f64::min);
+            nearest.map_or_else(|| self.layers.widest(l), |h| WIDE * h)
+        };
         let far: Vec<Vec<bool>> = (0..nl)
             .map(|l| {
-                let widest = self.layers.widest(l);
-                let away = self.copper_distance(&copper[l], 1.5 * widest);
+                let widest: Vec<f64> = (0..nt).map(|t| spread(l, t)).collect();
+                let open = (0..nt).filter(|&t| self.missing[l][t]);
+                let most = open.map(|t| widest[t]).fold(0.0, f64::max);
+                let away = self.copper_distance(&copper[l], 1.5 * most);
                 let one = |t: usize| {
                     let v = self.plan.t[t].map(|v| v as usize);
                     self.missing[l][t]
                         && !v.iter().any(|&v| copper[l][v])
-                        && (v.iter().all(|&v| away[v] > widest)
-                            || self.plan.area[t] > 0.43 * widest * widest)
+                        && (v.iter().all(|&v| away[v] > widest[t])
+                            || self.plan.area[t] > 0.43 * widest[t] * widest[t])
                 };
                 (0..nt).map(one).collect()
             })
@@ -287,6 +300,20 @@ impl<'a> System<'a> {
                 let any = || self.plan.t[t].iter().any(|&v| below[v as usize]);
                 if state[t] == State::Follows(false) && any() {
                     state[t] = State::Near;
+                }
+            }
+        }
+        // a layer with a field farther out does not end at this one, which
+        // would hold it back like copper: it is not there at all
+        for t in 0..nt {
+            for down in [true, false] {
+                let mut beyond = false;
+                for k in 0..nl {
+                    let state = &mut out[if down { k } else { nl - 1 - k }][t];
+                    beyond |= *state == State::Near;
+                    if beyond && *state == State::Follows(down) {
+                        *state = State::Gone;
+                    }
                 }
             }
         }
@@ -371,15 +398,12 @@ impl<'a> System<'a> {
     /// The cavity next to layer `l` at triangle `t`, above or below.
     fn beside(&self, l: usize, t: usize, below: bool) -> Option<Cavity> {
         let mut k = l;
-        let mut h = 0.0;
         loop {
-            if below {
-                h += self.layers.cavities.get(k)?.h;
-                k += 1;
+            k = if below {
+                (k + 1 < self.layers.len()).then_some(k + 1)?
             } else {
-                k = k.checked_sub(1)?;
-                h += self.layers.cavities[k].h;
-            }
+                k.checked_sub(1)?
+            };
             if self.state[k][t] != State::Gone {
                 break;
             }
@@ -390,7 +414,7 @@ impl<'a> System<'a> {
         Some(Cavity {
             upper,
             lower,
-            h,
+            h: self.layers.height(upper, lower),
             straight,
         })
     }
@@ -526,8 +550,7 @@ impl<'a> System<'a> {
         if v.len() > 1 {
             return 0.0;
         }
-        let h: f64 = self.layers.cavities[upper..lower].iter().map(|c| c.h).sum();
-        h / std::f64::consts::TAU * (radii[v[0] as usize] / r).ln()
+        self.layers.height(upper, lower) / std::f64::consts::TAU * (radii[v[0] as usize] / r).ln()
     }
 
     /// The voltage from `a` to `b` in layer `l`, the mean over a strip
@@ -1963,11 +1986,7 @@ impl Operator<'_> {
     }
 
     fn weight(&self, k: Weight, w: f64) -> Complex64 {
-        let z = |a: usize, b: usize| {
-            (a..b)
-                .map(|c| self.layers.cavities[c].series(w))
-                .sum::<Complex64>()
-        };
+        let z = |a: usize, b: usize| self.layers.series(a, b, w);
         match k {
             Weight::Series(a, b) => z(a, b).inv(),
             Weight::Shunt(u, l) => (u..l)
@@ -2223,6 +2242,11 @@ impl Operator<'_> {
 const SETTLED: f64 = 1e-5;
 const STEPS: usize = 40;
 
+/// Reciprocal condition number below which a system has no answer. What two
+/// nets have in common is held by their capacitance alone, far weaker than
+/// all else at low frequency; the loops, solved apart from it, do not feel it.
+const LEAST: f64 = 1e-15;
+
 /// Frequencies up to which each is solved in full.
 const FEW: usize = 6;
 
@@ -2260,7 +2284,7 @@ impl Solver<'_> {
                     values[slot] += theta * v;
                 }
             }
-            let factor = Factorization::new(&self.symbolic, &a).map_err(text)?;
+            let factor = Factorization::with_least(&self.symbolic, &a, LEAST).map_err(text)?;
             let seen = |x: &[Complex64]| {
                 let z = |i: usize, j: usize| -> Complex64 {
                     self.ports[i].iter().map(|&(k, v)| v * x[j * n + k]).sum()

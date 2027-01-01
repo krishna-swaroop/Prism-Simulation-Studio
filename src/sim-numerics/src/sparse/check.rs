@@ -8,8 +8,13 @@ const UNIT_ROUNDOFF: f64 = f64::EPSILON / 2.0;
 
 /// Solves the probe with `solve` and checks its backward error and the
 /// bound it puts on the condition number.
+///
+/// # Errors
+/// A condition number whose reciprocal is less than `least`, by default
+/// `√n u`, and a backward error past its bound.
 pub(crate) fn verify(
     a: &SymMatrix,
+    least: Option<f64>,
     solve: impl Fn(&[Complex64]) -> Result<Vec<Complex64>, SparseError>,
 ) -> Result<(), SparseError> {
     let n = a.n();
@@ -22,7 +27,8 @@ pub(crate) fn verify(
     a.mul_vec(&x, &mut ax)?;
     let d = diagonal_scale(a);
     let rcond = 1.0 / (scaled_norm_inf(a, &d) * growth(&x, &b, &d));
-    if rcond.is_nan() || rcond < (n as f64).sqrt() * UNIT_ROUNDOFF {
+    let least = least.unwrap_or((n as f64).sqrt() * UNIT_ROUNDOFF);
+    if rcond.is_nan() || rcond < least {
         return Err(SparseError::Singular { rcond });
     }
     let backward_error = backward_error(&ax, &x, &b, a.norm_inf());

@@ -149,6 +149,10 @@ fn a_loop_goes_over_to_steady_flow() -> Result<(), String> {
 /// A track `w` wide over a plane, `h` between them, by what 2 mm more of it
 /// add: inductance (pH/mm) and resistance (mΩ/mm).
 fn track(w: f64, h: f64, t: [f64; 2], f: f64) -> Result<(f64, f64), String> {
+    loss_per_length(&track_model(w, h, t), f)
+}
+
+fn track_model(w: f64, h: f64, t: [f64; 2]) -> Model {
     let rect = |lo: Pt, hi: Pt| {
         let p = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]];
         let side = |k: usize| Curve::Line {
@@ -167,7 +171,7 @@ fn track(w: f64, h: f64, t: [f64; 2], f: f64) -> Result<(f64, f64), String> {
         centre: [x, 0.0],
         r: 0.05e-3,
     };
-    let m = Model {
+    Model {
         planes: vec![
             ("F.Cu".into(), "VDD".into()),
             ("In1.Cu".into(), "GND".into()),
@@ -198,8 +202,11 @@ fn track(w: f64, h: f64, t: [f64; 2], f: f64) -> Result<(f64, f64), String> {
         openings: Vec::new(),
         zones: Vec::new(),
         bare: Vec::new(),
-    };
-    let z = &solve(&m, &[f])?.z[0];
+    }
+}
+
+fn loss_per_length(m: &Model, f: f64) -> Result<(f64, f64), String> {
+    let z = &solve(m, &[f])?.z[0];
     let own = |i: usize, j: usize| z.get(i, i) + z.get(j, j) - z.get(i, j) - z.get(j, i);
     let more = own(0, 2) - own(0, 1);
     Ok((more.im / (TAU * f) * 1e12 / 2.0, more.re * 1e3 / 2.0))
@@ -221,6 +228,48 @@ fn a_track_loses_what_its_cross_section_does() -> Result<(), String> {
         let what = format!("{w:e} at {f:e}: {own:.1} pH/mm, {lost:.2} mΩ/mm");
         assert!((own / l - 1.0).abs() < 0.06, "{what} for {l}");
         assert!((lost / r - 1.0).abs() < near, "{what} for {r}");
+    }
+    Ok(())
+}
+
+/// A layer between the two that has copper far away only changes nothing.
+#[test]
+fn a_layer_without_copper_is_not_there() -> Result<(), String> {
+    let (h, t) = (0.4e-3, [35e-6, 15e-6]);
+    let bare = track_model(1e-3, h, t);
+    let mut with = track_model(1e-3, h, t);
+    let (upper, foil) = (0.15e-3, 30e-6);
+    let part = |h: f64, t: [f64; 2], (a, b): (usize, usize)| {
+        let mut stack = bare.gaps[0].stack.clone();
+        (stack.h, stack.thickness) = (h, t.map(Some));
+        Gap {
+            upper: a,
+            lower: b,
+            stack,
+        }
+    };
+    with.gaps = vec![
+        part(upper, [t[0], foil], (0, 1)),
+        part(h - upper - foil, [foil, t[1]], (1, 2)),
+    ];
+    with.planes.insert(1, ("In0.Cu".into(), "GND".into()));
+    let (lo, hi) = ([5.7e-3, 1.7e-3], [5.9e-3, 1.9e-3]);
+    let p = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]];
+    let side = |k: usize| Curve::Line {
+        a: p[k],
+        b: p[(k + 1) % 4],
+    };
+    let far = Conductor::new(vec![Solid {
+        shape: Shape::new(vec![(0..4).map(side).collect()]),
+        role: Role::Add,
+        group: 0,
+    }]);
+    with.conductors.insert(1, far);
+    with.posts.iter_mut().for_each(|p| p.lower = 2);
+    for f in [14.465e6, 60e6] {
+        let (one, two) = (loss_per_length(&bare, f)?, loss_per_length(&with, f)?);
+        assert!((two.0 / one.0 - 1.0).abs() < 0.01, "{one:?} {two:?}");
+        assert!((two.1 / one.1 - 1.0).abs() < 0.02, "{one:?} {two:?}");
     }
     Ok(())
 }

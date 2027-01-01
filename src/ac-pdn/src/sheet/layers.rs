@@ -5,8 +5,10 @@ use crate::assembly::Gap;
 use crate::kernel::curve::{Curve, Pt, cross, dist, sub};
 use crate::kernel::region::{Clause, Region, scale_of};
 use crate::kernel::shape::Conductor;
-use crate::policy::COPPER_THICKNESS;
+use crate::material::Series;
+use crate::policy::{COPPER_THICKNESS, MU0};
 use pi_board::material::Stack;
+use sim_numerics::Complex64;
 use std::collections::BTreeMap;
 
 /// How far a simpler outline may leave the drawn one: the least (m), and as a
@@ -191,6 +193,10 @@ pub struct Layers {
     pub thickness: Vec<f64>,
 }
 
+/// How far an opening's field spreads from its copper, over the way to the next
+/// layer.
+pub const WIDE: f64 = 2.5;
+
 impl Layers {
     /// # Errors
     /// Neighbouring layers without a known gap.
@@ -231,6 +237,22 @@ impl Layers {
         })
     }
 
+    /// From the lower face of layer `upper` to the upper face of `lower`, the
+    /// layers between without copper (m).
+    #[must_use]
+    pub fn height(&self, upper: usize, lower: usize) -> f64 {
+        let gaps: f64 = self.cavities[upper..lower].iter().map(|c| c.h).sum();
+        gaps + self.thickness[upper + 1..lower].iter().sum::<f64>()
+    }
+
+    /// Series impedance per square of that gap at `w` (rad/s): only the two
+    /// layers that bound it carry its current.
+    #[must_use]
+    pub fn series(&self, upper: usize, lower: usize, w: f64) -> Complex64 {
+        let across = Complex64::new(0.0, w * MU0 * self.height(upper, lower));
+        across + self.cavities[upper].plate(0, w) + self.cavities[lower - 1].plate(1, w)
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.slices.len()
@@ -247,7 +269,7 @@ impl Layers {
     pub fn widest(&self, l: usize) -> f64 {
         let beside = [l.checked_sub(1), Some(l)].into_iter().flatten();
         let heights = beside.filter_map(|c| self.cavities.get(c).map(|s| s.h));
-        2.5 * heights.fold(f64::INFINITY, f64::min)
+        WIDE * heights.fold(f64::INFINITY, f64::min)
     }
 
     /// Points where copper of two nets meets on one layer, which would join

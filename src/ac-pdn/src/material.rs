@@ -41,19 +41,22 @@ pub fn crowding(series: Complex64, field: f64) -> Complex64 {
 pub trait Series {
     /// Series impedance per square, `jωμ₀h` and both plates' own.
     fn series(&self, w: f64) -> Complex64;
+    /// The own impedance of the upper (0) or lower (1) plate.
+    fn plate(&self, side: usize, w: f64) -> Complex64;
     /// Shunt admittance per area, `jωε/h`.
     fn shunt(&self, w: f64) -> Complex64;
 }
 
 impl Series for Stack {
     fn series(&self, w: f64) -> Complex64 {
-        let plate = |t: Option<f64>| {
-            t.map_or_else(
-                || thick(self.sigma, w),
-                |t| wall_impedance(t, self.sigma, w),
-            )
-        };
-        Complex64::new(0.0, w * MU0 * self.h) + plate(self.thickness[0]) + plate(self.thickness[1])
+        Complex64::new(0.0, w * MU0 * self.h) + self.plate(0, w) + self.plate(1, w)
+    }
+
+    fn plate(&self, side: usize, w: f64) -> Complex64 {
+        self.thickness[side].map_or_else(
+            || thick(self.sigma, w),
+            |t| wall_impedance(t, self.sigma, w),
+        )
     }
 
     fn shunt(&self, w: f64) -> Complex64 {
