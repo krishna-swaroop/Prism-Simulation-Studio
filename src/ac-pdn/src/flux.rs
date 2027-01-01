@@ -7,10 +7,13 @@
 use crate::kernel::cut::par_map_items;
 use crate::policy::MU0;
 use peec_loop::kernel::{Axis, Bar, Element, evaluate};
-use std::collections::HashMap;
 
-/// Points of a box along each way that stand for what is in it.
-const POINTS: [usize; 3] = [4, 4, 3];
+/// Points of a box along each way that stand for what is in it, by how far
+/// off it is seen from: as an error falls with the ratio of radius to distance
+/// to the power of the points, fewer do as well.
+const POINTS: [[usize; 3]; 3] = [[4, 4, 3], [3, 3, 3], [2, 2, 2]];
+/// Radii off from which the second and the third do.
+const COARSE: [f64; 2] = [2.1, 3.2];
 const LEAF: usize = 24;
 /// A box is seen as its points from further off than this many of its radii.
 const FAR: f64 = 1.7;
@@ -37,17 +40,28 @@ struct Node {
     range: (usize, usize),
     centre: [f64; 3],
     radius: f64,
+    /// Its points, fine ones first.
+    grids: [Grid; 3],
+    parts: Option<(usize, usize)>,
+}
+
+/// Points that stand for what is in a box.
+struct Grid {
     /// Chebyshev points along each way.
     ways: [Vec<f64>; 3],
-    parts: Option<(usize, usize)>,
+    /// All of them, from the box's centre, by way.
+    all: [Vec<f32>; 3],
 }
 
 /// Which others a target sees one by one and which boxes as points.
 #[derive(Default)]
 struct Seen {
-    /// With the inductance and its slope as the target rises.
-    near: Vec<(u32, f32, f32)>,
-    far: Vec<u32>,
+    /// Sources that follow each other, from one to before another.
+    near: Vec<(u32, u32)>,
+    /// Theirs in turn: the inductance and its slope as the target rises.
+    pairs: Vec<[f32; 2]>,
+    /// Boxes and which of their grids.
+    far: Vec<(u32, u8)>,
 }
 
 /// The currents along one axis.
@@ -126,7 +140,7 @@ impl Flux {
                 of[k] = (n as u32, height(k) - mean);
             }
         }
-        let near = foils.near();
+        let place = foils.places();
         let every: Vec<usize> = (0..elements.len()).collect();
         let chunks: Vec<&[usize]> = every.chunks(RUN).collect();
         let tell = |some: &&[usize]| {
@@ -137,7 +151,10 @@ impl Flux {
                 };
                 let at = middle(me);
                 let mut out = Vec::new();
-                for &(m, own, slope) in near.get(&of[i].0).copied().unwrap_or_default() {
+                let (axis, at_axis) = place[of[i].0 as usize];
+                let near = foils.axes.get(axis as usize);
+                let near = near.into_iter().flat_map(|a| a.near(at_axis as usize));
+                for (m, own, slope) in near {
                     let others = &groups[m as usize];
                     if mine.len() < 2 || others.len() < 2 {
                         continue;
@@ -284,32 +301,58 @@ impl Foils {
     /// rises, from the currents and then the currents times their height.
     fn times(&self, x: &[f64], q: usize) -> Vec<f64> {
         let mut out = vec![0.0; self.count * 2 * q];
+        let mut from = 0;
+        while from < q {
+            let to = (from + 8).min(q);
+            if to - from > 4 {
+                self.some::<8>(x, (from..to, q), &mut out);
+            } else {
+                self.some::<4>(x, (from..to, q), &mut out);
+            }
+            from = to;
+        }
+        out
+    }
+
+    /// [`Self::times`] for the patterns `which` of `q`, no more than `Q`.
+    fn some<const Q: usize>(
+        &self,
+        x: &[f64],
+        (which, q): (std::ops::Range<usize>, usize),
+        out: &mut [f64],
+    ) {
         for axis in &self.axes {
-            let moments = axis.moments(x, q, self.threads);
+            // the currents as the sources follow each other
+            let one = |s: &Source| {
+                let from = &x[s.name as usize * 2 * q..(s.name as usize + 1) * 2 * q];
+                let mut to = [[0.0f32; Q]; 2];
+                for (n, k) in which.clone().enumerate() {
+                    (to[0][n], to[1][n]) = (from[k] as f32, from[q + k] as f32);
+                }
+                to
+            };
+            let own: Vec<[[f32; Q]; 2]> = axis.sources.iter().map(one).collect();
+            let moments = axis.moments(&own, self.threads);
             let every: Vec<usize> = (0..axis.sources.len()).collect();
             let chunks: Vec<&[usize]> = every.chunks(RUN).collect();
             let parts = par_map_items(&chunks, self.threads, &|some| {
-                let mut to = vec![0.0; some.len() * 2 * q];
-                for (&i, to) in some.iter().zip(to.chunks_mut(2 * q)) {
-                    axis.at(i, (x, &moments), to);
-                }
-                to
+                let one = |&i: &usize| axis.at(i, (&own, &moments));
+                some.iter().map(one).collect::<Vec<_>>()
             });
-            for (some, part) in chunks.iter().zip(parts) {
-                for (&i, v) in some.iter().zip(part.chunks(2 * q)) {
-                    let k = axis.sources[i].name as usize;
-                    out[k * 2 * q..(k + 1) * 2 * q].copy_from_slice(v);
+            for (s, [flux, slope]) in axis.sources.iter().zip(parts.into_iter().flatten()) {
+                let to = &mut out[s.name as usize * 2 * q..(s.name as usize + 1) * 2 * q];
+                for (n, k) in which.clone().enumerate() {
+                    (to[k], to[q + k]) = (f64::from(flux[n]), f64::from(slope[n]));
                 }
             }
         }
-        out
     }
 
     /// Pairs told one by one, and boxes told as points.
     fn seen(&self) -> (usize, usize) {
         let all = || self.axes.iter().flat_map(|a| &a.seen);
         (
-            all().map(|s| s.near.len()).sum(),
+            all().map(|s| s.pairs.len()).sum(),
             all().map(|s| s.far.len()).sum(),
         )
     }
@@ -318,46 +361,64 @@ impl Foils {
     fn own(&self) -> Vec<f64> {
         let mut out = vec![0.0; self.count];
         for axis in &self.axes {
-            for (s, seen) in axis.sources.iter().zip(&axis.seen) {
-                let me = seen.near.iter().find(|x| x.0 == s.name);
+            for (i, s) in axis.sources.iter().enumerate() {
+                let me = axis.near(i).find(|x| x.0 == s.name);
                 out[s.name as usize] = me.map_or(0.0, |x| f64::from(x.1));
             }
         }
         out
     }
 
-    /// Per element the pairs told one by one.
-    fn near(&self) -> HashMap<u32, &[(u32, f32, f32)]> {
-        let all = self.axes.iter().flat_map(|a| a.sources.iter().zip(&a.seen));
-        all.map(|(s, seen)| (s.name, &seen.near[..])).collect()
+    /// Per element its axis and its place there; past all axes for one without
+    /// geometry.
+    fn places(&self) -> Vec<(u32, u32)> {
+        let mut out = vec![(u32::MAX, 0); self.count];
+        for (k, axis) in self.axes.iter().enumerate() {
+            for (i, s) in axis.sources.iter().enumerate() {
+                out[s.name as usize] = (k as u32, i as u32);
+            }
+        }
+        out
     }
 }
 
 impl Along {
-    /// Per node, the currents at its points that stand for what is in it.
-    fn moments(&self, x: &[f64], q: usize, threads: usize) -> Vec<Vec<f64>> {
+    /// The others source `i` sees one by one: name, inductance and slope.
+    fn near(&self, i: usize) -> impl Iterator<Item = (u32, f32, f32)> + '_ {
+        let seen = &self.seen[i];
+        let others = seen.near.iter().flat_map(|r| r.0..r.1);
+        others
+            .zip(&seen.pairs)
+            .map(|(k, [m, g])| (self.sources[k as usize].name, *m, *g))
+    }
+
+    /// Per node, the currents at the points of each of its grids that stand for
+    /// what is in it.
+    fn moments<const Q: usize>(
+        &self,
+        x: &[[[f32; Q]; 2]],
+        threads: usize,
+    ) -> Vec<[Vec<[f32; Q]>; 3]> {
         let every: Vec<usize> = (0..self.nodes.len()).collect();
+        let add = |to: &mut [f32; Q], w: f64, from: &[f32; Q]| {
+            let w = w as f32;
+            to.iter_mut().zip(from).for_each(|(t, v)| *t += w * v);
+        };
         let leaves = par_map_items(&every, threads, &|&k| {
-            let node = &self.nodes[k];
+            let (node, grid) = (&self.nodes[k], &self.nodes[k].grids[0]);
             if node.parts.is_some() {
                 return Vec::new();
             }
-            let mut to = vec![0.0; node.count() * q];
-            for s in &self.sources[node.range.0..node.range.1] {
-                let from = &x[s.name as usize * 2 * q..(s.name as usize + 1) * 2 * q];
-                let (sum, height) = from.split_at(q);
-                let mut give = |at: [f64; 3], times: f64, from: &[f64]| {
-                    node.shares(at, |n, w| {
-                        let to = to[n * q..(n + 1) * q].iter_mut().zip(from);
-                        to.for_each(|(t, v)| *t += times * w * s.long * v);
-                    });
-                };
-                give(s.at, 1.0, sum);
+            let mut to = vec![[0.0f32; Q]; grid.count()];
+            let (from, end) = node.range;
+            for (s, [sum, height]) in self.sources[from..end].iter().zip(&x[from..end]) {
+                grid.shares(s.at, |n, w| add(&mut to[n], w * s.long, sum));
                 // a pair of currents a little above and below
-                if node.ways[2].len() > 1 && height.iter().any(|v| *v != 0.0) {
+                if grid.ways[2].len() > 1 && height.iter().any(|v| *v != 0.0) {
                     for side in [-STEP, STEP] {
                         let at = [s.at[0], s.at[1], s.at[2] + side];
-                        give(at, 0.5 / side, height);
+                        let times = 0.5 / side * s.long;
+                        grid.shares(at, |n, w| add(&mut to[n], w * times, height));
                     }
                 }
             }
@@ -369,52 +430,106 @@ impl Along {
             let Some((a, b)) = self.nodes[k].parts else {
                 continue;
             };
-            let node = &self.nodes[k];
-            let mut to = vec![0.0; node.count() * q];
+            let grid = &self.nodes[k].grids[0];
+            let mut to = vec![[0.0f32; Q]; grid.count()];
             for part in [a, b] {
-                let from = &all[part];
-                for (m, at) in self.nodes[part].points().enumerate() {
-                    node.shares(at, |n, w| {
-                        let to = to[n * q..(n + 1) * q].iter_mut();
-                        to.zip(&from[m * q..(m + 1) * q])
-                            .for_each(|(t, v)| *t += w * v);
-                    });
+                for (at, from) in self.nodes[part].grids[0].points().zip(&all[part]) {
+                    grid.shares(at, |n, w| add(&mut to[n], w, from));
                 }
             }
             all[k] = to;
         }
-        all
+        let fewer = |&k: &usize| {
+            let node = &self.nodes[k];
+            let onto = |grid: &Grid| {
+                let mut to = vec![[0.0f32; Q]; grid.count()];
+                for (at, from) in node.grids[0].points().zip(&all[k]) {
+                    grid.shares(at, |n, w| add(&mut to[n], w, from));
+                }
+                to
+            };
+            [onto(&node.grids[1]), onto(&node.grids[2])]
+        };
+        let fewer = par_map_items(&every, threads, &fewer);
+        let both = all.into_iter().zip(fewer);
+        both.map(|(a, [b, c])| [a, b, c]).collect()
     }
 
-    /// The flux through source `i`, added to `to`.
-    fn at(&self, i: usize, (x, moments): (&[f64], &[Vec<f64>]), to: &mut [f64]) {
-        let (s, seen, q) = (&self.sources[i], &self.seen[i], to.len() / 2);
-        let (flux, slope) = to.split_at_mut(q);
-        for &(k, m, g) in &seen.near {
-            let from = &x[k as usize * 2 * q..(k as usize + 1) * 2 * q];
-            let (m, g) = (f64::from(m), f64::from(g));
-            for n in 0..q {
-                flux[n] += m * from[n] - g * from[q + n];
-                slope[n] += g * from[n];
+    /// The flux through source `i` from `x`, the currents in the sources' own
+    /// order, and the boxes' `moments`, of `Q` patterns: first the flux, then
+    /// its slope. Single precision holds far more digits than the boxes do.
+    fn at<const Q: usize>(
+        &self,
+        i: usize,
+        (x, moments): (&[[[f32; Q]; 2]], &[[Vec<[f32; Q]>; 3]]),
+    ) -> [[f32; Q]; 2] {
+        let (s, seen) = (&self.sources[i], &self.seen[i]);
+        let (mut flux, mut slope) = ([0.0f32; Q], [0.0f32; Q]);
+        let mut pairs = &seen.pairs[..];
+        for &(a, b) in &seen.near {
+            let from = &x[a as usize..b as usize];
+            let (mine, rest) = pairs.split_at(from.len());
+            pairs = rest;
+            for ([sum, height], [m, g]) in from.iter().zip(mine) {
+                for n in 0..Q {
+                    flux[n] += m * sum[n] - g * height[n];
+                    slope[n] += g * sum[n];
+                }
             }
         }
-        let unit = MU0 / (4.0 * std::f64::consts::PI) * s.long;
-        for &k in &seen.far {
+        const MOST: usize = POINTS[0][0] * POINTS[0][1] * POINTS[0][2];
+        let unit = (MU0 / (4.0 * std::f64::consts::PI) * s.long) as f32;
+        let (mut w, mut g) = ([0.0f32; MOST], [0.0f32; MOST]);
+        for &(k, grid) in &seen.far {
             let node = &self.nodes[k as usize];
-            for (at, m) in node.points().zip(moments[k as usize].chunks(q)) {
-                let r = away(s.at, at);
-                let w = unit / r;
-                let g = -w * (s.at[2] - at[2]) / (r * r);
-                for n in 0..q {
+            let d = [0, 1, 2].map(|k| (s.at[k] - node.centre[k]) as f32);
+            let from = &moments[k as usize][grid as usize][..];
+            let n = from.len().min(MOST);
+            let [x, y, z] = node.grids[grid as usize].all.each_ref().map(|x| &x[..n]);
+            let (w, g) = (&mut w[..n], &mut g[..n]);
+            for i in 0..n {
+                let (x, y, z) = (d[0] - x[i], d[1] - y[i], d[2] - z[i]);
+                let r2 = x * x + y * y + z * z;
+                let one = r2.sqrt().recip();
+                (w[i], g[i]) = (unit * one, -unit * one * one * one * z);
+            }
+            for (m, (w, g)) in from.iter().zip(w.iter().zip(&*g)) {
+                for n in 0..Q {
                     flux[n] += w * m[n];
                     slope[n] += g * m[n];
                 }
             }
         }
+        [flux, slope]
     }
 }
 
-impl Node {
+impl Grid {
+    fn new((centre, half): ([f64; 3], [f64; 3]), points: [usize; 3]) -> Self {
+        let ways = [0, 1, 2].map(|k| {
+            // a box of one height still tells sheets a little above from those
+            // below
+            let (n, half) = match half[k] > 1e-9 {
+                true => (points[k], half[k]),
+                false if k == 2 => (2, 2.0 * STEP),
+                false => (1, 0.0),
+            };
+            let one = |i: usize| ((2 * i + 1) as f64 * std::f64::consts::PI / (2 * n) as f64).cos();
+            let at = |i: usize| centre[k] + if n > 1 { half * one(i) } else { 0.0 };
+            (0..n).map(at).collect::<Vec<f64>>()
+        });
+        let mut all: [Vec<f32>; 3] = Default::default();
+        for x in &ways[0] {
+            for y in &ways[1] {
+                for z in &ways[2] {
+                    let at = [x, y, z];
+                    (0..3).for_each(|k| all[k].push((at[k] - centre[k]) as f32));
+                }
+            }
+        }
+        Self { ways, all }
+    }
+
     fn count(&self) -> usize {
         self.ways.iter().map(Vec::len).product()
     }
@@ -496,18 +611,6 @@ fn split(all: &mut [Source], (from, to): (usize, usize), nodes: &mut Vec<Node>) 
     }
     let centre = [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k]));
     let half = [0, 1, 2].map(|k| 0.5 * (hi[k] - lo[k]));
-    let ways = [0, 1, 2].map(|k| {
-        // a box of one height still tells sheets a little above from those
-        // below
-        let (n, half) = match half[k] > 1e-9 {
-            true => (POINTS[k], half[k]),
-            false if k == 2 => (2, 2.0 * STEP),
-            false => (1, 0.0),
-        };
-        let one = |i: usize| ((2 * i + 1) as f64 * std::f64::consts::PI / (2 * n) as f64).cos();
-        let at = |i: usize| centre[k] + if n > 1 { half * one(i) } else { 0.0 };
-        (0..n).map(at).collect::<Vec<f64>>()
-    });
     let longest = (0..3).max_by(|&a, &b| half[a].total_cmp(&half[b]));
     let k = longest.unwrap_or(0);
     let me = nodes.len();
@@ -515,7 +618,7 @@ fn split(all: &mut [Source], (from, to): (usize, usize), nodes: &mut Vec<Node>) 
         range: (from, to),
         centre,
         radius: half[0].hypot(half[1]).hypot(half[2]),
-        ways,
+        grids: POINTS.map(|n| Grid::new((centre, half), n)),
         parts: None,
     });
     if to - from > LEAF && half[k] > 1e-9 {
@@ -544,17 +647,23 @@ fn look(
     let mut stack = vec![0];
     while let Some(k) = stack.pop() {
         let node = &nodes[k];
-        if away(s.at, node.centre) > FAR * node.radius + APART * s.size {
-            out.far.push(k as u32);
+        let off = (away(s.at, node.centre) - APART * s.size) / node.radius;
+        let grid = COARSE.iter().filter(|c| off > **c).count();
+        // what is in a small box is less work than the points that stand for it
+        let small = node.parts.is_none() && grid < COARSE.len();
+        if off > FAR && !small {
+            out.far.push((k as u32, grid as u8));
         } else if let Some((a, b)) = node.parts {
             stack.extend([a, b]);
         } else {
+            out.near.push((node.range.0 as u32, node.range.1 as u32));
             for o in &sources[node.range.0..node.range.1] {
                 let (m, g) = pair(s, o, elements)?;
-                out.near.push((o.name, m as f32, g as f32));
+                out.pairs.push([m as f32, g as f32]);
             }
         }
     }
+    out.pairs.shrink_to_fit();
     Ok(out)
 }
 
