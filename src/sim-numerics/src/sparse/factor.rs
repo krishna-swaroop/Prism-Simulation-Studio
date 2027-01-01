@@ -50,8 +50,29 @@ impl SymbolicAnalysis {
     /// # Errors
     /// [`SparseError::Backend`].
     pub fn new(pattern: Arc<SymPattern>, weak: &[usize]) -> Result<Self, SparseError> {
+        Self::build(pattern, weak, true)
+    }
+
+    /// Like [`Self::new`], running the ordering race in parallel on `pool` with
+    /// at most `threads` workers.
+    ///
+    /// # Errors
+    /// [`SparseError::Backend`].
+    pub fn on_pool(
+        pattern: Arc<SymPattern>,
+        weak: &[usize],
+        pool: &Pool,
+        threads: usize,
+    ) -> Result<Self, SparseError> {
+        if threads <= 1 {
+            return Self::build(pattern, weak, true);
+        }
+        pool.lend(threads, || Self::build(pattern, weak, false))
+    }
+
+    fn build(pattern: Arc<SymPattern>, weak: &[usize], serial: bool) -> Result<Self, SparseError> {
         let mut settings = Settings::default().with_ordering(OrderingMethod::Auto);
-        settings.serial = true;
+        settings.serial = serial;
         let mut template = CscMatrix {
             n: pattern.n(),
             col_ptr: pattern.col_ptr().to_vec(),
@@ -74,6 +95,7 @@ impl SymbolicAnalysis {
             }
         }
         let ldlt = LdltSymbolic::analyze(&template, &settings)?;
+        settings.serial = true;
         Ok(Self {
             pattern,
             ldlt,

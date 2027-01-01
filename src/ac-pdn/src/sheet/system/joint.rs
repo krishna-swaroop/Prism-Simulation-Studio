@@ -8,10 +8,9 @@
 //! loses less than it would at direct current.
 
 use super::{
-    Cell, Group, Loss, Mat, OUTER, On, PATCH, Row, Rows, Side, State, System, by_shape,
+    Cell, Group, Loss, Mat, OUTER, On, PATCH, Pt, Row, Rows, Side, State, System, by_shape,
     par_map_items, through,
 };
-use crate::kernel::curve::dist;
 use std::collections::{BTreeMap, HashMap};
 
 /// On one layer's copper between the same neighbours; above, then below.
@@ -28,14 +27,97 @@ pub(super) struct Joint {
     pub met: [Rows; 2],
 }
 
+/// Spatial grid indexing opening cells by their centre for `O(1)` local
+/// range queries in [`super::System::faces`] and [`super::System::joint`].
+pub(super) struct CellGrid {
+    reach: f64,
+    bin: f64,
+    grid: HashMap<(i64, i64), Vec<usize>>,
+}
+
+impl CellGrid {
+    pub(super) fn new(reach: f64, mine: &[(usize, bool, f64)], cells: &[Cell]) -> Self {
+        let max_size = mine.iter().map(|m| cells[m.0].size).fold(0.0, f64::max);
+        let bin = (reach + max_size).max(1e-6);
+        let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+        for (idx, m) in mine.iter().enumerate() {
+            let c = cells[m.0].centre;
+            let key = ((c[0] / bin).floor() as i64, (c[1] / bin).floor() as i64);
+            grid.entry(key).or_default().push(idx);
+        }
+        Self { reach, bin, grid }
+    }
+
+    pub(super) fn any_near(&self, pt: Pt, mine: &[(usize, bool, f64)], cells: &[Cell]) -> bool {
+        if mine.is_empty() {
+            return false;
+        }
+        let ix = (pt[0] / self.bin).floor() as i64;
+        let iy = (pt[1] / self.bin).floor() as i64;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                if let Some(list) = self.grid.get(&(ix + dx, iy + dy)) {
+                    for &idx in list {
+                        let cell = &cells[mine[idx].0];
+                        let d0 = cell.centre[0] - pt[0];
+                        let d1 = cell.centre[1] - pt[1];
+                        let lim = self.reach + cell.size;
+                        if d0 * d0 + d1 * d1 < lim * lim {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    pub(super) fn near_box(
+        &self,
+        lo: Pt,
+        hi: Pt,
+        mine: &[(usize, bool, f64)],
+        cells: &[Cell],
+    ) -> Vec<usize> {
+        if mine.is_empty() {
+            return Vec::new();
+        }
+        let ix0 = ((lo[0] - self.bin) / self.bin).floor() as i64;
+        let iy0 = ((lo[1] - self.bin) / self.bin).floor() as i64;
+        let ix1 = ((hi[0] + self.bin) / self.bin).floor() as i64;
+        let iy1 = ((hi[1] + self.bin) / self.bin).floor() as i64;
+        let mut out = Vec::new();
+        for ix in ix0..=ix1 {
+            for iy in iy0..=iy1 {
+                if let Some(list) = self.grid.get(&(ix, iy)) {
+                    for &idx in list {
+                        let cell = &cells[mine[idx].0];
+                        let ax = (lo[0] - cell.centre[0])
+                            .max(cell.centre[0] - hi[0])
+                            .max(0.0);
+                        let ay = (lo[1] - cell.centre[1])
+                            .max(cell.centre[1] - hi[1])
+                            .max(0.0);
+                        let lim = self.reach + cell.size;
+                        if ax * ax + ay * ay < lim * lim {
+                            out.push(idx);
+                        }
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+}
+
 /// A shape's own current on one side: which cells are felt, whether across the
 /// cavity, and in which sense, indexed by a spatial grid for fast lookup.
 struct Felt {
     side: Side,
     cells: Vec<(usize, bool, f64)>,
     flux: Mat<f64>,
-    bin: f64,
-    grid: HashMap<(i64, i64), Vec<usize>>,
+    grid: CellGrid,
 }
 
 impl System<'_> {
@@ -182,25 +264,34 @@ impl System<'_> {
             if near.is_empty() {
                 return own;
             }
-            let points = some
-                .iter()
-                .flat_map(|(_, c)| c.points().iter().map(move |x| (c, x)));
-            let mut slopes = Vec::with_capacity(rows[0].len() * near.len());
-            for (c, x) in points {
-                slopes.extend(near.iter().map(|&m| {
-                    let (m, over, _) = f.cells[m];
-                    if f.near(c, &cells[m]) {
-                        cells[m].slope(*x, f.side, over)
-                    } else {
-                        [0.0; 2]
-                    }
-                }));
-            }
             let n = near.len();
-            let turned = Mat::from_fn(own.nrows(), n, |i, m| {
-                let s = slopes[i / 2 * n + m];
-                if i % 2 == 0 { s[1] } else { -s[0] }
-            });
+            let reach = f.side.reach();
+            let mut turned = Mat::<f64>::zeros(own.nrows(), n);
+            let mut hits = Vec::new();
+            for (t_idx, (_, c)) in some.iter().enumerate() {
+                hits.clear();
+                for (pos, &m_idx) in near.iter().enumerate() {
+                    let cell = &cells[f.cells[m_idx].0];
+                    let d0 = cell.centre[0] - c.centre[0];
+                    let d1 = cell.centre[1] - c.centre[1];
+                    let lim = reach + cell.size;
+                    if d0 * d0 + d1 * d1 < lim * lim {
+                        hits.push(pos);
+                    }
+                }
+                if hits.is_empty() {
+                    continue;
+                }
+                for (p_idx, x) in c.points().iter().enumerate() {
+                    let r0 = 2 * (3 * t_idx + p_idx);
+                    for &pos in &hits {
+                        let (m, over, _) = f.cells[near[pos]];
+                        let s = cells[m].slope(*x, f.side, over);
+                        turned[(r0, pos)] = s[1];
+                        turned[(r0 + 1, pos)] = -s[0];
+                    }
+                }
+            }
             let flux = Mat::from_fn(n, r, |m, i| f.flux[(near[m], i)]);
             super::add_product(&mut own, &turned, &flux);
             own
@@ -233,48 +324,17 @@ impl Felt {
         flux: Mat<f64>,
         cells: &[Cell],
     ) -> Self {
-        let max_size = felt_cells
-            .iter()
-            .map(|m| cells[m.0].size)
-            .fold(0.0, f64::max);
-        let bin = (side.reach() + max_size).max(1e-6);
-        let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
-        for (idx, m) in felt_cells.iter().enumerate() {
-            let c = cells[m.0].centre;
-            let key = ((c[0] / bin).floor() as i64, (c[1] / bin).floor() as i64);
-            grid.entry(key).or_default().push(idx);
-        }
+        let grid = CellGrid::new(side.reach(), &felt_cells, cells);
         Self {
             side,
             cells: felt_cells,
             flux,
-            bin,
             grid,
         }
     }
 
-    fn near(&self, here: &Cell, cell: &Cell) -> bool {
-        dist(cell.centre, here.centre) < self.side.reach() + cell.size
-    }
-
     fn any_near(&self, here: &Cell, cells: &[Cell]) -> bool {
-        if self.cells.is_empty() {
-            return false;
-        }
-        let ix = (here.centre[0] / self.bin).floor() as i64;
-        let iy = (here.centre[1] / self.bin).floor() as i64;
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                if let Some(list) = self.grid.get(&(ix + dx, iy + dy))
-                    && list
-                        .iter()
-                        .any(|&idx| self.near(here, &cells[self.cells[idx].0]))
-                {
-                    return true;
-                }
-            }
-        }
-        false
+        self.grid.any_near(here.centre, &self.cells, cells)
     }
 
     fn near_chunk(&self, some: &[(usize, Cell)], cells: &[Cell]) -> Vec<usize> {
@@ -288,24 +348,6 @@ impl Felt {
                 hi[k] = hi[k].max(c.centre[k]);
             }
         }
-        let ix0 = ((lo[0] - self.bin) / self.bin).floor() as i64;
-        let iy0 = ((lo[1] - self.bin) / self.bin).floor() as i64;
-        let ix1 = ((hi[0] + self.bin) / self.bin).floor() as i64;
-        let iy1 = ((hi[1] + self.bin) / self.bin).floor() as i64;
-        let mut out = Vec::new();
-        for ix in ix0..=ix1 {
-            for iy in iy0..=iy1 {
-                if let Some(list) = self.grid.get(&(ix, iy)) {
-                    for &idx in list {
-                        let cell = &cells[self.cells[idx].0];
-                        if some.iter().any(|(_, c)| self.near(c, cell)) {
-                            out.push(idx);
-                        }
-                    }
-                }
-            }
-        }
-        out.sort_unstable();
-        out
+        self.grid.near_box(lo, hi, &self.cells, cells)
     }
 }

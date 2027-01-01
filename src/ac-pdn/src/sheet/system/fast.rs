@@ -3,7 +3,10 @@
 //! Keeps hot loops (CG `besides`, `crowded` flux energy, parallel `through`,
 //! and fast `Term` assembly) out of `system.rs` to keep diffs small.
 
-use super::{Mat, On, Operator, State, System, Told, Weight, held, mass, par_map_items, text};
+use super::{
+    CELLS, Cavity, Cell, Group, Mat, On, Operator, Pt, Side, State, System, Told, Weight, across,
+    held, mass, par_map_items, same, taper, text,
+};
 use crate::terms::Term;
 use sim_numerics::Complex64;
 use sim_numerics::sparse::SymPattern;
@@ -432,4 +435,220 @@ pub(super) fn through_terms(
 pub(super) fn term_fast(n: usize, all: &[(u32, u32, f64)], threads: usize) -> Result<Term, String> {
     let pattern = Arc::new(SymPattern::from_lists(n, &[all], threads).map_err(text)?);
     Term::from_triplets(pattern, all, threads).map_err(text)
+}
+
+/// Fast [`super::System::flux`] with precomputed per-cell `beside` cavities,
+/// stack-stored turns, and zero-allocation closed-cell neighbor iteration.
+pub(super) fn flux_group(sys: &System<'_>, g: &Group, out: &mut [Vec<(u32, u32, f64)>; 2]) {
+    let nc = g.cells.len();
+    let turns: Vec<([(u32, f64); 3], usize)> = g
+        .cells
+        .iter()
+        .map(|&(l, t)| {
+            let mut arr = [(0u32, 0.0); 3];
+            let mut len = 0;
+            for (_, e, s) in sys.fields(l, t as usize) {
+                arr[len] = (sys.edge[&e], s);
+                len += 1;
+            }
+            (arr, len)
+        })
+        .collect();
+    let cells: Vec<Cell> = g
+        .cells
+        .iter()
+        .map(|&(_, t)| Cell::new(sys.plan.corners(t as usize)))
+        .collect();
+    let beside: Vec<[Option<Cavity>; 2]> = g
+        .cells
+        .iter()
+        .map(|&(l, t)| {
+            [
+                sys.beside(l, t as usize, false),
+                sys.beside(l, t as usize, true),
+            ]
+        })
+        .collect();
+    let is_open: Vec<bool> = beside
+        .iter()
+        .map(|b| b[0].is_none() || b[1].is_none())
+        .collect();
+    let within: Vec<f64> = beside
+        .iter()
+        .zip(&cells)
+        .map(|(b, c)| {
+            let h = b.iter().filter_map(|x| x.map(|c| c.h)).fold(0.0, f64::max);
+            (2.5 * h).max(c.size)
+        })
+        .collect();
+    let short = within.iter().copied().fold(0.0, f64::max);
+    let key = |p: Pt, by: f64| ((p[0] / by).floor() as i64, (p[1] / by).floor() as i64);
+    let longest = sys.reach.iter().copied().fold(0.0, f64::max);
+    let mut near: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
+    let mut open: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
+    for (m, c) in cells.iter().enumerate() {
+        near.entry(key(c.centre, short)).or_default().push(m as u32);
+        if is_open[m] {
+            open.entry(key(c.centre, longest))
+                .or_default()
+                .push(m as u32);
+        }
+    }
+    let all: Vec<usize> = (0..nc).collect();
+    let one = |some: &&[usize]| {
+        let mut found: [HashMap<(u32, u32), f64>; 2] = Default::default();
+        let mut others: Vec<u32> = Vec::new();
+        for &m in *some {
+            if is_open[m] {
+                others.clear();
+                collect_grid(&near, cells[m].centre, short, &mut others);
+                collect_grid(&open, cells[m].centre, longest, &mut others);
+                others.sort_unstable();
+                others.dedup();
+                for &n in &others {
+                    let n = n as usize;
+                    if n >= m {
+                        add_flux_pair(
+                            sys,
+                            g,
+                            (m, n),
+                            (&cells, &beside, &is_open, &within, &turns),
+                            &mut found,
+                        );
+                    }
+                }
+            } else {
+                let (gi, gj) = key(cells[m].centre, short);
+                for a in -1..=1 {
+                    for b in -1..=1 {
+                        let Some(list) = near.get(&(gi + a, gj + b)) else {
+                            continue;
+                        };
+                        for &n in list {
+                            let n = n as usize;
+                            if n >= m {
+                                add_flux_pair(
+                                    sys,
+                                    g,
+                                    (m, n),
+                                    (&cells, &beside, &is_open, &within, &turns),
+                                    &mut found,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        found.map(|found| {
+            found
+                .into_iter()
+                .map(|((i, j), v)| (i, j, v))
+                .collect::<Vec<_>>()
+        })
+    };
+    let chunks: Vec<&[usize]> = all.chunks(256).collect();
+    for [close, far] in par_map_items(&chunks, sys.threads, &one) {
+        out[0].extend(close);
+        out[1].extend(far);
+    }
+}
+
+fn collect_grid(grid: &HashMap<(i64, i64), Vec<u32>>, p: Pt, by: f64, out: &mut Vec<u32>) {
+    let (i, j) = ((p[0] / by).floor() as i64, (p[1] / by).floor() as i64);
+    for a in -1..=1 {
+        for b in -1..=1 {
+            if let Some(list) = grid.get(&(i + a, j + b)) {
+                out.extend_from_slice(list);
+            }
+        }
+    }
+}
+
+type FluxCtx<'a> = (
+    &'a [Cell],
+    &'a [[Option<Cavity>; 2]],
+    &'a [bool],
+    &'a [f64],
+    &'a [([(u32, f64); 3], usize)],
+);
+
+fn add_flux_pair(
+    sys: &System<'_>,
+    g: &Group,
+    (m, n): (usize, usize),
+    (cells, beside, is_open, within, turns): FluxCtx<'_>,
+    found: &mut [HashMap<(u32, u32), f64>; 2],
+) {
+    let (l, t) = g.cells[m];
+    let (k, s) = g.cells[n];
+    let reach = sys.reach[t as usize].min(sys.reach[s as usize]);
+    let near = within[m].max(within[n]);
+    let far = if is_open[m] && is_open[n] { reach } else { 0.0 };
+    let lim = far.max(near);
+    let dx = cells[m].centre[0] - cells[n].centre[0];
+    let dy = cells[m].centre[1] - cells[n].centre[1];
+    let d2 = dx * dx + dy * dy;
+    if d2 > lim * lim {
+        return;
+    }
+    let v = pair_fast(
+        sys,
+        (l, t, &cells[m], beside[m]),
+        (k, s, &cells[n], beside[n]),
+        reach,
+    );
+    if v == 0.0 {
+        return;
+    }
+    let d = d2.sqrt();
+    let close = taper(d / (CELLS * cells[m].size.max(cells[n].size)));
+    let (tm, tm_len) = &turns[m];
+    let (tn, tn_len) = &turns[n];
+    for (found, part) in found.iter_mut().zip([close, 1.0 - close]) {
+        if part == 0.0 {
+            continue;
+        }
+        for &(f, a) in &tm[..*tm_len] {
+            for &(e, b) in &tn[..*tn_len] {
+                let v = part * v * a * b;
+                if m != n {
+                    let v = if f == e { 2.0 * v } else { v };
+                    *found.entry((f.min(e), f.max(e))).or_default() += v;
+                } else if f <= e {
+                    *found.entry((f, e)).or_default() += v;
+                }
+            }
+        }
+    }
+}
+
+fn pair_fast(
+    sys: &System<'_>,
+    (l, t, x, bm): (usize, u32, &Cell, [Option<Cavity>; 2]),
+    (k, s, y, bn): (usize, u32, &Cell, [Option<Cavity>; 2]),
+    reach: f64,
+) -> f64 {
+    let (t, s) = (t as usize, s as usize);
+    if k != l {
+        let below = usize::from(k > l);
+        let has = |c: &Cavity| (c.upper, c.lower) == (k.min(l), k.max(l));
+        let one = bm[below].filter(has);
+        let two = bn[1 - below].filter(has);
+        return match (one, two) {
+            (Some(a), Some(b)) if !(a.straight && b.straight) => -across(x, y, a.h),
+            _ => 0.0,
+        };
+    }
+    let mut own = if s == t { sys.across_foil(l, t) } else { 0.0 };
+    let sides = [0usize, 1].map(|below| match (bm[below], bn[below]) {
+        (Some(a), Some(b)) if a.straight && b.straight => {
+            own += 0.5 * a.h;
+            Side::Straight
+        }
+        (Some(a), Some(b)) => Side::Cavity { h: a.h.min(b.h) },
+        _ => Side::Open { reach },
+    });
+    let own = if s == t { own / sys.plan.area[t] } else { 0.0 };
+    same(x, y, &sides) + own
 }

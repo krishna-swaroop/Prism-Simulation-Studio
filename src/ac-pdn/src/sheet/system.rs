@@ -921,112 +921,7 @@ impl<'a> System<'a> {
     /// factored, and the rest. The first is `G` times a function that goes to
     /// nothing within a few cells ([`taper`]), which leaves it positive.
     fn flux(&self, g: &Group, out: &mut [Vec<(u32, u32, f64)>; 2]) {
-        let turns: Vec<Vec<(u32, f64)>> = g
-            .cells
-            .iter()
-            .map(|&(l, t)| {
-                let own = self.fields(l, t as usize);
-                own.map(|(_, e, s)| (self.edge[&e], s)).collect()
-            })
-            .collect();
-        let cells: Vec<Cell> = g
-            .cells
-            .iter()
-            .map(|&(_, t)| Cell::new(self.plan.corners(t as usize)))
-            .collect();
-        // by place, one grid for what is felt far and one for the rest
-        let is_open = |m: usize| {
-            let (l, t) = g.cells[m];
-            [false, true]
-                .iter()
-                .any(|&b| self.beside(l, t as usize, b).is_none())
-        };
-        // through a cavity each is felt over a few of its heights
-        let within: Vec<f64> = g
-            .cells
-            .iter()
-            .zip(&cells)
-            .map(|(&(l, t), c)| {
-                let beside = [false, true].into_iter();
-                let h = beside.filter_map(|b| self.beside(l, t as usize, b).map(|c| c.h));
-                (2.5 * h.fold(0.0, f64::max)).max(c.size)
-            })
-            .collect();
-        let short = within.iter().copied().fold(0.0, f64::max);
-        let key = |p: Pt, by: f64| ((p[0] / by).floor() as i64, (p[1] / by).floor() as i64);
-        let longest = self.reach.iter().copied().fold(0.0, f64::max);
-        let mut near: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
-        let mut open: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
-        for (m, c) in cells.iter().enumerate() {
-            near.entry(key(c.centre, short)).or_default().push(m as u32);
-            if is_open(m) {
-                open.entry(key(c.centre, longest))
-                    .or_default()
-                    .push(m as u32);
-            }
-        }
-        let around = |grid: &HashMap<(i64, i64), Vec<u32>>, p: Pt, by: f64| -> Vec<u32> {
-            let (i, j) = key(p, by);
-            let near = (-1..=1).flat_map(|a| (-1..=1).map(move |b| (i + a, j + b)));
-            near.filter_map(|k| grid.get(&k))
-                .flatten()
-                .copied()
-                .collect()
-        };
-        let all: Vec<usize> = (0..cells.len()).collect();
-        let one = |some: &&[usize]| {
-            let mut found: [HashMap<(u32, u32), f64>; 2] = Default::default();
-            for &m in *some {
-                let (l, t) = g.cells[m];
-                let mut others = around(&near, cells[m].centre, short);
-                if is_open(m) {
-                    others.extend(around(&open, cells[m].centre, longest));
-                    others.sort_unstable();
-                    others.dedup();
-                }
-                for n in others.into_iter().map(|n| n as usize).filter(|&n| n >= m) {
-                    let (k, s) = g.cells[n];
-                    let reach = self.reach[t as usize].min(self.reach[s as usize]);
-                    let d = crate::kernel::curve::dist(cells[m].centre, cells[n].centre);
-                    let near = within[m].max(within[n]);
-                    let far = if is_open(m) && is_open(n) { reach } else { 0.0 };
-                    if d > far.max(near) {
-                        continue;
-                    }
-                    let v = self.pair((l, t, &cells[m]), (k, s, &cells[n]), reach);
-                    if v == 0.0 {
-                        continue;
-                    }
-                    let close = taper(d / (CELLS * cells[m].size.max(cells[n].size)));
-                    for (found, part) in found.iter_mut().zip([close, 1.0 - close]) {
-                        if part == 0.0 {
-                            continue;
-                        }
-                        for &(f, a) in &turns[m] {
-                            for &(e, b) in &turns[n] {
-                                let v = part * v * a * b;
-                                // the pair and its mirror
-                                if m != n {
-                                    let v = if f == e { 2.0 * v } else { v };
-                                    *found.entry((f.min(e), f.max(e))).or_default() += v;
-                                } else if f <= e {
-                                    *found.entry((f, e)).or_default() += v;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            found.map(|found| {
-                let all = found.into_iter().map(|((i, j), v)| (i, j, v));
-                all.collect::<Vec<_>>()
-            })
-        };
-        let chunks: Vec<&[usize]> = all.chunks(256).collect();
-        for [close, far] in par_map_items(&chunks, self.threads, &one) {
-            out[0].extend(close);
-            out[1].extend(far);
-        }
+        fast::flux_group(self, g, out);
     }
 
     /// The shapes a small group's field takes: those that answer the voltages
@@ -1406,13 +1301,18 @@ impl<'a> System<'a> {
                     continue;
                 }
                 let reach = side.reach();
-                let near: Vec<usize> = mine.iter().map(|m| m.0).collect();
-                let b = box_of(near.iter().map(|&m| &cells[m]), reach);
+                let grid = joint::CellGrid::new(reach, &mine, cells);
+                let near_ids: Vec<usize> = mine.iter().map(|m| m.0).collect();
+                let b = box_of(near_ids.iter().map(|&m| &cells[m]), reach);
                 let mut around: Vec<usize> = places
                     .into_iter()
                     .filter(|&t| {
                         let p = self.plan.centre(t);
-                        (0..2).all(|k| b[0][k] < p[k] && p[k] < b[1][k])
+                        if self.missing[l][t] {
+                            cavity.is_some() && (0..2).all(|k| b[0][k] < p[k] && p[k] < b[1][k])
+                        } else {
+                            grid.any_near(p, &mine, cells)
+                        }
                     })
                     .collect();
                 // neighbours together: a run of them then feels few cells
@@ -1429,7 +1329,7 @@ impl<'a> System<'a> {
                 let one = |some: &&[usize]| {
                     let mut part = Loss::new(r);
                     let mut rows: Vec<Row> = Vec::new();
-                    let (mut taken, mut slopes) = (Vec::new(), Vec::new());
+                    let mut taken = Vec::new();
                     // the cells any of them feels
                     let mut seen = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
                     for &t in *some {
@@ -1439,29 +1339,19 @@ impl<'a> System<'a> {
                             seen[1][k] = seen[1][k].max(p[k]);
                         }
                     }
-                    let near: Vec<usize> = (0..mine.len())
-                        .filter(|&m| {
-                            let c = &cells[mine[m].0];
-                            let away = [0, 1].map(|k| {
-                                (seen[0][k] - c.centre[k])
-                                    .max(c.centre[k] - seen[1][k])
-                                    .max(0.0)
-                            });
-                            away[0].hypot(away[1]) < reach + c.size
-                        })
-                        .collect();
+                    let near = grid.near_box(seen[0], seen[1], &mine, cells);
+                    let mut active: Vec<(Cell, Vec<usize>)> = Vec::new();
                     for &t in *some {
                         let missing = self.missing[l][t];
                         if missing && cavity.is_none() {
                             continue;
                         }
                         let here = Cell::new(self.plan.corners(t));
-                        let even = self
-                            .beside(l, t, below)
-                            .filter(|_| cavity.is_some())
-                            .map(|c| self.even(c, t, shapes, name));
                         let w = self.plan.area[t] / 3.0;
                         if missing {
+                            let even = self
+                                .beside(l, t, below)
+                                .map(|c| self.even(c, t, shapes, name));
                             // unless it is another group's opening
                             if even.as_ref().is_some_and(|e| !e.1.is_empty()) {
                                 let points = here.points().iter();
@@ -1471,37 +1361,55 @@ impl<'a> System<'a> {
                             }
                             continue;
                         }
-                        let d = |m: &(usize, bool, f64)| {
-                            crate::kernel::curve::dist(cells[m.0].centre, here.centre)
-                        };
-                        if !near
-                            .iter()
-                            .any(|&m| d(&mine[m]) < reach + cells[mine[m].0].size)
-                        {
+                        let mut hits = Vec::new();
+                        for (pos, &m_idx) in near.iter().enumerate() {
+                            let c = &cells[mine[m_idx].0];
+                            let d0 = c.centre[0] - here.centre[0];
+                            let d1 = c.centre[1] - here.centre[1];
+                            let lim = reach + c.size;
+                            if d0 * d0 + d1 * d1 < lim * lim {
+                                hits.push(pos);
+                            }
+                        }
+                        if hits.is_empty() {
                             continue;
                         }
+                        let even = self
+                            .beside(l, t, below)
+                            .filter(|_| cavity.is_some())
+                            .map(|c| self.even(c, t, shapes, name));
                         for x in here.points() {
-                            slopes.extend(near.iter().map(|&m| {
-                                let m = &mine[m];
-                                if d(m) < reach + cells[m.0].size {
-                                    cells[m.0].slope(*x, side, m.1)
-                                } else {
-                                    [0.0; 2]
-                                }
-                            }));
                             rows.push((w, even.as_ref().map(|e| at_point(e, &here, *x))));
                         }
+                        active.push((here, hits));
                     }
-                    let n = near.len();
-                    let turned = Mat::from_fn(2 * rows.len(), n, |i, m| {
-                        let s = slopes[i / 2 * n + m];
-                        if i % 2 == 0 { s[1] } else { -s[0] }
-                    });
-                    let felt = Mat::from_fn(n, r, |m, i| felt[(near[m], i)]);
-                    let mut own = Mat::zeros(2 * rows.len(), r);
-                    let (to, one) = (faer::Accum::Replace, 1.0);
-                    faer::linalg::matmul::matmul(own.as_mut(), to, &turned, &felt, one, Par::Seq);
-                    part.copper(&rows, &own);
+                    if !rows.is_empty() {
+                        let n = near.len();
+                        let mut turned = Mat::<f64>::zeros(2 * rows.len(), n);
+                        for (t_idx, (here, hits)) in active.iter().enumerate() {
+                            for (p_idx, x) in here.points().iter().enumerate() {
+                                let r0 = 2 * (3 * t_idx + p_idx);
+                                for &pos in hits {
+                                    let m = &mine[near[pos]];
+                                    let s = cells[m.0].slope(*x, side, m.1);
+                                    turned[(r0, pos)] = s[1];
+                                    turned[(r0 + 1, pos)] = -s[0];
+                                }
+                            }
+                        }
+                        let felt = Mat::from_fn(n, r, |m, i| felt[(near[m], i)]);
+                        let mut own = Mat::zeros(2 * rows.len(), r);
+                        let (to, one) = (faer::Accum::Replace, 1.0);
+                        faer::linalg::matmul::matmul(
+                            own.as_mut(),
+                            to,
+                            &turned,
+                            &felt,
+                            one,
+                            Par::Seq,
+                        );
+                        part.copper(&rows, &own);
+                    }
                     part.missing(&taken);
                     part
                 };
@@ -2248,7 +2156,10 @@ impl Operator<'_> {
     }
 
     pub(super) fn solver(&self) -> Result<Solver<'_>, String> {
-        let symbolic = SymbolicAnalysis::new(Arc::clone(&self.pattern), &[]).map_err(text)?;
+        let pool = Pool::new(self.threads);
+        let symbolic =
+            SymbolicAnalysis::on_pool(Arc::clone(&self.pattern), &[], &pool, self.threads)
+                .map_err(text)?;
         let complex = |c: &Column| {
             let mut sum: BTreeMap<usize, f64> = BTreeMap::new();
             for &(i, v) in c {
@@ -2270,7 +2181,6 @@ impl Operator<'_> {
         } else {
             symbolic
         };
-        let pool = Pool::new(if inside > 1 { self.threads } else { 1 });
         if std::env::var_os("OPENINGS").is_some() {
             eprintln!(
                 "         {:.2} GB a frequency, {at_once} at once",
