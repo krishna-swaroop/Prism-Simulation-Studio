@@ -4,7 +4,7 @@
 //! copper, to use the other. A barrel tied into one node would let it cross
 //! for nothing and read a loop's inductance low.
 
-use super::{Circuit, Inner, Link, text};
+use super::{COPPER_SIGMA, COPPER_THICKNESS, Circuit, Inner, LEAD, Link, text};
 use board_model::model::{Barrel, BoardModel};
 use board_model::poly::Rect;
 use dc_grid::circuit::Plating;
@@ -49,6 +49,12 @@ impl<'a> Places<'a> {
         Self { mesh, at }
     }
 
+    /// Width of piece `f`'s cell (m).
+    fn wide(&self, f: usize) -> f64 {
+        let cell = self.mesh.grid.at(self.mesh.fragments[f].level);
+        (cell.dx_m * cell.dy_m).sqrt()
+    }
+
     /// The piece on one of `planes` whose cell has the point `p` (nm), or is
     /// next to it.
     pub(super) fn nearest(&self, planes: &[usize], p: [f64; 2]) -> Option<usize> {
@@ -64,6 +70,17 @@ impl<'a> Places<'a> {
         let first = near.min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)));
         first.map(|x| x.0)
     }
+}
+
+/// A cell's potential is that of the copper this far from a well in its
+/// middle, over its width (Peaceman 1978, doi 10.2118/6893-PA).
+const WELL: f64 = 0.198;
+
+/// Of a plane's foil (ohm per square).
+fn sheet_of(model: &BoardModel, plane: usize) -> f64 {
+    let foil = model.conductor(&model.planes[plane].slice_key);
+    let thick = foil.and_then(|c| c.thickness_m);
+    1.0 / (COPPER_SIGMA * thick.unwrap_or(COPPER_THICKNESS))
 }
 
 impl Circuit {
@@ -147,7 +164,24 @@ impl Circuit {
                 let Some(f) = f else { continue };
                 let copper = places.mesh.unknown_of[f] as usize;
                 let from = places.mesh.fragments[f].point_m;
-                let node = self.leads(copper, (from, at), (*z, 2.0 * half))?;
+                let plane = places.mesh.fragments[f].plane as usize;
+                let away = if strips.len() == STRIPS {
+                    WELL * places.wide(f)
+                } else {
+                    (from[0] - centre[0] / NM).hypot(from[1] - centre[1] / NM)
+                };
+                let sector = TAU * n / STRIPS as f64;
+                let way = sheet_of(model, plane) * (away * NM / drill).ln().max(0.0) / sector;
+                let wall = self.nodes;
+                self.nodes += 1;
+                self.links.push(Link {
+                    a: copper,
+                    b: wall,
+                    r: way.max(LEAD),
+                    element: None,
+                    skin: None,
+                });
+                let node = self.leads(wall, (from, at), (*z, 2.0 * half))?;
                 if let Some((up, top)) = above {
                     let min = [at[0] - half, at[1] - half, z.min(top)];
                     let max = [at[0] + half, at[1] + half, z.max(top)];
