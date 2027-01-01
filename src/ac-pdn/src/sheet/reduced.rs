@@ -109,13 +109,20 @@ impl Space {
             n: op.n(),
             told: (0, Vec::new()),
         };
-        if let Some(first) = op.told().first() {
+        // what nothing drives has no shapes, and its place may be another kind's
+        let mut driven = op.told().iter().filter(|t| t.of.ncols() > 0);
+        if let Some(first) = driven.next() {
             let kind = out.of(first.shapes).0;
             let (start, basis) = &self.kinds[kind];
             let mut told = Vec::new();
             for t in op.told() {
-                let some = basis.subrows(t.shapes - start, t.of.ncols()).to_owned();
-                let of = product(&t.of, &some, op.threads());
+                let of = match t.of.ncols() {
+                    0 => Mat::zeros(t.of.nrows(), basis.ncols()),
+                    shapes => {
+                        let some = basis.subrows(t.shapes - start, shapes).to_owned();
+                        product(&t.of, &some, op.threads())
+                    }
+                };
                 (0..of.nrows()).for_each(|i| told.extend((0..of.ncols()).map(|j| of[(i, j)])));
             }
             out.told = (kind, told);
