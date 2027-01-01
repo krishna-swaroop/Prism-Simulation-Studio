@@ -54,7 +54,11 @@ fn main() -> Result<(), String> {
     };
     println!("{:?} in {:.1} s", r.parts, t.elapsed().as_secs_f64());
     if let Some(gap) = r.gap {
-        println!("the halves differ by {:.1} %", 100.0 * gap);
+        println!(
+            "the halves differ by {:.1} %, in resistance by {:.1} %",
+            100.0 * gap.impedance,
+            100.0 * gap.resistance
+        );
     }
     r.warnings.iter().for_each(|w| println!("warning: {w}"));
     if let Some(out) = rest.first() {

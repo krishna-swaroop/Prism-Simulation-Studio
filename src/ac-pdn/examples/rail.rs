@@ -83,7 +83,11 @@ fn main() -> Result<(), String> {
         t0.elapsed().as_secs_f64()
     );
     if let Some(gap) = r.gap {
-        println!("the halves differ by {:.1} %", 100.0 * gap);
+        println!(
+            "the halves differ by {:.1} %, in resistance by {:.1} %",
+            100.0 * gap.impedance,
+            100.0 * gap.resistance
+        );
     }
     if r.left_open > 0 {
         println!("left open: {} openings", r.left_open);

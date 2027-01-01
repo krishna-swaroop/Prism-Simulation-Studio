@@ -30,6 +30,15 @@ pub struct Settings {
     pub threads: usize,
 }
 
+/// Largest difference of a loop between two parts as the circuit and the fields
+/// have it, over the circuit's: of its whole impedance, which is mostly
+/// inductance, and of its resistance.
+#[derive(Clone, Copy, Debug)]
+pub struct Halves {
+    pub impedance: f64,
+    pub resistance: f64,
+}
+
 /// A rail's bare impedance.
 pub struct Outcome {
     /// Parts, in the order of the matrices' rows.
@@ -43,9 +52,8 @@ pub struct Outcome {
     pub left_open: usize,
     /// Worst share of a port or barrel circle that bounds its gap (1: all).
     pub worst_circle: f64,
-    /// Largest difference of a loop between two parts as the circuit and the
-    /// fields have it, where both hold; none if only one was asked.
-    pub gap: Option<f64>,
+    /// How far the two differ where both hold; none if only one was asked.
+    pub gap: Option<Halves>,
     /// What a reader of the answer has to know.
     pub warnings: Vec<String>,
 }
@@ -268,7 +276,7 @@ pub fn run_from_dc(
              alone {alone:.1e}"
         ));
     }
-    let gap = apart(&one, two);
+    let (gap, lossy) = (apart(&one, two, |z| z), apart(&one, two, |z| z.re.into()));
     // a rail that hangs together by tracks on a layer without planes does so
     // in the circuit but not between the planes
     if gap > APART {
@@ -279,7 +287,10 @@ pub fn run_from_dc(
             middle / 1e6
         ));
     }
-    out.gap = Some(gap);
+    out.gap = Some(Halves {
+        impedance: gap,
+        resistance: lossy,
+    });
     out.z = freqs
         .iter()
         .map(|&f| match (share(band, f), at(f)) {
@@ -293,7 +304,45 @@ pub fn run_from_dc(
             }
         })
         .collect::<Result<_, String>>()?;
+    let joined: Vec<(f64, &CMatrix)> = freqs.iter().copied().zip(&out.z).collect();
+    if let Some((fell, f)) = falls(&joined, band[1]) {
+        out.warnings.push(format!(
+            "a loop's resistance falls by {:.0} % up to {:.1} MHz, which copper's does not: \
+             the circuit and the fields differ there",
+            100.0 * fell,
+            f / 1e6
+        ));
+    }
     Ok(out)
+}
+
+/// Fall of a resistance over what it was at a lower frequency that is told.
+const FELL: f64 = 0.02;
+
+/// How far the resistance of a loop between two parts falls below what it was at
+/// a lower frequency, up to `top`, and where: current in copper only gets
+/// narrower. None if it does not.
+fn falls(z: &[(f64, &CMatrix)], top: f64) -> Option<(f64, f64)> {
+    let mut z: Vec<_> = z.iter().filter(|x| x.0 <= top).collect();
+    z.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let p = z.first()?.1.n();
+    let pairs = (0..p).flat_map(|i| (i + 1..p).map(move |j| (i, j)));
+    let one = |(i, j)| {
+        let mut most = 0.0_f64;
+        let fell = z.iter().map(|(f, z)| {
+            let r = between(z, i, j).re;
+            most = most.max(r);
+            (1.0 - r / most, *f)
+        });
+        fell.max_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    let worst = pairs.filter_map(one).max_by(|a, b| a.0.total_cmp(&b.0));
+    worst.filter(|x| x.0 > FELL)
+}
+
+/// Of the loop from part `i` to part `j`.
+fn between(z: &CMatrix, i: usize, j: usize) -> Complex64 {
+    z.get(i, i) + z.get(j, j) - z.get(i, j) - z.get(j, i)
 }
 
 /// A rail from direct current up, by whatever halves can tell it: `bundle`'s
@@ -371,13 +420,15 @@ pub fn alone(
     })
 }
 
-/// The largest difference of the loops between any two parts, over the
+/// The largest difference of `part` of the loops between any two parts, over the
 /// first's.
-fn apart(one: &CMatrix, two: &CMatrix) -> f64 {
+fn apart(one: &CMatrix, two: &CMatrix, part: fn(Complex64) -> Complex64) -> f64 {
     let p = one.n();
-    let own = |z: &CMatrix, i, j| z.get(i, i) + z.get(j, j) - z.get(i, j) - z.get(j, i);
     let pairs = (0..p).flat_map(|i| (i + 1..p).map(move |j| (i, j)));
-    let off = |(i, j)| (own(two, i, j) - own(one, i, j)).norm() / own(one, i, j).norm();
+    let off = |(i, j)| {
+        let (a, b) = (part(between(one, i, j)), part(between(two, i, j)));
+        (b - a).norm() / a.norm()
+    };
     pairs.map(off).fold(0.0, f64::max)
 }
 
@@ -709,7 +760,7 @@ fn signed(posts: &[Column], chain: &[(usize, f64)]) -> Column {
 
 #[cfg(test)]
 mod tests {
-    use super::share;
+    use super::{CMatrix, Complex64, falls, share};
 
     #[test]
     fn one_half_goes_over_into_the_other() {
@@ -718,5 +769,16 @@ mod tests {
         assert_eq!((share(band, 16e6), share(band, 1e9)), (1.0, 1.0));
         assert!((share(band, 8e6) - 0.5).abs() < 1e-12);
         assert!(share(band, 6e6) < share(band, 7e6));
+    }
+
+    #[test]
+    fn a_resistance_that_falls_is_told() {
+        let at =
+            |r: f64| CMatrix::from_fn(2, |i, j| Complex64::new(if i == j { r } else { 0.0 }, 1.0));
+        let z = [1.0, 2.0, 1.5, 0.5].map(at);
+        let all: Vec<(f64, &CMatrix)> = (1..).map(f64::from).zip(&z).collect();
+        assert_eq!(falls(&all[..2], 4.0), None);
+        assert_eq!(falls(&all, 3.0), Some((0.25, 3.0)));
+        assert_eq!(falls(&all, 4.0), Some((0.75, 4.0)));
     }
 }
