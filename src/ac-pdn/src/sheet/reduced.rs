@@ -343,6 +343,114 @@ fn row_at(i: usize, first: usize) -> usize {
 
 /// Entries of a term one thread takes at a time.
 const RUN: usize = 100_000;
+/// Terms shorter than this are accumulated directly by weight family without
+/// per-term dense buffers.
+const TINY_TERM: usize = 512;
+/// Weight functions processed per GEMM strip in [`add_tiny_family`].
+const Q_STRIP: usize = 32;
+
+/// Projects all tiny terms of one weight family (`from..to`) onto the new
+/// directions of the space via `R_Kᵀ U`, factoring out the `m` loop.
+fn add_tiny_family(
+    (op, weights, rows, place, old): (&Operator, &Weights, &Rows, &[Vec<usize>], &[usize]),
+    (m, first, fresh, from, to): (usize, usize, usize, usize, usize),
+    terms: &[usize],
+    new: &mut Mat<f64>,
+) {
+    let nf = to - from;
+    if nf == 0 || fresh == 0 || terms.is_empty() {
+        return;
+    }
+    let mut uid_of: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    let mut unknowns: Vec<usize> = Vec::new();
+    let mut adj: Vec<Vec<(usize, usize, f64)>> = Vec::new();
+    let intern = |u: usize,
+                  uid_of: &mut std::collections::HashMap<usize, usize>,
+                  unknowns: &mut Vec<usize>,
+                  adj: &mut Vec<Vec<(usize, usize, f64)>>| {
+        if let Some(&id) = uid_of.get(&u) {
+            return id;
+        }
+        let id = unknowns.len();
+        uid_of.insert(u, id);
+        unknowns.push(u);
+        adj.push(Vec::new());
+        id
+    };
+    for &t in terms {
+        for (_, i, j, v) in op.terms()[t].1.entries() {
+            let vs = if i == j { 0.5 * v } else { v };
+            let ui = intern(i, &mut uid_of, &mut unknowns, &mut adj);
+            let uj = intern(j, &mut uid_of, &mut unknowns, &mut adj);
+            adj[uj].push((t, i, vs));
+            adj[ui].push((t, j, vs));
+        }
+    }
+    let k_len = unknowns.len();
+    if k_len == 0 {
+        return;
+    }
+    let mut r_all = Mat::<f64>::zeros(k_len, m);
+    for (uid, &u) in unknowns.iter().enumerate() {
+        let (ku, _, ru) = rows.of(u);
+        for (&p, &val) in place[ku].iter().zip(ru) {
+            r_all[(uid, p)] = val;
+        }
+    }
+    let threads = op.threads();
+    let uid_ranges: Vec<(usize, usize)> = (0..k_len)
+        .step_by(64)
+        .map(|lo| (lo, (lo + 64).min(k_len)))
+        .collect();
+    let mut q0 = 0;
+    while q0 < nf {
+        let nq = (nf - q0).min(Q_STRIP);
+        let cols = fresh * nq;
+        let parts = par_map_items(&uid_ranges, threads, &|&(lo, hi)| {
+            let mut block = vec![0.0; (hi - lo) * cols];
+            for uid in lo..hi {
+                let row = &mut block[(uid - lo) * cols..(uid - lo + 1) * cols];
+                for &(t, other, vs) in &adj[uid] {
+                    let (ko, _, ro) = rows.of(other);
+                    let po_new = &place[ko][old[ko]..];
+                    let share = &weights.of[t].1[q0..q0 + nq];
+                    for (&pa, &vo) in po_new.iter().zip(&ro[old[ko]..]) {
+                        let base = (pa - first) * nq;
+                        let sv = vs * vo;
+                        for (dst, &sh) in row[base..base + nq].iter_mut().zip(share) {
+                            *dst += sv * sh;
+                        }
+                    }
+                }
+            }
+            (lo, hi, block)
+        });
+        let mut u_mat = Mat::<f64>::zeros(k_len, cols);
+        for (lo, hi, block) in parts {
+            for uid in lo..hi {
+                let row = &block[(uid - lo) * cols..(uid - lo + 1) * cols];
+                for (col, &val) in row.iter().enumerate() {
+                    if val != 0.0 {
+                        u_mat[(uid, col)] = val;
+                    }
+                }
+            }
+        }
+        let prod = times(&r_all, &u_mat, threads);
+        for c in 0..fresh {
+            let pa = first + c;
+            let row_off = row_at(pa, first);
+            for ql in 0..nq {
+                let col = c * nq + ql;
+                let dst_q = from + q0 + ql;
+                for p in 0..=pa {
+                    new[(row_off + p, dst_q)] += prod[(p, col)];
+                }
+            }
+        }
+        q0 += nq;
+    }
+}
 
 impl Small {
     /// `before` is the operator on what the space was: only its new
@@ -354,9 +462,21 @@ impl Small {
             None => vec![0; space.kinds.len()],
         };
         let mut runs: Vec<(usize, usize, usize)> = Vec::new();
+        let mut tiny_by_family: std::collections::BTreeMap<(usize, usize), Vec<usize>> =
+            std::collections::BTreeMap::new();
         for (t, term) in op.terms().iter().enumerate() {
             let n = term.1.len();
-            runs.extend((0..n.div_ceil(RUN)).map(|k| (t, k * RUN, ((k + 1) * RUN).min(n))));
+            if n == 0 {
+                continue;
+            }
+            if n < TINY_TERM {
+                let r = &weights.of[t].0;
+                if r.start < r.end {
+                    tiny_by_family.entry((r.start, r.end)).or_default().push(t);
+                }
+            } else {
+                runs.extend((0..n.div_ceil(RUN)).map(|k| (t, k * RUN, ((k + 1) * RUN).min(n))));
+            }
         }
         // columns of the result are the new directions, one after another
         let mut start = Vec::new();
@@ -475,6 +595,15 @@ impl Small {
                 &parts,
                 &shares,
                 op.threads(),
+            );
+        }
+        // Accumulate tiny terms by factoring through the unique unknowns they touch.
+        for ((from, to), terms) in tiny_by_family {
+            add_tiny_family(
+                (op, weights, &rows, &place, &old),
+                (m, first, fresh, from, to),
+                &terms,
+                &mut new,
             );
         }
         before.push(new);

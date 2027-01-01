@@ -50,8 +50,29 @@ impl SymbolicAnalysis {
     /// # Errors
     /// [`SparseError::Backend`].
     pub fn new(pattern: Arc<SymPattern>, weak: &[usize]) -> Result<Self, SparseError> {
-        let mut settings = Settings::default().with_ordering(OrderingMethod::Amf);
-        settings.serial = true;
+        Self::build(pattern, weak, true)
+    }
+
+    /// Like [`Self::new`], running the ordering race in parallel on `pool` with
+    /// at most `threads` workers.
+    ///
+    /// # Errors
+    /// [`SparseError::Backend`].
+    pub fn on_pool(
+        pattern: Arc<SymPattern>,
+        weak: &[usize],
+        pool: &Pool,
+        threads: usize,
+    ) -> Result<Self, SparseError> {
+        if threads <= 1 {
+            return Self::build(pattern, weak, true);
+        }
+        pool.lend(threads, || Self::build(pattern, weak, false))
+    }
+
+    fn build(pattern: Arc<SymPattern>, weak: &[usize], serial: bool) -> Result<Self, SparseError> {
+        let mut settings = Settings::default().with_ordering(OrderingMethod::Auto);
+        settings.serial = serial;
         let mut template = CscMatrix {
             n: pattern.n(),
             col_ptr: pattern.col_ptr().to_vec(),
@@ -74,6 +95,7 @@ impl SymbolicAnalysis {
             }
         }
         let ldlt = LdltSymbolic::analyze(&template, &settings)?;
+        settings.serial = true;
         Ok(Self {
             pattern,
             ldlt,
@@ -82,15 +104,10 @@ impl SymbolicAnalysis {
     }
 
     /// Lets a factorisation and its solves use the threads lent to them
-    /// ([`Pool`]): parts of the elimination tree side by side, each on one
-    /// thread, so the digits stay the same.
+    /// ([`Pool`]), including parallel supernode updates and triangular sweeps.
     #[must_use]
     pub fn on_lent_threads(mut self) -> Self {
         self.settings.serial = false;
-        let kernels = &mut self.settings.tuning.kernels;
-        kernels.par_gemm = usize::MAX;
-        kernels.par_cdiv = usize::MAX;
-        kernels.fork_min_flops = usize::MAX;
         self
     }
 

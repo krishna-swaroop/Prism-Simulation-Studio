@@ -10,6 +10,7 @@
 //! flow is squared in it.
 
 use crate::flux::Flux;
+use crate::kernel::cut::par_map_items;
 use crate::steady::{Circuit, Inner, Link};
 use sim_numerics::Complex64;
 use sim_numerics::matrix::CMatrix;
@@ -171,19 +172,21 @@ impl Slow {
         let steady: Vec<f64> = steady.iter().map(|v| v.re).collect();
         tell("steady");
         let own = flux.own();
-        let mut flows: Vec<Vec<f64>> = Vec::new();
+        let steady_flux = flux.times(&steady, p);
         let with = Loaded {
             circuit,
             flux: &flux,
-            steady: (&steady, &flux.times(&steady, p)),
+            steady: (&steady, &steady_flux),
+            threads,
         };
         let every: Vec<usize> = (0..p).collect();
-        let mut known = Known::default();
+        let mut known = Known::new(circuit);
         for at in AT {
             let w = at * top;
             let fixed = Fixed::new((circuit, &row), &symbolic, |l| {
                 alone(&circuit.links[l], w) + Complex64::new(0.0, BESIDE * w * own[l])
             })?;
+            let mut fresh: Vec<Vec<f64>> = Vec::new();
             for some in every.chunks(TOGETHER) {
                 let (found, steps, left) = with.solve(&fixed, (w, &known), some)?;
                 if left > CLOSE {
@@ -197,41 +200,15 @@ impl Slow {
                     w / std::f64::consts::TAU
                 ));
                 for x in found {
-                    flows.push(x.iter().map(|v| v.re).collect());
-                    flows.push(x.iter().map(|v| v.im).collect());
+                    fresh.push(x.iter().map(|v| v.re).collect());
+                    fresh.push(x.iter().map(|v| v.im).collect());
                 }
             }
-            flows = apart(flows);
-            known = Known::new(&flows, &flux);
+            known.extend(circuit, fresh, &flux, threads);
         }
-        let width = p + flows.len();
         let m = circuit.links.len();
-        let mut all = vec![0.0; m * width];
-        for (l, to) in all.chunks_mut(width).enumerate() {
-            to[..p].copy_from_slice(&steady[l * p..(l + 1) * p]);
-            to[p..].iter_mut().zip(&flows).for_each(|(t, f)| *t = f[l]);
-        }
-        let driven = flux.times(&all, width);
-        let mut resistance: Vec<(Option<Inner>, Vec<f64>)> = Vec::new();
-        let mut inductance = vec![0.0; width * width];
-        for (l, link) in circuit.links.iter().enumerate() {
-            let (i, v) = (
-                &all[l * width..(l + 1) * width],
-                &driven[l * width..(l + 1) * width],
-            );
-            let kind = resistance.iter().position(|r| r.0 == link.skin);
-            let kind = kind.unwrap_or_else(|| {
-                resistance.push((link.skin, vec![0.0; width * width]));
-                resistance.len() - 1
-            });
-            let resistance = &mut resistance[kind].1;
-            for a in 0..width {
-                for b in 0..width {
-                    resistance[a * width + b] += link.r * i[a] * i[b];
-                    inductance[a * width + b] += 0.5 * (i[a] * v[b] + i[b] * v[a]);
-                }
-            }
-        }
+        let (resistance, inductance, width) =
+            known.assemble(circuit, (&steady, &steady_flux, p), threads);
         tell("together");
         Ok(Self {
             parts: p,
@@ -318,6 +295,7 @@ struct Loaded<'a> {
     /// The steady flows of every part, a branch's side by side, and their
     /// flux.
     steady: (&'a [f64], &'a [f64]),
+    threads: usize,
 }
 
 impl Loaded<'_> {
@@ -345,8 +323,12 @@ impl Loaded<'_> {
         (w, known): (f64, &Known),
         some: &[usize],
     ) -> Result<(Vec<Vec<Complex64>>, usize, f64), String> {
-        let (q, p) = (some.len(), self.circuit.parts.len());
-        let mut side = Vec::with_capacity(self.circuit.links.len() * q);
+        let (q, p, m) = (
+            some.len(),
+            self.circuit.parts.len(),
+            self.circuit.links.len(),
+        );
+        let mut side = Vec::with_capacity(m * q);
         for (l, link) in self.circuit.links.iter().enumerate() {
             let z = alone(link, w);
             for &k in some {
@@ -359,26 +341,22 @@ impl Loaded<'_> {
             (0..q).map(|k| norm(&column(&first, k, q))).collect()
         };
         // what the flows found so far tell of it
-        let guess = known.best((self.circuit, w), &mut side, q)?;
+        let guess = known.best((self.circuit, w), &mut side, q, self.threads)?;
         let first = fixed.least(&side, q)?;
         let mut each: Vec<Steps> = (0..q)
             .map(|k| Steps::new(column(&first, k, q), size[k]))
             .collect();
         let mut done = 0;
         while done < STEPS && each.iter().any(|s| s.left > CLOSE) {
-            let mut x = vec![ZERO; first.len()];
+            let mut x = vec![ZERO; m * q];
             for (k, s) in each.iter().enumerate() {
                 let last = &s.basis[s.basis.len() - 1];
-                x.iter_mut()
-                    .skip(k)
-                    .step_by(q)
-                    .zip(last)
-                    .for_each(|(x, v)| *x = *v);
+                for (l, &v) in last.iter().enumerate() {
+                    x[l * q + k] = v;
+                }
             }
             let next = fixed.least(&self.times(w, &x, q), q)?;
-            for (k, s) in each.iter_mut().enumerate() {
-                s.add(column(&next, k, q));
-            }
+            add_all(&mut each, &next, self.threads);
             done += 1;
         }
         let left = each.iter().map(|s| s.left).fold(0.0, f64::max);
@@ -391,28 +369,166 @@ impl Loaded<'_> {
     }
 }
 
-/// Flows found so far, at right angles, and what flux they drive: an
-/// element's side by side.
-#[derive(Default)]
+/// Updates every GMRES basis, one thread per part when there are several.
+fn add_all(each: &mut [Steps], next: &[Complex64], threads: usize) {
+    let q = each.len();
+    if threads <= 1 || q <= 1 {
+        for (k, s) in each.iter_mut().enumerate() {
+            s.add(column(next, k, q));
+        }
+        return;
+    }
+    std::thread::scope(|scope| {
+        for (k, s) in each.iter_mut().enumerate() {
+            scope.spawn(move || s.add(column(next, k, q)));
+        }
+    });
+}
+
+/// Branches one thread takes at a time in dense projections.
+const BRANCH_RUN: usize = 4096;
+
+fn chunk_ranges(m: usize) -> Vec<(usize, usize)> {
+    (0..m)
+        .step_by(BRANCH_RUN)
+        .map(|lo| (lo, (lo + BRANCH_RUN).min(m)))
+        .collect()
+}
+
+fn sum_blocks(r_all: &mut [Vec<f64>], l_all: &mut [f64], parts: Vec<(Vec<Vec<f64>>, Vec<f64>)>) {
+    for (r_part, l_part) in parts {
+        for (rb, rp) in r_all.iter_mut().zip(r_part) {
+            rb.iter_mut().zip(rp).for_each(|(a, b)| *a += b);
+        }
+        l_all.iter_mut().zip(l_part).for_each(|(a, b)| *a += b);
+    }
+}
+
+/// Flows found so far, at right angles, what flux they drive, and their
+/// frequency-independent resistance and inductance blocks.
 struct Known {
-    width: usize,
-    flows: Vec<f64>,
-    driven: Vec<f64>,
+    flows: Vec<Vec<f64>>,
+    driven: Vec<Vec<f64>>,
+    kinds: Vec<Option<Inner>>,
+    link_kind: Vec<u16>,
+    /// Per foil kind, flat `n × n` resistance matrix on `flows`.
+    r_blocks: Vec<Vec<f64>>,
+    /// Flat `n × n` unsymmetrized `flows[a] · driven[b]`.
+    l_unsym: Vec<f64>,
 }
 
 impl Known {
-    fn new(all: &[Vec<f64>], flux: &Flux) -> Self {
-        let width = all.len();
-        let m = all.first().map_or(0, Vec::len);
-        let mut flows = vec![0.0; m * width];
-        for (l, to) in flows.chunks_mut(width.max(1)).enumerate() {
-            to.iter_mut().zip(all).for_each(|(t, f)| *t = f[l]);
+    fn new(circuit: &Circuit) -> Self {
+        let mut kinds: Vec<Option<Inner>> = Vec::new();
+        let mut link_kind = Vec::with_capacity(circuit.links.len());
+        for link in &circuit.links {
+            let pos = kinds
+                .iter()
+                .position(|k| *k == link.skin)
+                .unwrap_or_else(|| {
+                    kinds.push(link.skin);
+                    kinds.len() - 1
+                });
+            link_kind.push(pos as u16);
         }
+        let r_blocks = vec![Vec::new(); kinds.len()];
         Self {
-            width,
-            driven: flux.times(&flows, width),
-            flows,
+            flows: Vec::new(),
+            driven: Vec::new(),
+            kinds,
+            link_kind,
+            r_blocks,
+            l_unsym: Vec::new(),
         }
+    }
+
+    /// Adds the parts of `fresh` not already spanned, computes their flux once,
+    /// and updates the Gram blocks.
+    fn extend(&mut self, circuit: &Circuit, fresh: Vec<Vec<f64>>, flux: &Flux, threads: usize) {
+        let added = apart_against(&self.flows, fresh);
+        let k_new = added.len();
+        if k_new == 0 {
+            return;
+        }
+        let m = circuit.links.len();
+        let mut packed = vec![0.0; m * k_new];
+        for (c, f) in added.iter().enumerate() {
+            for (l, &v) in f.iter().enumerate() {
+                packed[l * k_new + c] = v;
+            }
+        }
+        let driven_packed = flux.times(&packed, k_new);
+        let mut added_driven = vec![vec![0.0; m]; k_new];
+        for (l, row) in driven_packed.chunks_exact(k_new).enumerate() {
+            for (dst, &v) in added_driven.iter_mut().zip(row) {
+                dst[l] = v;
+            }
+        }
+        let old = self.flows.len();
+        self.flows.extend(added);
+        self.driven.extend(added_driven);
+        self.grow_blocks(circuit, old, threads);
+    }
+
+    /// Fills the newly added rows and columns (`>= old`) of `r_blocks` and
+    /// `l_unsym`.
+    fn grow_blocks(&mut self, circuit: &Circuit, old: usize, threads: usize) {
+        let (n, nk) = (self.flows.len(), self.kinds.len());
+        let ranges = chunk_ranges(circuit.links.len());
+        let parts = par_map_items(&ranges, threads, &|&(lo, hi)| {
+            let mut r_part = vec![vec![0.0; n * n]; nk];
+            let mut l_part = vec![0.0; n * n];
+            for l in lo..hi {
+                let r = circuit.links[l].r;
+                let rb = &mut r_part[self.link_kind[l] as usize];
+                for a in 0..n {
+                    let ia = self.flows[a][l];
+                    let b0 = if a < old { old } else { 0 };
+                    for b in b0..n {
+                        if b >= a {
+                            rb[a * n + b] += r * ia * self.flows[b][l];
+                        }
+                        l_part[a * n + b] += ia * self.driven[b][l];
+                    }
+                }
+            }
+            (r_part, l_part)
+        });
+        let mut r_new = vec![vec![0.0; n * n]; nk];
+        let mut l_new = vec![0.0; n * n];
+        for a in 0..old {
+            for b in 0..old {
+                for k in 0..nk {
+                    r_new[k][a * n + b] = self.r_blocks[k][a * old + b];
+                }
+                l_new[a * n + b] = self.l_unsym[a * old + b];
+            }
+        }
+        sum_blocks(&mut r_new, &mut l_new, parts);
+        for rb in &mut r_new {
+            for a in 0..n {
+                for b in a + 1..n {
+                    rb[b * n + a] = rb[a * n + b];
+                }
+            }
+        }
+        self.r_blocks = r_new;
+        self.l_unsym = l_new;
+    }
+
+    fn system_at(&self, factors: &[Complex64], w: f64, size: usize) -> CMatrix {
+        let n = self.flows.len();
+        CMatrix::from_fn(size, |x, y| {
+            if x >= n || y >= n {
+                return Complex64::new(f64::from(u8::from(x == y)), 0.0);
+            }
+            let r: Complex64 = factors
+                .iter()
+                .zip(&self.r_blocks)
+                .map(|(f, rb)| f * rb[x * n + y])
+                .sum();
+            r + Complex64::new(0.0, w * self.l_unsym[x * n + y])
+        })
     }
 
     /// The best answer to `side` among these flows, `q` patterns; what it
@@ -422,46 +538,138 @@ impl Known {
         (circuit, w): (&Circuit, f64),
         side: &mut [Complex64],
         q: usize,
+        threads: usize,
     ) -> Result<Vec<Complex64>, String> {
-        let n = self.width;
+        let n = self.flows.len();
         let mut out = vec![ZERO; side.len()];
         if n == 0 {
             return Ok(out);
         }
+        let factors: Vec<Complex64> = self
+            .kinds
+            .iter()
+            .map(|k| k.map_or(Complex64::new(1.0, 0.0), |k| k.factor(w)))
+            .collect();
         let size = n.max(q);
-        let row = |all: &'_ [f64], l: usize| -> Vec<f64> { all[l * n..(l + 1) * n].to_vec() };
-        let full = |l: usize, link: &Link| -> Vec<Complex64> {
-            let z = alone(link, w);
-            let both = row(&self.flows, l).into_iter().zip(row(&self.driven, l));
-            both.map(|(i, v)| z * i + Complex64::new(0.0, w * v))
-                .collect()
-        };
-        let mut a = CMatrix::from_fn(size, |i, j| {
-            Complex64::new(f64::from(u8::from(i == j && i >= n)), 0.0)
-        });
-        let mut b = CMatrix::from_fn(size, |_, _| ZERO);
-        for (l, link) in circuit.links.iter().enumerate() {
-            let (i, v) = (row(&self.flows, l), full(l, link));
-            for x in 0..n {
-                for y in 0..n {
-                    a.set(x, y, a.get(x, y) + v[y] * i[x]);
-                }
-                for k in 0..q {
-                    b.set(x, k, b.get(x, k) + side[l * q + k] * i[x]);
-                }
-            }
-        }
-        let c = a.solve(&b).map_err(text)?;
-        for (l, link) in circuit.links.iter().enumerate() {
-            let (i, v) = (row(&self.flows, l), full(l, link));
-            for k in 0..q {
+        let a = self.system_at(&factors, w, size);
+        let ranges = chunk_ranges(circuit.links.len());
+        let b_parts = par_map_items(&ranges, threads, &|&(lo, hi)| {
+            let mut part = vec![ZERO; n * q];
+            for l in lo..hi {
+                let s = &side[l * q..(l + 1) * q];
                 for x in 0..n {
-                    out[l * q + k] += c.get(x, k) * i[x];
-                    side[l * q + k] -= c.get(x, k) * v[x];
+                    let ix = self.flows[x][l];
+                    let row = &mut part[x * q..(x + 1) * q];
+                    row.iter_mut().zip(s).for_each(|(r, v)| *r += v * ix);
                 }
             }
+            part
+        });
+        let mut b_sum = vec![ZERO; n * q];
+        for part in b_parts {
+            b_sum.iter_mut().zip(part).for_each(|(t, v)| *t += v);
+        }
+        let b = CMatrix::from_fn(size, |x, k| {
+            if x < n && k < q {
+                b_sum[x * q + k]
+            } else {
+                ZERO
+            }
+        });
+        let c = a.solve(&b).map_err(text)?;
+        let c_flat: Vec<Complex64> = (0..n * q).map(|idx| c.get(idx / q, idx % q)).collect();
+        let updated = par_map_items(&ranges, threads, &|&(lo, hi)| {
+            self.apply_weights(circuit, (&factors, &c_flat, w, q), (lo, hi))
+        });
+        for ((lo, hi), (oc, sc)) in ranges.iter().zip(updated) {
+            out[lo * q..hi * q].copy_from_slice(&oc);
+            side[lo * q..hi * q]
+                .iter_mut()
+                .zip(sc)
+                .for_each(|(s, v)| *s -= v);
         }
         Ok(out)
+    }
+
+    fn apply_weights(
+        &self,
+        circuit: &Circuit,
+        (factors, c_flat, w, q): (&[Complex64], &[Complex64], f64, usize),
+        (lo, hi): (usize, usize),
+    ) -> (Vec<Complex64>, Vec<Complex64>) {
+        let mut out_chunk = vec![ZERO; (hi - lo) * q];
+        let mut sub_chunk = vec![ZERO; (hi - lo) * q];
+        for l in lo..hi {
+            let z = factors[self.link_kind[l] as usize] * circuit.links[l].r;
+            let off = (l - lo) * q;
+            for x in 0..self.flows.len() {
+                let ix = self.flows[x][l];
+                let vx = z * ix + Complex64::new(0.0, w * self.driven[x][l]);
+                let cx = &c_flat[x * q..(x + 1) * q];
+                for k in 0..q {
+                    out_chunk[off + k] += cx[k] * ix;
+                    sub_chunk[off + k] += cx[k] * vx;
+                }
+            }
+        }
+        (out_chunk, sub_chunk)
+    }
+
+    /// Assembles the full `(steady + flows)` resistance and inductance matrices
+    /// reusing the already-computed flux and `flows × flows` blocks.
+    fn assemble(
+        &self,
+        circuit: &Circuit,
+        (steady, steady_flux, p): (&[f64], &[f64], usize),
+        threads: usize,
+    ) -> (Vec<(Option<Inner>, Vec<f64>)>, Vec<f64>, usize) {
+        let (nf, nk) = (self.flows.len(), self.kinds.len());
+        let width = p + nf;
+        let ranges = chunk_ranges(circuit.links.len());
+        let parts = par_map_items(&ranges, threads, &|&(lo, hi)| {
+            let mut r_part = vec![vec![0.0; width * width]; nk];
+            let mut l_part = vec![0.0; width * width];
+            for l in lo..hi {
+                let r = circuit.links[l].r;
+                let rb = &mut r_part[self.link_kind[l] as usize];
+                let si = &steady[l * p..(l + 1) * p];
+                let sv = &steady_flux[l * p..(l + 1) * p];
+                for a in 0..p {
+                    for b in a..p {
+                        rb[a * width + b] += r * si[a] * si[b];
+                        l_part[a * width + b] += 0.5 * (si[a] * sv[b] + si[b] * sv[a]);
+                    }
+                    for b in 0..nf {
+                        let (fb, fv) = (self.flows[b][l], self.driven[b][l]);
+                        rb[a * width + (p + b)] += r * si[a] * fb;
+                        l_part[a * width + (p + b)] += 0.5 * (si[a] * fv + fb * sv[a]);
+                    }
+                }
+            }
+            (r_part, l_part)
+        });
+        let mut r_all = vec![vec![0.0; width * width]; nk];
+        let mut l_all = vec![0.0; width * width];
+        sum_blocks(&mut r_all, &mut l_all, parts);
+        for a in 0..nf {
+            for b in 0..nf {
+                for k in 0..nk {
+                    r_all[k][(p + a) * width + (p + b)] = self.r_blocks[k][a * nf + b];
+                }
+                l_all[(p + a) * width + (p + b)] =
+                    0.5 * (self.l_unsym[a * nf + b] + self.l_unsym[b * nf + a]);
+            }
+        }
+        for a in 0..p {
+            for b in a + 1..width {
+                for rb in &mut r_all {
+                    rb[b * width + a] = rb[a * width + b];
+                }
+                l_all[b * width + a] = l_all[a * width + b];
+            }
+        }
+        let resistance = self.kinds.iter().copied().zip(r_all).collect();
+        (resistance, l_all, width)
     }
 }
 
@@ -566,14 +774,15 @@ fn norm(v: &[Complex64]) -> f64 {
     v.iter().map(|v| v.norm_sqr()).sum::<f64>().sqrt()
 }
 
-/// The flows at right angles and of length one, without those told already.
-fn apart(flows: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
+/// The parts of `fresh` at right angles to `existing` and to each other, of
+/// length one, without those told already.
+fn apart_against(existing: &[Vec<f64>], fresh: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
     let mut out: Vec<Vec<f64>> = Vec::new();
     let dot = |a: &[f64], b: &[f64]| -> f64 { a.iter().zip(b).map(|(a, b)| a * b).sum() };
-    for mut f in flows {
+    for mut f in fresh {
         let whole = dot(&f, &f).sqrt();
         for _ in 0..2 {
-            for o in &out {
+            for o in existing.iter().chain(&out) {
                 let d = dot(o, &f);
                 f.iter_mut().zip(o).for_each(|(f, o)| *f -= d * o);
             }
