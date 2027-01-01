@@ -274,3 +274,22 @@ fn a_layer_without_copper_is_not_there() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The same of a foil thinner than the skin is deep, whose two faces share its
+/// copper: it loses at least what it does at direct current.
+#[test]
+fn a_thin_track_loses_what_its_cross_section_does() -> Result<(), String> {
+    let t = [15e-6; 2];
+    for (w, f, l, r) in [
+        (0.2e-3, 3.6e6, 334.2, 7.17),
+        (0.2e-3, 14.46e6, 313.8, 8.03),
+        (0.6e-3, 7.2e6, 157.9, 3.06),
+        (0.6e-3, 14.46e6, 155.0, 3.23),
+    ] {
+        let (own, lost) = track(w, 0.1e-3, t, f)?;
+        let what = format!("{w:e} at {f:e}: {own:.1} pH/mm, {lost:.2} mΩ/mm");
+        assert!((own / l - 1.0).abs() < 0.13, "{what} for {l}");
+        assert!((lost / r - 1.0).abs() < 0.11, "{what} for {r}");
+    }
+    Ok(())
+}
