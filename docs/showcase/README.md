@@ -9,8 +9,7 @@ repository. The pictures are drawn by the 3D viewer of
 The load currents are our assumptions, not the designers' figures, so the
 results say nothing about the quality of these boards.
 
-Except where noted, results are from `main` on 31 December 2026 (`1cf1efd`),
-which is newer than release v0.5.0.
+Except where noted, results are from the engines of release v0.5.1.
 
 ## Current and voltage
 
@@ -55,7 +54,7 @@ Both comparisons run as tests:
 cargo test --release -p board-thermal --test measured --test measured_warm_up -- --nocapture
 ```
 
-**DC drop, mesh error.** v0.5.0 stopped refining too early. On `main`
+**DC drop, mesh error.** v0.5.0 stopped refining too early. In v0.5.1
 the median error at a load is 0.6 %, down from 8.0 %. This is the error of the
 mesh alone, because both answers come from the same engine. The engine is also
 tested against closed forms. [Data](data/dc-mesh-error.csv)
