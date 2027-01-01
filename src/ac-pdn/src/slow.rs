@@ -606,7 +606,6 @@ mod tests {
         let foil = Inner {
             skin: Skin::sheet(35e-6, 0.5e-3),
             counted: 0.5,
-            covered: false,
         };
         let mut links = Vec::new();
         let bar = |lo: [f64; 3], hi: [f64; 3], axis| -> Result<Option<Element>, String> {

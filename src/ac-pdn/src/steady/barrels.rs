@@ -161,7 +161,6 @@ impl Circuit {
                         skin: Some(Inner {
                             skin: Skin::wall(t, rho),
                             counted: 1.0 / 3.0,
-                            covered: false,
                         }),
                     });
                 }

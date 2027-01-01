@@ -2,9 +2,11 @@
 //! which current goes through the foils and not on their faces.
 //!
 //! The mesh is the direct current engine's ([`peec_loop::dcmesh`]): its
-//! branches, each a flat piece of foil or a barrel's wall. A part is soldered on:
-//! its pads have next to no resistance, and its current crosses the gap between
-//! them over the copper and enters in the middle. [`crate::slow`] solves the circuit.
+//! branches, each a flat piece of foil or a barrel's wall. A part is a current
+//! across the gap between its pads, in the plane of their copper and with no loss
+//! of its own, as the fields ([`crate::sheet`]) have it: it crosses the bare gap
+//! between the two nets only. The pads, and a pour that runs on under the part,
+//! are copper like any other. [`crate::slow`] solves the circuit.
 
 use board_model::model::{BoardModel, ContactKind};
 use board_model::poly::Rect;
@@ -60,9 +62,6 @@ pub struct Inner {
     /// a metre: half for a sheet at mid-height, a third for a tube of even
     /// current.
     pub counted: f64,
-    /// A part's metal lies on its upper face: current has that for nothing
-    /// until it keeps to the lower one.
-    pub covered: bool,
 }
 
 impl Inner {
@@ -72,14 +71,7 @@ impl Inner {
     /// whatever field there is on either face.
     #[must_use]
     pub fn factor(&self, w: f64) -> Complex64 {
-        let (one, flux) = (self.skin.factor(w), w * self.skin.tau());
-        // `τ tanh τ` for `τ coth τ`
-        let one = if self.covered {
-            Complex64::new(0.0, flux) / one
-        } else {
-            one
-        };
-        one - Complex64::new(0.0, flux * self.counted)
+        self.skin.factor(w) - Complex64::new(0.0, w * self.skin.tau() * self.counted)
     }
 }
 
@@ -134,14 +126,13 @@ struct Site {
     middle: [f64; 3],
     /// Half its width each way (m).
     half: [f64; 2],
-    /// On the board's lowest layer: its part hangs below.
-    under: bool,
 }
 
 /// A pad.
 struct Pad {
-    /// Its unknowns, the share each takes and where they are.
-    spread: Vec<(u32, f64, [f64; 2])>,
+    /// The unknowns of its copper, and of what goes on from it towards the pads
+    /// across from it, and where they are.
+    spread: Vec<(u32, [f64; 2])>,
     site: Site,
 }
 
@@ -198,9 +189,7 @@ pub fn circuit(
     let mut boxes: Vec<(usize, usize, Rect)> = Vec::new();
     let mut found: Vec<[BTreeMap<String, Site>; 2]> =
         parts.iter().map(|_| Default::default()).collect();
-    let lowest = model.conductors.iter().skip(1).last().map(|c| &c.key);
     for plane in &model.planes {
-        let under = lowest == Some(&plane.slice_key);
         let z = -model
             .conductor(&plane.slice_key)
             .map_or(0.0, |c| c.mid_depth_m);
@@ -222,11 +211,9 @@ pub fn circuit(
             let side = usize::from(plane.net_key != nets.0);
             boxes.push((n, side, b));
             // of a drilled pad the first slice
-            found[n][side].entry(key.clone()).or_insert(Site {
-                middle,
-                half,
-                under,
-            });
+            found[n][side]
+                .entry(key.clone())
+                .or_insert(Site { middle, half });
         }
     }
     let walls: Vec<Rect> = model
@@ -264,14 +251,13 @@ pub fn circuit(
         at[1] += f.area_m2 * f.centroid_m[1];
         at[2] += f.area_m2;
     }
+    let place: Vec<[f64; 2]> = place.iter().map(|[x, y, a]| [x / a, y / a]).collect();
     let mut pads: Vec<[Vec<Pad>; 2]> = Vec::new();
     for sides in found {
         let one = |side: BTreeMap<String, Site>| -> Vec<Pad> {
             let all = side.into_iter().filter_map(|(key, site)| {
-                let spread = mesh.pad_spread.get(&key)?.iter().map(|&(u, w)| {
-                    let [x, y, a] = place[u as usize];
-                    (u, w, [x / a, y / a])
-                });
+                let on = mesh.pad_spread.get(&key)?.iter();
+                let spread = on.map(|&(u, _)| (u, place[u as usize]));
                 let spread: Vec<_> = spread.collect();
                 (!spread.is_empty()).then_some(Pad { spread, site })
             });
@@ -279,6 +265,7 @@ pub fn circuit(
         };
         pads.push(sides.map(one));
     }
+    onwards(&mesh, &place, &mut pads);
     if pads.iter().flatten().any(Vec::is_empty) {
         return Ok(None);
     }
@@ -289,6 +276,77 @@ pub fn circuit(
     let foils = model.conductors.iter().filter_map(|c| c.thickness_m);
     out.thickest = foils.fold(0.0, f64::max);
     Ok(Some(out))
+}
+
+/// Adds to each pad the copper that goes on from it under the part.
+fn onwards(mesh: &Mesh, place: &[[f64; 2]], parts: &mut [[Vec<Pad>; 2]]) {
+    let mut of: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    for (f, &u) in mesh.unknown_of.iter().enumerate() {
+        of.entry(u).or_default().push(f);
+    }
+    for pads in parts {
+        for (i, j) in pairs(pads) {
+            let Some(way) = Way::new(&pads[0][i].site, &pads[1][j].site) else {
+                continue;
+            };
+            for (side, k) in [(0, i), (1, j)] {
+                let pad = &mut pads[side][k];
+                let mut met: BTreeSet<u32> = pad.spread.iter().map(|x| x.0).collect();
+                let mut next: Vec<u32> = met.iter().copied().collect();
+                while let Some(u) = next.pop() {
+                    let near = of.get(&u).into_iter().flatten();
+                    for n in near.flat_map(|&f| &mesh.neighbours[f]) {
+                        let v = mesh.unknown_of[n.other as usize];
+                        let at = place[v as usize];
+                        if way.has(at) && met.insert(v) {
+                            pad.spread.push((v, at));
+                            next.push(v);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The place between two pads that face each other.
+struct Way {
+    /// Axis from one to the other.
+    along: usize,
+    /// From one pad's edge to the other's, and across as wide as both.
+    ends: [f64; 2],
+    sides: [f64; 2],
+}
+
+impl Way {
+    /// `None` for pads at a slant.
+    fn new(p: &Site, q: &Site) -> Option<Self> {
+        let edge = |s: &Site, k: usize, up: f64| s.middle[k] + up * s.half[k];
+        let shared = |k: usize| {
+            [
+                edge(p, k, -1.0).max(edge(q, k, -1.0)),
+                edge(p, k, 1.0).min(edge(q, k, 1.0)),
+            ]
+        };
+        let (x, y) = (shared(0), shared(1));
+        let along = usize::from(x[0] < x[1]);
+        let (gap, sides) = if along == 0 { (x, y) } else { (y, x) };
+        (sides[0] < sides[1] && gap[0] >= gap[1]).then_some(Self {
+            along,
+            ends: [gap[1], gap[0]],
+            sides,
+        })
+    }
+
+    fn beside(&self, x: [f64; 2]) -> bool {
+        let y = x[1 - self.along];
+        self.sides[0] < y && y < self.sides[1]
+    }
+
+    fn has(&self, x: [f64; 2]) -> bool {
+        let y = x[self.along];
+        self.beside(x) && self.ends[0] < y && y < self.ends[1]
+    }
 }
 
 /// Copper of the two nets that sees the other's, no copper between.
@@ -419,7 +477,6 @@ fn joined(
                 element: b.element,
                 skin: net.skins[k].map(|skin| Inner {
                     skin,
-                    covered: false,
                     counted: match net.origins[k] {
                         dcmesh::Origin::Barrel { .. } => 1.0 / 3.0,
                         _ => 0.5,
@@ -458,13 +515,11 @@ fn joined(
     Ok(out.parts.iter().all(whole).then_some(out))
 }
 
-/// Resistance of a pad's copper with a part soldered on, over its own.
-const SOLDER: f64 = 1e-3;
+/// Resistance of what has none of its own, over that of copper.
+const NONE: f64 = 1e-3;
 /// Resistance of the way from a piece of copper to a barrel (ohm): the mesh
 /// has it.
 const LEAD: f64 = 1e-6;
-/// Height of a part's current over the pads (m).
-const LIFT: f64 = 5e-6;
 
 /// Ends no farther to one side of each other than this (m) are taken as
 /// opposite.
@@ -538,7 +593,7 @@ impl Circuit {
             bar.extent(c).max(ASIDE),
             bar.centre()[2],
         );
-        let r = self.links[k].r * SOLDER;
+        let r = self.links[k].r * NONE;
         let (end, next) = (self.links[k].b, self.nodes);
         // from the link's own end on, turned round: the new node is the link's
         if self.across(end, (o, to[o], from[o]), place, r)? == next {
@@ -558,7 +613,7 @@ impl Circuit {
             let bar = l
                 .element
                 .filter(|e| matches!(e, Element::Bar(b) if flat(b)));
-            let foil = l.skin.filter(|s| !s.covered);
+            let foil = l.skin;
             let (Some(Element::Bar(b)), Some(inner)) = (bar, foil) else {
                 out.push(l);
                 continue;
@@ -579,7 +634,6 @@ impl Circuit {
                     skin: Some(Inner {
                         skin: Skin::sheet(t / n as f64, n as f64 / (COPPER_SIGMA * t)),
                         counted: 0.5,
-                        covered: false,
                     }),
                 });
             }
@@ -604,16 +658,6 @@ impl Circuit {
         let hubs = [self.nodes, self.nodes + 1];
         self.nodes += 2;
         self.parts.push(hubs);
-        for pad in pads.iter().flatten() {
-            let on: BTreeSet<usize> = pad.spread.iter().map(|s| s.0 as usize).collect();
-            let within = |l: &&mut Link| on.contains(&l.a) && on.contains(&l.b);
-            for l in self.links.iter_mut().filter(within) {
-                match &mut l.skin {
-                    Some(skin) => skin.covered = true,
-                    None => l.r *= SOLDER,
-                }
-            }
-        }
         for (i, j) in pairs(pads) {
             self.bridge((&pads[0][i], &pads[1][j]), hubs)?;
         }
@@ -621,34 +665,47 @@ impl Circuit {
     }
 
     /// The part between pad `p` of the first net and `q` of the second: from
-    /// the middle of the gap a current to each cell at the pad's near edge.
+    /// the middle of the gap a current to each cell at the edge of its copper.
     /// Every one starts where the cell has its own current.
     fn bridge(&mut self, (p, q): (&Pad, &Pad), hubs: [usize; 2]) -> Result<(), String> {
         let gap = |c: usize| {
             (p.site.middle[c] - q.site.middle[c]).abs() - p.site.half[c] - q.site.half[c]
         };
-        let c = usize::from(gap(1) > gap(0));
+        let way = Way::new(&p.site, &q.site);
+        let c = way
+            .as_ref()
+            .map_or(usize::from(gap(1) > gap(0)), |w| w.along);
         let o = 1 - c;
         let sign = (p.site.middle[c] - q.site.middle[c]).signum();
-        let middle = 0.5
-            * (q.site.middle[c] + sign * q.site.half[c] + p.site.middle[c] - sign * p.site.half[c]);
-        let z = p.site.middle[2].max(q.site.middle[2]);
-        let z = if p.site.under { z - LIFT } else { z + LIFT };
-        for (pad, hub, way) in [(p, hubs[0], -sign), (q, hubs[1], sign)] {
-            // per row of cells the one nearest the other pad
+        let z = 0.5 * (p.site.middle[2] + q.site.middle[2]);
+        // per row of cells the one nearest the other pad
+        let rows = [(p, -sign), (q, sign)].map(|(pad, to)| {
             let mut rows: BTreeMap<i64, (f64, u32, f64)> = BTreeMap::new();
-            for &(u, _, x) in &pad.spread {
+            let faces = |x: [f64; 2]| way.as_ref().is_none_or(|w| w.beside(x));
+            let some = pad.spread.iter().any(|x| faces(x.1));
+            for &(u, x) in pad.spread.iter().filter(|x| !some || faces(x.1)) {
                 let row = (x[o] / FINEST).floor() as i64;
-                let near = way * (middle - x[c]);
-                let best = rows.entry(row).or_insert((near, u, x[o]));
-                if near < best.0 {
-                    *best = (near, u, x[o]);
+                let best = rows.entry(row).or_insert((x[c], u, x[o]));
+                if to * x[c] > to * best.0 {
+                    *best = (x[c], u, x[o]);
                 }
             }
-            // side by side they are as wide as the pad
-            let wide = 2.0 * pad.site.half[o] / rows.len() as f64;
-            for &(near, u, y) in rows.values() {
-                let near = near.max(0.1 * FINEST);
+            rows
+        });
+        let edge = |k: usize| {
+            let all = rows[k].values().map(|r| r.0);
+            all.sum::<f64>() / rows[k].len().max(1) as f64
+        };
+        let middle = 0.5 * (edge(0) + edge(1));
+        for (k, (pad, way_to)) in [(p, -sign), (q, sign)].into_iter().enumerate() {
+            let (rows, hub) = (&rows[k], hubs[k]);
+            // side by side they are as wide as both pads are
+            let across = way
+                .as_ref()
+                .map_or(2.0 * pad.site.half[o], |w| w.sides[1] - w.sides[0]);
+            let (wide, way) = (across / rows.len() as f64, way_to);
+            for &(at, u, y) in rows.values() {
+                let near = (way * (middle - at)).max(0.1 * FINEST);
                 let from = middle - way * near;
                 let (mut min, mut max) = ([0.0, 0.0, z], [0.0, 0.0, z]);
                 (min[c], max[c]) = (from.min(middle), from.max(middle));
@@ -660,7 +717,7 @@ impl Circuit {
                 self.links.push(Link {
                     a,
                     b,
-                    r: SOLDER / (COPPER_SIGMA * COPPER_THICKNESS) * near / wide,
+                    r: NONE / (COPPER_SIGMA * COPPER_THICKNESS) * near / wide,
                     element: Some(Bar::new(min, max, axis).map_err(text)?.into()),
                     skin: None,
                 });
@@ -708,11 +765,10 @@ mod tests {
 
     fn pad(u: u32, x: f64) -> Pad {
         Pad {
-            spread: vec![(u, 1.0, [x, 0.0])],
+            spread: vec![(u, [x, 0.0])],
             site: Site {
                 middle: [x, 0.0, 0.0],
                 half: [0.25e-3, 0.3e-3],
-                under: false,
             },
         }
     }
