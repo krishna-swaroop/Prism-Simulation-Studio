@@ -193,6 +193,17 @@ impl Flux {
     /// `L x` for `q` patterns of current, `x` with an element's side by side.
     #[must_use]
     pub fn times(&self, x: &[f64], q: usize) -> Vec<f64> {
+        self.as_told(x, q, 0)
+    }
+
+    /// The same within a few percent, for much less work.
+    #[must_use]
+    pub fn nearly(&self, x: &[f64], q: usize) -> Vec<f64> {
+        self.as_told(x, q, 2)
+    }
+
+    /// With far boxes' grid no finer than the one of this number.
+    fn as_told(&self, x: &[f64], q: usize, grid: u8) -> Vec<f64> {
         // per foil its current, and that times its height over the middle
         let mut sums = vec![0.0; self.foils.count * 2 * q];
         for (x, &(f, dz)) in x.chunks(q).zip(&self.of) {
@@ -202,7 +213,7 @@ impl Flux {
                 to[q + n] += dz * v;
             }
         }
-        let all = self.foils.times(&sums, q);
+        let all = self.foils.times(&sums, q, grid);
         let mut out = vec![0.0; x.len()];
         for ((to, &(f, dz)), more) in out.chunks_mut(q).zip(&self.of).zip(&self.besides) {
             let from = &all[f as usize * 2 * q..(f as usize + 1) * 2 * q];
@@ -299,15 +310,15 @@ impl Foils {
 
     /// Per foil, for `q` patterns, the flux and then its slope as the foil
     /// rises, from the currents and then the currents times their height.
-    fn times(&self, x: &[f64], q: usize) -> Vec<f64> {
+    fn times(&self, x: &[f64], q: usize, grid: u8) -> Vec<f64> {
         let mut out = vec![0.0; self.count * 2 * q];
         let mut from = 0;
         while from < q {
             let to = (from + 8).min(q);
             if to - from > 4 {
-                self.some::<8>(x, (from..to, q), &mut out);
+                self.some::<8>(x, (from..to, q, grid), &mut out);
             } else {
-                self.some::<4>(x, (from..to, q), &mut out);
+                self.some::<4>(x, (from..to, q, grid), &mut out);
             }
             from = to;
         }
@@ -318,7 +329,7 @@ impl Foils {
     fn some<const Q: usize>(
         &self,
         x: &[f64],
-        (which, q): (std::ops::Range<usize>, usize),
+        (which, q, grid): (std::ops::Range<usize>, usize, u8),
         out: &mut [f64],
     ) {
         for axis in &self.axes {
@@ -336,7 +347,7 @@ impl Foils {
             let every: Vec<usize> = (0..axis.sources.len()).collect();
             let chunks: Vec<&[usize]> = every.chunks(RUN).collect();
             let parts = par_map_items(&chunks, self.threads, &|some| {
-                let one = |&i: &usize| axis.at(i, (&own, &moments));
+                let one = |&i: &usize| axis.at(i, (&own, &moments, grid));
                 some.iter().map(one).collect::<Vec<_>>()
             });
             for (s, [flux, slope]) in axis.sources.iter().zip(parts.into_iter().flatten()) {
@@ -461,7 +472,7 @@ impl Along {
     fn at<const Q: usize>(
         &self,
         i: usize,
-        (x, moments): (&[[[f32; Q]; 2]], &[[Vec<[f32; Q]>; 3]]),
+        (x, moments, least): (&[[[f32; Q]; 2]], &[[Vec<[f32; Q]>; 3]], u8),
     ) -> [[f32; Q]; 2] {
         let (s, seen) = (&self.sources[i], &self.seen[i]);
         let (mut flux, mut slope) = ([0.0f32; Q], [0.0f32; Q]);
@@ -481,6 +492,7 @@ impl Along {
         let unit = (MU0 / (4.0 * std::f64::consts::PI) * s.long) as f32;
         let (mut w, mut g) = ([0.0f32; MOST], [0.0f32; MOST]);
         for &(k, grid) in &seen.far {
+            let grid = grid.max(least);
             let node = &self.nodes[k as usize];
             let d = [0, 1, 2].map(|k| (s.at[k] - node.centre[k]) as f32);
             let from = &moments[k as usize][grid as usize][..];

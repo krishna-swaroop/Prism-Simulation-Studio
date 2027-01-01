@@ -18,8 +18,10 @@ use std::sync::Arc;
 
 /// Where the currents are solved, over the highest frequency asked for.
 const AT: [f64; 4] = [1.0, 0.22, 0.05, 0.012];
-/// Largest residual of a solution: its square is what the answer feels.
-const CLOSE: f64 = 2e-3;
+/// Largest residual of a solution: its square is what the answer feels. Nor
+/// does it feel more of a rough flux ([`Flux::nearly`]), as the flows' own flux
+/// is taken in full in the end.
+const CLOSE: f64 = 4e-3;
 /// Steps at most.
 const STEPS: usize = 60;
 /// Parts solved together.
@@ -322,7 +324,7 @@ impl Loaded<'_> {
     /// `(R + jωL) x` for `q` patterns.
     fn times(&self, w: f64, x: &[Complex64], q: usize) -> Vec<Complex64> {
         let two: Vec<f64> = x.iter().flat_map(|v| [v.re, v.im]).collect();
-        let flux = self.flux.times(&two, 2 * q);
+        let flux = self.flux.nearly(&two, 2 * q);
         let mut out = Vec::with_capacity(x.len());
         for (l, link) in self.circuit.links.iter().enumerate() {
             let z = alone(link, w);
