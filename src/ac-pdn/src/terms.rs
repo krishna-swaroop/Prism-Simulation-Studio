@@ -81,6 +81,17 @@ impl Term {
             .map(move |((&s, &c), &v)| (s as usize, ri[s as usize], c as usize, v))
     }
 
+    /// Raw slices `(slots, cols, pattern_row_idx, values)` for hot SpMV loops.
+    #[must_use]
+    pub fn raw(&self) -> (&[u32], &[u32], &[usize], &[f64]) {
+        (
+            &self.index.slot,
+            &self.index.col,
+            self.pattern.row_idx(),
+            &self.val,
+        )
+    }
+
     /// The stored entries `from..to` of [`Self::entries`].
     pub fn span(
         &self,
@@ -174,6 +185,139 @@ impl Term {
             val: val.into(),
         }
     }
+
+    /// Builds a term from `(row, column, value)` triplets on `pattern`, using
+    /// disjoint column bands across `threads` when `entries` is large.
+    ///
+    /// # Errors
+    /// [`SparseError::OutOfBounds`] or [`SparseError::NotInPattern`].
+    pub fn from_triplets(
+        pattern: Arc<SymPattern>,
+        entries: &[(u32, u32, f64)],
+        threads: usize,
+    ) -> Result<Self, SparseError> {
+        let n = pattern.n();
+        if entries.len() < 65_536 || threads <= 1 || n == 0 {
+            let mut t = TermBuilder::new(pattern);
+            for &(i, j, x) in entries {
+                t.add(i as usize, j as usize, x)?;
+            }
+            return Ok(t.finish());
+        }
+        let cp = pattern.col_ptr();
+        let nnz = pattern.nnz_lower();
+        let bands = column_bands(cp, nnz, threads.min(n));
+        let parts: Vec<Result<(Vec<u32>, Vec<f64>), SparseError>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = bands
+                .iter()
+                .enumerate()
+                .map(|(tid, &(c0, c1))| {
+                    let pat = &pattern;
+                    scope.spawn(move || fill_band(pat, entries, (c0, c1), tid == 0))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join().unwrap_or_else(|_| {
+                        Err(SparseError::Backend("term thread panicked".into()))
+                    })
+                })
+                .collect()
+        });
+        let mut total = 0usize;
+        let mut ready = Vec::with_capacity(parts.len());
+        for part in parts {
+            let part = part?;
+            total += part.0.len();
+            ready.push(part);
+        }
+        let mut slot = Vec::with_capacity(total);
+        let mut val = Vec::with_capacity(total);
+        for (s, v) in ready {
+            slot.extend_from_slice(&s);
+            val.extend_from_slice(&v);
+        }
+        Ok(Self::from_slots(pattern, slot, val))
+    }
+}
+
+/// Splits columns `0..n` into `<= t_count` bands of roughly equal pattern nnz.
+fn column_bands(cp: &[usize], nnz: usize, t_count: usize) -> Vec<(usize, usize)> {
+    let n = cp.len() - 1;
+    let target = nnz.div_ceil(t_count.max(1)).max(1);
+    let mut bands = Vec::with_capacity(t_count);
+    let mut c0 = 0;
+    while c0 < n {
+        if bands.len() + 1 == t_count {
+            bands.push((c0, n));
+            break;
+        }
+        let want = cp[c0] + target;
+        let mut c1 = c0 + 1;
+        while c1 < n && cp[c1] < want {
+            c1 += 1;
+        }
+        bands.push((c0, c1));
+        c0 = c1;
+    }
+    bands
+}
+
+fn fill_band(
+    pattern: &SymPattern,
+    entries: &[(u32, u32, f64)],
+    (c0, c1): (usize, usize),
+    check_oob: bool,
+) -> Result<(Vec<u32>, Vec<f64>), SparseError> {
+    let n = pattern.n();
+    let cp = pattern.col_ptr();
+    let (s0, s1) = (cp[c0], cp[c1]);
+    let len = s1 - s0;
+    let mut vals = vec![0.0; len];
+    let mut seen = vec![false; len];
+    for &(ri, rj, x) in entries {
+        let (i, j) = (ri as usize, rj as usize);
+        let col = i.min(j);
+        if col < c0 || col >= c1 {
+            if check_oob && col >= n {
+                return Err(SparseError::OutOfBounds {
+                    row: i,
+                    column: j,
+                    n,
+                });
+            }
+            continue;
+        }
+        let row = i.max(j);
+        if row >= n {
+            return Err(SparseError::OutOfBounds {
+                row: i,
+                column: j,
+                n,
+            });
+        }
+        let s = pattern
+            .slot(row, col)
+            .ok_or(SparseError::NotInPattern { row: i, column: j })?;
+        let idx = s - s0;
+        if !seen[idx] {
+            seen[idx] = true;
+            vals[idx] = 0.0 + x;
+        } else {
+            vals[idx] += x;
+        }
+    }
+    let count = seen.iter().filter(|&&b| b).count();
+    let mut slot = Vec::with_capacity(count);
+    let mut val = Vec::with_capacity(count);
+    for (idx, &hit) in seen.iter().enumerate() {
+        if hit {
+            slot.push((s0 + idx) as u32);
+            val.push(vals[idx]);
+        }
+    }
+    Ok((slot, val))
 }
 
 /// Builds terms on one pattern, one after another, by summing into a value

@@ -1,5 +1,6 @@
 //! The unknowns, their equations and the sweep.
 
+mod fast;
 mod joint;
 
 use super::dense::{add, eigen, lower, par, product, times};
@@ -856,6 +857,7 @@ impl<'a> System<'a> {
         let pattern = SymPattern::from_lists(n, &places, self.threads).map_err(text)?;
         let pattern = Arc::new(pattern);
         tell("pattern");
+        let (big, small): (Vec<_>, Vec<_>) = raw.into_iter().partition(|(_, v)| v.len() >= 65_536);
         let one = |(w, v): &(Weight, Vec<(u32, u32, f64)>)| {
             let mut t = TermBuilder::new(Arc::clone(&pattern));
             for &(i, j, x) in v {
@@ -863,16 +865,20 @@ impl<'a> System<'a> {
             }
             Ok((*w, t.finish()))
         };
-        let terms = par_map_items(&raw, self.threads, &one);
-        let terms = terms.into_iter().collect::<Result<Vec<_>, String>>()?;
-        drop(raw);
+        let mut terms: Vec<(Weight, Term)> = par_map_items(&small, self.threads, &one)
+            .into_iter()
+            .collect::<Result<Vec<_>, String>>()?;
+        drop(small);
+        for (w, v) in big {
+            let t = Term::from_triplets(Arc::clone(&pattern), &v, self.threads).map_err(text)?;
+            terms.push((w, t));
+        }
         let main = terms.len();
-        let mut terms = terms;
         beyond.values_mut().for_each(|e| *e += n as u32);
         told.iter_mut().for_each(|t| t.edges += n);
-        terms.extend(self.through(n + beyond.len(), &beyond)?);
+        terms.extend(fast::through_terms(self, n + beyond.len(), &beyond)?);
         if !far.is_empty() {
-            terms.push((Weight::Flux, term(n, &far, self.threads)?));
+            terms.push((Weight::Flux, fast::term_fast(n, &far, self.threads)?));
         }
         tell("terms");
         Ok(Operator {
@@ -886,58 +892,6 @@ impl<'a> System<'a> {
             kinds: vec![0, self.n - self.edge.len(), first_barrel],
             threads: self.threads,
         })
-    }
-
-    /// What the currents on a foil's two faces have in common, on the unknowns
-    /// and, beyond them, the edges the shapes tell.
-    fn through(&self, n: usize, beyond: &HashMap<On, u32>) -> Result<Vec<(Weight, Term)>, String> {
-        let mut raw: BTreeMap<Weight, HashMap<(u32, u32), f64>> = BTreeMap::new();
-        for t in 0..self.plan.t.len() {
-            let m = mass(self.plan.corners(t));
-            let rise = |c: Cavity| {
-                let mut x = self.rises(c, t);
-                x.extend(self.turns(c, t).filter_map(|(k, e, s)| {
-                    let at = self.edge.get(&e).or_else(|| beyond.get(&e))?;
-                    Some((k, *at, s))
-                }));
-                x
-            };
-            for l in (0..self.layers.len()).filter(|&l| self.state[l][t] == State::Copper) {
-                let sides = (self.beside(l, t, false), self.beside(l, t, true));
-                let (Some(a), Some(b)) = sides else { continue };
-                if a.straight || b.straight {
-                    continue;
-                }
-                let (x, y) = (rise(a), rise(b));
-                let at = (a.upper, l, b.lower);
-                let both = raw.entry(Weight::Through(at.0, at.1, at.2)).or_default();
-                for &(k, f, u) in &x {
-                    for &(q, g, v) in &y {
-                        // the pair stands for its mirror too
-                        let twice = if f == g { 2.0 } else { 1.0 };
-                        *both.entry((f.min(g), f.max(g))).or_default() += twice * u * v * m[k][q];
-                    }
-                }
-                for (x, above) in [(x, true), (y, false)] {
-                    let own = raw
-                        .entry(Weight::Back(at.0, at.1, at.2, above))
-                        .or_default();
-                    for &(k, f, u) in &x {
-                        for &(q, g, v) in x.iter().filter(|y| f <= y.1) {
-                            *own.entry((f, g)).or_default() += u * v * m[k][q];
-                        }
-                    }
-                }
-            }
-        }
-        let raw: Vec<(Weight, Vec<(u32, u32, f64)>)> = raw
-            .into_iter()
-            .map(|(w, all)| (w, all.into_iter().map(|((i, j), v)| (i, j, v)).collect()))
-            .collect();
-        let one = |(w, v): &(Weight, Vec<(u32, u32, f64)>)| Ok((*w, term(n, v, 1)?));
-        par_map_items(&raw, self.threads, &one)
-            .into_iter()
-            .collect()
     }
 
     fn capacitance(&self, raw: &mut BTreeMap<Weight, Vec<(u32, u32, f64)>>) {
@@ -1740,16 +1694,6 @@ pub(super) struct Own {
 /// ([`System::walls`]).
 const WALL: f64 = 11.345_234;
 
-/// A term on a pattern of its own.
-fn term(n: usize, all: &[(u32, u32, f64)], threads: usize) -> Result<Term, String> {
-    let pattern = SymPattern::from_lists(n, &[all], threads).map_err(text)?;
-    let mut t = TermBuilder::new(Arc::new(pattern));
-    for &(i, j, x) in all {
-        t.add(i as usize, j as usize, x).map_err(text)?;
-    }
-    Ok(t.finish())
-}
-
 /// How many cells' sizes around a cell its field is factored with others': the
 /// rest is small and smooth, and a few steps of iteration add it.
 const CELLS: f64 = 2.0;
@@ -2185,51 +2129,6 @@ impl Operator<'_> {
         through_impedance(self.layers.thickness[l], COPPER_SIGMA, w) * even
     }
 
-    /// The terms that are not factored, times `x` (a column per port).
-    fn besides(&self, w: f64, x: &[Complex64], columns: usize) -> Vec<Complex64> {
-        let n = self.n();
-        let whole = n + self.told.iter().map(|t| t.of.nrows()).sum::<usize>();
-        let mut out = vec![Complex64::new(0.0, 0.0); n * columns];
-        // what the factor does not have, and what it has too much of
-        let factored = self.terms[..self.main].iter();
-        let less = factored
-            .map(|t| (&t.1, self.weight(t.0, w) * (1.0 - held(t.0, w))))
-            .filter(|t| t.1.norm() > 0.0);
-        let more = self.terms[self.main..].iter();
-        let more = more.map(|t| (&t.1, self.weight(t.0, w)));
-        let terms: Vec<(&Term, Complex64)> = less.chain(more).collect();
-        for (x, out) in x.chunks(n).zip(out.chunks_mut(n)) {
-            let mut from = x.to_vec();
-            from.resize(whole, Complex64::new(0.0, 0.0));
-            for t in &self.told {
-                for (k, c) in t.of.col_iter().enumerate() {
-                    let v = x[t.shapes + k];
-                    from[t.edges..]
-                        .iter_mut()
-                        .zip(c.iter())
-                        .for_each(|(f, c)| *f += v * c);
-                }
-            }
-            let mut to = vec![Complex64::new(0.0, 0.0); whole];
-            for (t, theta) in &terms {
-                for (_, i, j, v) in t.entries() {
-                    to[i] += theta * from[j] * v;
-                    if i != j {
-                        to[j] += theta * from[i] * v;
-                    }
-                }
-            }
-            out.copy_from_slice(&to[..n]);
-            for t in &self.told {
-                for (k, c) in t.of.col_iter().enumerate() {
-                    let all = c.iter().zip(&to[t.edges..]);
-                    out[t.shapes + k] += all.map(|(c, v)| v * c).sum::<Complex64>();
-                }
-            }
-        }
-        out
-    }
-
     /// Whether some openings are solved without what crowding costs.
     pub(super) fn is_crowded(&self) -> bool {
         self.system.groups.iter().any(|g| self.system.sparse(g))
@@ -2263,27 +2162,17 @@ impl Operator<'_> {
         let groups = self.system.groups.iter().filter(|g| self.system.sparse(g));
         for (g, own) in groups.zip(owns) {
             // the flux's energy on the space
-            let all = g.edges.iter().map(|e| self.system.edge[e] as usize);
-            let place: BTreeMap<usize, usize> = all.enumerate().map(|(k, e)| (e, k)).collect();
-            let mut on = Mat::<f64>::zeros(place.len(), m);
-            for (&e, &k) in &place {
+            let edges: Vec<usize> = g
+                .edges
+                .iter()
+                .map(|e| self.system.edge[e] as usize)
+                .collect();
+            let mut on = Mat::<f64>::zeros(edges.len(), m);
+            for (k, &e) in edges.iter().enumerate() {
                 let (from, r) = row(e);
                 (from..).zip(r).for_each(|(j, &v)| on[(k, j)] = v);
             }
-            let entries: Vec<(usize, usize, f64)> = flux
-                .iter()
-                .flat_map(|t| t.entries())
-                .filter_map(|(_, i, j, v)| Some((*place.get(&i)?, *place.get(&j)?, v)))
-                .collect();
-            let far = columns(place.len(), m, self.threads, &|j, to: &mut [f64]| {
-                let x: Vec<f64> = on.col(j).iter().copied().collect();
-                for &(a, b, v) in &entries {
-                    to[a] += v * x[b];
-                    if a != b {
-                        to[b] += v * x[a];
-                    }
-                }
-            });
+            let far = fast::crowded_far(self.n(), &edges, &flux, &on, self.threads);
             let energy = times(&on, &far, self.threads);
             let (s, u) = eigen(&energy, self.threads)?;
             let least = STILL * s.iter().copied().fold(0.0, f64::max);
@@ -2515,9 +2404,10 @@ impl Solver<'_> {
             // conjugate gradients on the symmetric system, the factor before
             // it: what the factor does not have, a foil's two faces, is not
             // small at the lowest frequencies
+            let besides = fast::Besides::new(self.op, w);
             let mut x = factor.solve(&left, ports).map_err(text)?;
             tell("solve");
-            let mut of_x = self.op.besides(w, &x, ports);
+            let mut of_x = besides.apply(&x, ports, self.inside);
             tell("faces");
             left = of_x.iter().map(|v| -v).collect();
             let mut z = seen(&whole(&x));
@@ -2535,7 +2425,7 @@ impl Solver<'_> {
                         of_way[i] = left[i] + more * of_way[i];
                     }
                 }
-                of_x = self.op.besides(w, &way, ports);
+                of_x = besides.apply(&way, ports, self.inside);
                 of_x.iter_mut().zip(&of_way).for_each(|(a, b)| *a += b);
                 for (j, &size) in last.iter().enumerate() {
                     let along = dot(&way, &of_x, j);
