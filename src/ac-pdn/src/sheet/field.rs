@@ -158,7 +158,7 @@ fn k0(x: f64) -> f64 {
 }
 
 /// A triangle of flux.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Cell {
     p: [Pt; 3],
     pub centre: Pt,
@@ -167,11 +167,16 @@ pub struct Cell {
     pub size: f64,
     /// Points of a rule exact to the second order, equal weights.
     at: [Pt; 3],
+    /// Where flux is not even over it, parts where it is, with their shares.
+    parts: Vec<(f64, Cell)>,
 }
 
 impl Cell {
     #[must_use]
     pub fn new(p: [Pt; 3]) -> Self {
+        // its edges are taken anticlockwise
+        let turns = cross(sub(p[1], p[0]), sub(p[2], p[0])) < 0.0;
+        let p = if turns { [p[0], p[2], p[1]] } else { p };
         let mix = |w: [f64; 3]| [0, 1].map(|k| (0..3).map(|i| w[i] * p[i][k]).sum());
         let (a, b) = (2.0 / 3.0, 1.0 / 6.0);
         Self {
@@ -180,7 +185,32 @@ impl Cell {
             area: 0.5 * cross(sub(p[1], p[0]), sub(p[2], p[0])).abs(),
             size: dist(p[0], p[1]).max(dist(p[1], p[2])).max(dist(p[2], p[0])),
             at: [mix([a, b, b]), mix([b, a, b]), mix([b, b, a])],
+            parts: Vec::new(),
         }
+    }
+
+    /// The same with its flux shared among parts of it.
+    #[must_use]
+    pub fn of_parts(mut self, parts: impl Iterator<Item = ([Pt; 3], f64)>) -> Self {
+        self.parts = parts.map(|(p, share)| (share, Self::new(p))).collect();
+        self
+    }
+
+    fn each(&self) -> impl Iterator<Item = (f64, &Self)> {
+        let whole = self.parts.is_empty().then_some((1.0, self));
+        whole
+            .into_iter()
+            .chain(self.parts.iter().map(|(s, c)| (*s, c)))
+    }
+
+    /// `f` between two triangles, by their parts if they are close.
+    fn by_parts(a: &Self, b: &Self, f: &dyn Fn(&Self, &Self) -> f64) -> Option<f64> {
+        let none = a.parts.is_empty() && b.parts.is_empty();
+        if none || dist(a.centre, b.centre) > FAR * a.size.max(b.size) {
+            return None;
+        }
+        let all = a.each().flat_map(|x| b.each().map(move |y| (x, y)));
+        Some(all.map(|((u, x), (v, y))| u * v * f(x, y)).sum())
     }
 
     /// Mean of `1/√(R² + z²)` over the triangle, seen from `x`.
@@ -212,6 +242,33 @@ impl Cell {
 }
 
 impl Cell {
+    /// The mean of `1/R` between two of its points.
+    fn with_itself(&self) -> f64 {
+        let l = [0, 1, 2].map(|i| dist(self.p[i], self.p[(i + 1) % 3]));
+        let round: f64 = l.iter().sum();
+        let one = |l: &f64| (1.0 - 2.0 * l / round).max(1e-12).ln() / l;
+        -4.0 / 3.0 * l.iter().map(one).sum::<f64>()
+    }
+
+    /// The mean over `self` of [`Self::mean`] of `other`, `z` apart.
+    fn with(&self, other: &Self, z: f64) -> f64 {
+        // exact to the fifth order (Radon 1948)
+        const RULE: [(f64, f64); 2] = [
+            (0.470_142_064_105_115, 0.132_394_152_788_506),
+            (0.101_286_507_323_456, 0.125_939_180_544_827),
+        ];
+        let at = |k: usize, a: f64| {
+            let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+            let b = 1.0 - 2.0 * a;
+            [0, 1].map(|c| b * self.p[k][c] + a * (self.p[i][c] + self.p[j][c]))
+        };
+        let ring = RULE
+            .iter()
+            .flat_map(|&(a, w)| (0..3).map(move |k| (k, a, w)));
+        let ring: f64 = ring.map(|(k, a, w)| w * other.mean(at(k, a), z)).sum();
+        0.225 * other.mean(self.centre, z) + ring
+    }
+
     /// The gradient at `x` of the mean of `1/R` over the triangle.
     #[must_use]
     pub fn pull(&self, x: Pt) -> Pt {
@@ -251,6 +308,13 @@ impl Cell {
             }
             return [rx * scale, ry * scale];
         }
+        if !self.parts.is_empty() {
+            let all = self.parts.iter();
+            return all.fold([0.0; 2], |s, (share, c)| {
+                let g = c.slope(x, side, over);
+                [s[0] + share * g[0], s[1] + share * g[1]]
+            });
+        }
         let own = if over { [0.0; 2] } else { self.pull(x) };
         let Side::Cavity { h } = side else {
             return own;
@@ -272,7 +336,8 @@ impl Cell {
         ]
     }
 
-    /// The three edge functions at `x`, each along its edge.
+    /// The three edge functions at `x`, each along its edge, of a triangle
+    /// given anticlockwise.
     #[must_use]
     pub fn edge_functions(&self, x: Pt) -> [Pt; 3] {
         [2, 0, 1].map(|k: usize| {
@@ -310,6 +375,9 @@ fn between(a: &Cell, b: &Cell, f: &dyn Fn(f64) -> f64) -> f64 {
 /// same plane.
 #[must_use]
 pub fn same(a: &Cell, b: &Cell, sides: &[Side; 2]) -> f64 {
+    if let Some(v) = Cell::by_parts(a, b, &|a, b| same(a, b, sides)) {
+        return v;
+    }
     let d = dist(a.centre, b.centre);
     let size = a.size.max(b.size);
     let smooth = |r: f64| sides.iter().map(|s| s.smooth(r)).sum::<f64>();
@@ -319,9 +387,13 @@ pub fn same(a: &Cell, b: &Cell, sides: &[Side; 2]) -> f64 {
     } else if d > NEAR * size {
         between(a, b, &all)
     } else {
-        let one = |a: &Cell, b: &Cell| a.at.iter().map(|x| b.mean(*x, 0.0)).sum::<f64>() / 3.0;
         let met = sides.iter().filter(|s| !matches!(s, Side::Straight));
-        0.5 * met.count() as f64 * (one(a, b) + one(b, a)) + between(a, b, &smooth)
+        let own = if d < 1e-9 * size {
+            2.0 * a.with_itself()
+        } else {
+            a.with(b, 0.0) + b.with(a, 0.0)
+        };
+        0.5 * met.count() as f64 * own + between(a, b, &smooth)
     };
     v / TAU
 }
@@ -329,6 +401,9 @@ pub fn same(a: &Cell, b: &Cell, sides: &[Side; 2]) -> f64 {
 /// The same through the plane across a cavity of height `h`.
 #[must_use]
 pub fn across(a: &Cell, b: &Cell, h: f64) -> f64 {
+    if let Some(v) = Cell::by_parts(a, b, &|a, b| across(a, b, h)) {
+        return v;
+    }
     let d = dist(a.centre, b.centre);
     let size = a.size.max(b.size);
     let all = |r: f64| cavity(r / h, true) / h;
@@ -338,8 +413,7 @@ pub fn across(a: &Cell, b: &Cell, h: f64) -> f64 {
         between(a, b, &all)
     } else {
         // the two nearest images over the triangles as they are
-        let one = |a: &Cell, b: &Cell| a.at.iter().map(|x| b.mean(*x, h)).sum::<f64>() / 3.0;
-        one(a, b) + one(b, a) + between(a, b, &|r| all(r) - 2.0 / r.hypot(h))
+        a.with(b, h) + b.with(a, h) + between(a, b, &|r| all(r) - 2.0 / r.hypot(h))
     };
     v / TAU
 }

@@ -175,7 +175,7 @@ impl Weights {
     fn new(op: &Operator, freqs: &[f64]) -> Self {
         let mut of = vec![(0..0, Vec::new()); op.terms().len()];
         let mut at: Vec<Vec<f64>> = Vec::new();
-        for family in op.families() {
+        for family in (0..op.terms().len()).map(|t| [t]) {
             // beside the first one's size at each frequency
             let w = |f: f64| std::f64::consts::TAU * f;
             let size: Vec<f64> = freqs
@@ -240,87 +240,42 @@ fn remove(v: &mut [f64], q: &[f64]) {
     v.iter_mut().zip(q).for_each(|(v, q)| *v -= d * q);
 }
 
-/// What a space has besides its operator, in the space's order: matrices with
-/// a weight at each frequency, and the fields that lose some of their energy.
+/// What changes the impedance to first order, in the space's order: matrices
+/// with a weight at each frequency. The system does not have them.
 #[derive(Default)]
 pub(super) struct More {
     pub whole: Vec<(Vec<Complex64>, Mat<f64>)>,
-    pub fields: Vec<Field>,
-}
-
-/// The field of some openings, which the operator has without the loss of the
-/// currents its own flux drives. Its weights are at each frequency.
-pub(super) struct Field {
-    /// Per flux of energy one (column), that of each direction of the space.
-    pub shapes: Mat<f64>,
-    /// `jωμ₀`, and what joins it between each two fluxes.
-    pub free: Vec<Complex64>,
-    pub lost: Vec<(Vec<Complex64>, Mat<f64>)>,
-    /// Between each flux and the directions of the space.
-    pub met: Vec<(Vec<Complex64>, Mat<f64>)>,
-}
-
-fn weighed(all: &[(Vec<Complex64>, Mat<f64>)], f: usize, to: &mut Mat<Complex64>) {
-    for (theta, d) in all {
-        let t = theta[f];
-        for (to, d) in to.col_iter_mut().zip(d.col_iter()) {
-            to.iter_mut().zip(d.iter()).for_each(|(a, v)| *a += t * v);
-        }
-    }
-}
-
-impl Field {
-    /// What the loss changes at frequency `f`: with `A` of all the fluxes
-    /// have, `S (A⁻¹ − 1 / jωμ₀) Sᵀ + S A⁻¹ M + (S A⁻¹ M)ᵀ`.
-    fn at(&self, f: usize) -> Mat<Complex64> {
-        let (m, k) = (self.shapes.nrows(), self.shapes.ncols());
-        let free = self.free[f];
-        let mut a = Mat::zeros(k, k);
-        weighed(&self.lost, f, &mut a);
-        (0..k).for_each(|i| a[(i, i)] += free);
-        let flux = Mat::from_fn(k, m, |i, j| Complex64::new(self.shapes[(j, i)], 0.0));
-        let x = solve(&mut a, &flux);
-        let mut met = Mat::zeros(k, m);
-        weighed(&self.met, f, &mut met);
-        let change = Mat::from_fn(k, m, |i, j| x[(i, j)] - flux[(i, j)] / free);
-        let multiply = |a: &Mat<Complex64>, b: &Mat<Complex64>| {
-            let mut to = Mat::<Complex64>::zeros(m, m);
-            let (one, seq) = (Complex64::new(1.0, 0.0), faer::Par::Seq);
-            matmul(
-                to.as_mut(),
-                faer::Accum::Replace,
-                a.transpose(),
-                b,
-                one,
-                seq,
-            );
-            to
-        };
-        let (own, even) = (multiply(&flux, &change), multiply(&x, &met));
-        Mat::from_fn(m, m, |i, j| own[(i, j)] + even[(i, j)] + even[(j, i)])
-    }
 }
 
 impl More {
-    fn is_empty(&self) -> bool {
-        self.whole.is_empty() && self.fields.is_empty()
-    }
-
-    /// Adds it at frequency `f` to `a`, where direction `i` stands at
-    /// `came[i]`.
-    fn add(&self, f: usize, came: &[usize], a: &mut Mat<Complex64>) {
-        let m = came.len();
-        if self.is_empty() {
-            return;
+    /// `−x ΔA x` at frequency `f`, by ports; direction `i` stands at `came[i]`.
+    fn of(&self, f: usize, came: &[usize], x: &Mat<Complex64>) -> Option<Mat<Complex64>> {
+        if self.whole.is_empty() {
+            return None;
         }
-        let mut all = Mat::zeros(m, m);
-        weighed(&self.whole, f, &mut all);
-        self.fields.iter().for_each(|x| all += x.at(f));
-        for (j, &from) in came.iter().enumerate() {
-            for (i, &to) in came.iter().enumerate() {
-                a[(to, from)] += all[(i, j)];
+        let m = came.len();
+        let mut all = Mat::<Complex64>::zeros(m, m);
+        for (theta, d) in &self.whole {
+            let t = theta[f];
+            for (to, d) in all.col_iter_mut().zip(d.col_iter()) {
+                to.iter_mut().zip(d.iter()).for_each(|(a, v)| *a += t * v);
             }
         }
+        let x = Mat::from_fn(m, x.ncols(), |i, j| x[(came[i], j)]);
+        let (zero, seq) = (Complex64::new(0.0, 0.0), faer::Par::Seq);
+        let mut half = Mat::from_fn(m, x.ncols(), |_, _| zero);
+        let one = Complex64::new(1.0, 0.0);
+        matmul(half.as_mut(), faer::Accum::Replace, &all, &x, one, seq);
+        let mut out = Mat::from_fn(x.ncols(), x.ncols(), |_, _| zero);
+        matmul(
+            out.as_mut(),
+            faer::Accum::Replace,
+            x.transpose(),
+            &half,
+            -one,
+            seq,
+        );
+        Some(out)
     }
 }
 
@@ -664,12 +619,18 @@ impl Small {
                     i += 1;
                 }
             }
-            more.add(freqs[f], &came, &mut a);
-            self.solve(&mut a)
+            let (z, x) = self.solve(&mut a);
+            match more.of(freqs[f], &came, &x) {
+                Some(d) => {
+                    CMatrix::from_fn(z.n(), |i, j| z.get(i, j) + 0.5 * (d[(i, j)] + d[(j, i)]))
+                }
+                None => z,
+            }
         })
     }
 
-    fn solve(&self, a: &mut Mat<Complex64>) -> CMatrix {
+    /// The port matrix, and the space's part in each port's solution.
+    fn solve(&self, a: &mut Mat<Complex64>) -> (CMatrix, Mat<Complex64>) {
         let (m, n) = (self.ports.nrows(), self.ports.ncols());
         // rows of one size: volts, fields and amperes differ by many decades
         let scale: Vec<f64> = a
@@ -687,7 +648,8 @@ impl Small {
         });
         let x = solve(a, &b);
         let z = |i: usize, j: usize| -> Complex64 { (0..m).map(|k| b[(k, i)] * x[(k, j)]).sum() };
-        CMatrix::from_fn(n, |i, j| 0.5 * (z(i, j) + z(j, i)))
+        let all = CMatrix::from_fn(n, |i, j| 0.5 * (z(i, j) + z(j, i)));
+        (all, Mat::from_fn(m, n, |i, j| x[(i, j)] * scale[i]))
     }
 }
 
@@ -824,8 +786,8 @@ pub fn sweep(
                 let (_, from, r) = rows.of(i);
                 (from, r)
             };
-            let more = op.crowded((space.width(), freqs), &row)?;
-            if let (false, Some(small)) = (more.is_empty(), &small) {
+            let more = op.crowded((space.width(), freqs), &row);
+            if let (false, Some(small)) = (more.whole.is_empty(), &small) {
                 return Ok(small.at(op, &weights, &more));
             }
             return Ok(done

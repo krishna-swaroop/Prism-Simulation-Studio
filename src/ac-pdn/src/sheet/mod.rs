@@ -23,4 +23,5 @@ pub mod field;
 pub mod layers;
 pub mod plan;
 pub mod reduced;
+mod rim;
 pub mod system;

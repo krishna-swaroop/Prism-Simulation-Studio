@@ -221,9 +221,12 @@ pub struct Layers {
     pub thickness: Vec<f64>,
 }
 
-/// How far an opening's field spreads from its copper, over the way to the next
-/// layer.
+/// How far an opening's field spreads from its copper between two others, over
+/// the way to the nearer: it dies out as `exp(−πd/2h)` at least.
 pub const WIDE: f64 = 2.5;
+/// The same where one side is open, and the field falls as a power of the
+/// distance: a track's inductance is 0.3 % low at most.
+pub const OPEN: f64 = 8.0;
 
 impl Layers {
     /// # Errors

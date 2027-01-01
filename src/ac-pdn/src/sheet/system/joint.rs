@@ -9,7 +9,7 @@
 
 use super::{
     Cell, Group, Loss, Mat, OUTER, On, PATCH, Pt, Row, Rows, Side, State, System, at_point, box_of,
-    by_shape, par_map_items, product, through, times,
+    by_shape, par_map_items, through,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -25,26 +25,6 @@ pub(super) struct Joint {
     pub meet: [Mat<f64>; 2],
     /// The same with the even one of a voltage.
     pub met: [Rows; 2],
-}
-
-impl Joint {
-    /// Transforms this joint's matrices for shapes mixed by `by`.
-    pub(super) fn turn(&mut self, by: &Mat<f64>, threads: usize) {
-        self.own = times(by, &product(&self.own, by, threads), threads);
-        for m in &mut self.meet {
-            *m = times(by, &product(m, by, threads), threads);
-        }
-        for rows in &mut self.met {
-            if rows.is_empty() {
-                continue;
-            }
-            let (names, from): (Vec<u32>, Vec<Vec<f64>>) = rows.drain().unzip();
-            let from = Mat::from_fn(by.nrows(), from.len(), |i, k| from[k][i]);
-            let to = times(by, &from, threads);
-            let to = to.col_iter().map(|c| c.iter().copied().collect());
-            rows.extend(names.into_iter().zip(to));
-        }
-    }
 }
 
 /// Spatial grid indexing opening cells by their centre for `O(1)` local
@@ -133,7 +113,7 @@ impl CellGrid {
 
 /// A shape's own current on one side: which cells are felt, whether across the
 /// cavity, and in which sense, indexed by a spatial grid for fast lookup.
-struct Felt {
+pub(super) struct Felt {
     side: Side,
     cells: Vec<(usize, bool, f64)>,
     flux: Mat<f64>,
@@ -175,29 +155,7 @@ impl System<'_> {
         }
         let mut joints = Vec::new();
         for ((l, _), (next, places)) in places {
-            let felt = [false, true].map(|below| {
-                let sense = if below { 1.0 } else { -1.0 };
-                let (side, from) = match next[usize::from(below)] {
-                    None => {
-                        let outer = if below { nl - 1 } else { 0 };
-                        (Side::Open { reach: OUTER }, vec![(outer, false, sense)])
-                    }
-                    Some((k, h)) => (
-                        Side::Cavity { h },
-                        vec![(l, false, sense), (k, true, -sense)],
-                    ),
-                };
-                let here = |m: usize| {
-                    let at = g.cells[m].0;
-                    let mine = from.iter().filter(move |f| f.0 == at);
-                    mine.map(move |f| (m, f.1, f.2))
-                };
-                let felt_cells: Vec<_> = (0..cells.len()).flat_map(here).collect();
-                let flux = Mat::from_fn(felt_cells.len(), r, |m, i| {
-                    felt_cells[m].2 / std::f64::consts::TAU * flux[felt_cells[m].0][i]
-                });
-                Felt::new(side, felt_cells, flux, cells)
-            });
+            let felt = self.felt(g, (cells, &flux, r), (l, next));
             if felt.iter().all(|f| f.cells.is_empty()) {
                 continue;
             }
@@ -256,18 +214,12 @@ impl System<'_> {
         }
         self.missing_faces(g, &round, (cells, shapes, name), threads, &mut face_losses);
         // right at the copper edges the two currents are alike, and run the
-        // same way: on the flat faces of [`Self::walls`]' plate `C² [ln(D/t) +
-        // ln 4π]` each, so twice that in common
+        // same way
         let mut on: Vec<usize> = g.cells.iter().map(|c| c.0).collect();
         on.dedup();
         for l in on {
             let mut both = Mat::<f64>::zeros(r, r);
-            self.rims(
-                (g, l),
-                &flux,
-                2.0 * (4.0 * std::f64::consts::PI).ln(),
-                &mut both,
-            );
+            self.at_rims((g, l), &flux, false, &mut both);
             joints.push(Joint {
                 layer: l,
                 sides: [None; 2],
@@ -277,6 +229,40 @@ impl System<'_> {
             });
         }
         (face_losses.into_iter().collect(), joints)
+    }
+
+    /// The cells of a group felt above and below layer `l`, between the layers
+    /// and heights `next`.
+    pub(super) fn felt(
+        &self,
+        g: &Group,
+        (cells, flux, r): (&[Cell], &[Vec<f64>], usize),
+        (l, next): (usize, [Option<(usize, f64)>; 2]),
+    ) -> [Felt; 2] {
+        let nl = self.layers.len();
+        [false, true].map(|below| {
+            let sense = if below { 1.0 } else { -1.0 };
+            let (side, from) = match next[usize::from(below)] {
+                None => {
+                    let outer = if below { nl - 1 } else { 0 };
+                    (Side::Open { reach: OUTER }, vec![(outer, false, sense)])
+                }
+                Some((k, h)) => (
+                    Side::Cavity { h },
+                    vec![(l, false, sense), (k, true, -sense)],
+                ),
+            };
+            let here = |m: usize| {
+                let at = g.cells[m].0;
+                let mine = from.iter().filter(move |f| f.0 == at);
+                mine.map(move |f| (m, f.1, f.2))
+            };
+            let felt_cells: Vec<_> = (0..cells.len()).flat_map(here).collect();
+            let flux = Mat::from_fn(felt_cells.len(), r, |m, i| {
+                felt_cells[m].2 / std::f64::consts::TAU * flux[felt_cells[m].0][i]
+            });
+            Felt::new(side, felt_cells, flux, cells)
+        })
     }
 
     /// Subtracts the even current's loss where a layer has no copper (missing
@@ -372,49 +358,9 @@ impl System<'_> {
         }
         let mut has_hit = [false; 2];
         let own = [0usize, 1].map(|k| {
-            let f = &felt[k];
-            let near = f.near_chunk(some, cells);
-            let mut own = Mat::<f64>::zeros(2 * rows[0].len(), r);
-            if near.is_empty() {
-                return own;
-            }
-            let n = near.len();
-            let reach = f.side.reach();
-            let mut turned = Mat::<f64>::zeros(own.nrows(), n);
-            let mut hits = Vec::new();
-            let mut any_hit = false;
-            for (t_idx, (_, c)) in some.iter().enumerate() {
-                hits.clear();
-                for (pos, &m_idx) in near.iter().enumerate() {
-                    let cell = &cells[f.cells[m_idx].0];
-                    let d0 = cell.centre[0] - c.centre[0];
-                    let d1 = cell.centre[1] - c.centre[1];
-                    let lim = reach + cell.size;
-                    if d0 * d0 + d1 * d1 < lim * lim {
-                        hits.push(pos);
-                    }
-                }
-                if hits.is_empty() {
-                    continue;
-                }
-                any_hit = true;
-                for (p_idx, x) in c.points().iter().enumerate() {
-                    let r0 = 2 * (3 * t_idx + p_idx);
-                    for &pos in &hits {
-                        let (m, over, _) = f.cells[near[pos]];
-                        let s = cells[m].slope(*x, f.side, over);
-                        turned[(r0, pos)] = s[1];
-                        turned[(r0 + 1, pos)] = -s[0];
-                    }
-                }
-            }
-            if !any_hit {
-                return own;
-            }
-            has_hit[k] = true;
-            let flux = Mat::from_fn(n, r, |m, i| f.flux[(near[m], i)]);
-            super::add_product(&mut own, &turned, &flux);
-            own
+            let hit = felt[k].own(some, cells);
+            has_hit[k] = hit.is_some();
+            hit.unwrap_or_else(|| Mat::zeros(2 * rows[0].len(), r))
         });
         let mut face_parts = [Loss::new(r), Loss::new(r)];
         for k in 0..2 {
@@ -462,6 +408,53 @@ impl Felt {
             flux,
             grid,
         }
+    }
+
+    /// The own current of each shape (column) at each triangle's points, `x` and
+    /// `y` below each other; `None`: none is felt.
+    pub(super) fn own(&self, some: &[(usize, Cell)], cells: &[Cell]) -> Option<Mat<f64>> {
+        let f = self;
+        let near = f.near_chunk(some, cells);
+        let mut own = Mat::<f64>::zeros(6 * some.len(), f.flux.ncols());
+        if near.is_empty() {
+            return None;
+        }
+        let n = near.len();
+        let reach = f.side.reach();
+        let mut turned = Mat::<f64>::zeros(own.nrows(), n);
+        let mut hits = Vec::new();
+        let mut any_hit = false;
+        for (t_idx, (_, c)) in some.iter().enumerate() {
+            hits.clear();
+            for (pos, &m_idx) in near.iter().enumerate() {
+                let cell = &cells[f.cells[m_idx].0];
+                let d0 = cell.centre[0] - c.centre[0];
+                let d1 = cell.centre[1] - c.centre[1];
+                let lim = reach + cell.size;
+                if d0 * d0 + d1 * d1 < lim * lim {
+                    hits.push(pos);
+                }
+            }
+            if hits.is_empty() {
+                continue;
+            }
+            any_hit = true;
+            for (p_idx, x) in c.points().iter().enumerate() {
+                let r0 = 2 * (3 * t_idx + p_idx);
+                for &pos in &hits {
+                    let (m, over, _) = f.cells[near[pos]];
+                    let s = cells[m].slope(*x, f.side, over);
+                    turned[(r0, pos)] = s[1];
+                    turned[(r0 + 1, pos)] = -s[0];
+                }
+            }
+        }
+        if !any_hit {
+            return None;
+        }
+        let flux = Mat::from_fn(n, f.flux.ncols(), |m, i| f.flux[(near[m], i)]);
+        super::add_product(&mut own, &turned, &flux);
+        Some(own)
     }
 
     fn any_near(&self, here: &Cell, cells: &[Cell]) -> bool {

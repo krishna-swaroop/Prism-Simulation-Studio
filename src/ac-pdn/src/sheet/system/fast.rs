@@ -285,86 +285,50 @@ fn spmv_dyn(
     }
 }
 
-/// Computes `F * on` for a large group's `edges` in [`super::Operator::crowded`],
-/// using a flat lookup array instead of a `BTreeMap` and blocked multi-RHS SpMV.
-pub(super) fn crowded_far(
-    n: usize,
-    edges: &[usize],
-    flux: &[&Term],
-    on: &Mat<f64>,
+/// A term on `m` patterns, of which `row` has an unknown's part from some on.
+pub(super) fn onto<'r>(
+    t: &Term,
+    m: usize,
+    row: &(dyn Fn(usize) -> (usize, &'r [f64]) + Sync),
     threads: usize,
 ) -> Mat<f64> {
-    let count = edges.len();
-    let m = on.ncols();
-    let mut place = vec![u32::MAX; n];
-    for (k, &e) in edges.iter().enumerate() {
-        place[e] = k as u32;
-    }
-    let mut tasks = Vec::new();
-    for (ti, t) in flux.iter().enumerate() {
-        let len = t.len();
-        for start in (0..len).step_by(FILTER_CHUNK) {
-            tasks.push((ti, start, (start + FILTER_CHUNK).min(len)));
+    let spans: Vec<(usize, usize)> = (0..t.len())
+        .step_by(FILTER_CHUNK)
+        .map(|lo| (lo, (lo + FILTER_CHUNK).min(t.len())))
+        .collect();
+    let mut sum = Mat::<f64>::zeros(m, m);
+    let one = |&(lo, hi): &(usize, usize)| {
+        let mut out = Mat::<f64>::zeros(m, m);
+        // entries of one column together: `(Σ v rᵢ) rⱼ`
+        let mut all = vec![0.0; m];
+        let mut open: Option<usize> = None;
+        let mut close = |j: usize, all: &mut [f64]| {
+            let (from, r) = row(j);
+            for (k, &b) in (from..).zip(r).filter(|x| *x.1 != 0.0) {
+                let to = out.col_mut(k).iter_mut();
+                to.zip(all.iter()).for_each(|(o, a)| *o += a * b);
+            }
+            all.fill(0.0);
+        };
+        for (_, i, j, v) in t.span(lo, hi) {
+            if let Some(o) = open.replace(j).filter(|&o| o != j) {
+                close(o, &mut all);
+            }
+            let (from, r) = row(i);
+            let v = if i == j { 0.5 * v } else { v };
+            all[from..].iter_mut().zip(r).for_each(|(a, r)| *a += v * r);
         }
-    }
-    let parts = par_map_items(&tasks, threads, &|&(ti, start, end)| {
-        let (slot, col, ri, val) = flux[ti].raw();
-        let mut out = Vec::new();
-        for k in start..end {
-            let a = place[ri[slot[k] as usize]];
-            if a == u32::MAX {
-                continue;
-            }
-            let b = place[col[k] as usize];
-            if b == u32::MAX {
-                continue;
-            }
-            out.push((a, b, val[k]));
+        if let Some(o) = open {
+            close(o, &mut all);
         }
         out
-    });
-    let total: usize = parts.iter().map(Vec::len).sum();
-    let mut entries = Vec::with_capacity(total);
-    for p in parts {
-        entries.extend_from_slice(&p);
-    }
-    let strips: Vec<(usize, usize)> = (0..m)
-        .step_by(STRIP)
-        .map(|c0| (c0, (c0 + STRIP).min(m)))
-        .collect();
-    let blocks = par_map_items(&strips, threads, &|&(c0, c1)| {
-        let bw = c1 - c0;
-        let mut x = vec![0.0; count * bw];
-        for c in 0..bw {
-            for r in 0..count {
-                x[r * bw + c] = on[(r, c0 + c)];
-            }
-        }
-        let mut y = vec![0.0; count * bw];
-        for &(a, b, v) in &entries {
-            let (ia, ib) = (a as usize * bw, b as usize * bw);
-            if a == b {
-                for c in 0..bw {
-                    y[ia + c] += v * x[ia + c];
-                }
-            } else {
-                for c in 0..bw {
-                    y[ia + c] += v * x[ib + c];
-                    y[ib + c] += v * x[ia + c];
-                }
-            }
-        }
-        (c0, bw, y)
-    });
-    let mut out = Mat::<f64>::zeros(count, m);
-    for (c0, bw, y) in blocks {
-        for c in 0..bw {
-            for r in 0..count {
-                out[(r, c0 + c)] = y[r * bw + c];
-            }
+    };
+    for few in spans.chunks(2 * threads.max(1)) {
+        for part in par_map_items(few, threads, &one) {
+            sum += part;
         }
     }
-    out
+    &sum + sum.transpose()
 }
 
 /// Parallel [`super::System::through`] assembly.
@@ -454,11 +418,7 @@ pub(super) fn flux_group(sys: &System<'_>, g: &Group, out: &mut [Vec<(u32, u32, 
             (arr, len)
         })
         .collect();
-    let cells: Vec<Cell> = g
-        .cells
-        .iter()
-        .map(|&(_, t)| Cell::new(sys.plan.corners(t as usize)))
-        .collect();
+    let cells: Vec<Cell> = g.cells.iter().map(|&(l, t)| sys.cell(l, t)).collect();
     let beside: Vec<[Option<Cavity>; 2]> = g
         .cells
         .iter()
@@ -640,7 +600,7 @@ fn pair_fast(
             _ => 0.0,
         };
     }
-    let mut own = if s == t { sys.across_foil(l, t) } else { 0.0 };
+    let mut own = if s == t { sys.way(l, t) } else { 0.0 };
     let sides = [0usize, 1].map(|below| match (bm[below], bn[below]) {
         (Some(a), Some(b)) if a.straight && b.straight => {
             own += 0.5 * a.h;
