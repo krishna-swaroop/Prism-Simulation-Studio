@@ -3,7 +3,7 @@ resolver = "3"
 members = ["src/*"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 # The kicad_monkey fork (materializer, pack, design JSON) needs Rust 1.95.
 rust-version = "1.95"

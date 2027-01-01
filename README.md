@@ -45,7 +45,7 @@ track carrying 1 A, with the released engines. Builds exist for `macos-arm64`,
 ```sh
 git clone https://github.com/krishna-swaroop/Prism-Simulation-Studio
 cd Prism-Simulation-Studio
-V=v0.5.0; P=macos-arm64
+V=v0.5.1; P=macos-arm64
 curl -LO https://github.com/krishna-swaroop/Prism-Simulation-Studio/releases/download/$V/prism-sim-$V-$P.tar.gz
 tar xzf prism-sim-$V-$P.tar.gz
 BIN=$PWD/prism-sim-$V-$P/bin
