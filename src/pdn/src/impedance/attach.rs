@@ -271,6 +271,25 @@ impl Attached {
     pub fn part_currents(&self, col: usize) -> Vec<Complex64> {
         (0..self.l).map(|i| self.x[i * self.k + col]).collect()
     }
+
+    /// Exact rank-1 Woodbury update of self-impedance `Z'_{port,port}` when
+    /// site `j`'s termination impedance changes by `dz`.
+    #[must_use]
+    pub fn self_with_delta(&self, port: usize, j: usize, dz: Complex64) -> Complex64 {
+        let base = self.z[port * self.k + port];
+        if dz == zero() {
+            return base;
+        }
+        let denom = Complex64::new(1.0, 0.0) + dz * self.w_diag[j];
+        let num = dz * self.u[port * self.l + j] * self.x[j * self.k + port];
+        base + num / denom
+    }
+
+    /// Exact first-order sensitivity `∂Z'_{port,port} / ∂Z_{T,j} = u_{port,j} x_{j,port}`.
+    #[must_use]
+    pub fn sensitivity(&self, port: usize, j: usize) -> Complex64 {
+        self.u[port * self.l + j] * self.x[j * self.k + port]
+    }
 }
 
 #[cfg(test)]
@@ -415,5 +434,33 @@ mod tests {
         let z = board(3);
         let a = attach(&z, 3, &[1], &[1], &[zero()]).unwrap();
         assert!(a.z[0].norm() < 1e-12);
+    }
+
+    #[test]
+    fn self_with_delta_matches_full_attach_and_sensitivity_matches_fd() {
+        let (z, sites) = (rail(c(0.0, -1e6)), [Seat { port: 1, sense: 3 }, 2.into()]);
+        let zt = [PARTS[0], PARTS[1]];
+        let base = attach(&z, 4, &[0, 3], &sites, &zt).unwrap();
+        let deltas = [c(0.003, -0.01), c(-0.002, 4000.0)];
+        for j in 0..2 {
+            let mut next = zt;
+            next[j] += deltas[j];
+            let full = attach(&z, 4, &[0, 3], &sites, &next).unwrap();
+            for obs in 0..2 {
+                let fast = base.self_with_delta(obs, j, deltas[j]);
+                let exact = full.z[obs * 2 + obs];
+                assert!((fast - exact).norm() < 1e-6 * exact.norm().max(1e-6));
+            }
+            let eps = c(1e-6, 0.0);
+            let mut plus = zt;
+            let mut minus = zt;
+            plus[j] += eps;
+            minus[j] -= eps;
+            let zp = attach(&z, 4, &[0, 3], &sites, &plus).unwrap();
+            let zm = attach(&z, 4, &[0, 3], &sites, &minus).unwrap();
+            let fd = (zp.z[0] - zm.z[0]) / (2.0 * eps);
+            let sens = base.sensitivity(0, j);
+            assert!((sens - fd).norm() < 1e-5 * sens.norm().max(1e-9));
+        }
     }
 }

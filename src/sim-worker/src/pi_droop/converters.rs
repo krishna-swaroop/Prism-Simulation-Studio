@@ -9,7 +9,7 @@ use crate::pi_links::Links;
 use crate::pi_network::Fitted;
 use crate::pi_regulator::{oscillates, step_down};
 use pdn::impedance::evaluate::Evaluation;
-use pdn::parts::Model as PartModel;
+use pdn::parts::PartScale;
 use pdn::parts::buck::Buck;
 use pdn::transient::converter::{Between, Converter, Delivered, deliver};
 use pdn::transient::model::{EntryKind, Model};
@@ -39,13 +39,18 @@ pub(super) struct Ports {
 
 impl Ports {
     pub fn new(loads: Vec<usize>, fitted: &[Fitted<'_>]) -> Self {
+        let scales = vec![PartScale::default(); fitted.len()];
+        Self::new_scaled(loads, fitted, &scales)
+    }
+
+    pub fn new_scaled(loads: Vec<usize>, fitted: &[Fitted<'_>], scales: &[PartScale]) -> Self {
         let mut out = Self {
             loads: loads.len(),
             at: loads,
             held: Vec::new(),
         };
-        for (site, f) in fitted.iter().enumerate() {
-            let PartModel::Buck(buck) = f.part.model else {
+        for (site, (f, sc)) in fitted.iter().zip(scales).enumerate() {
+            let Some(buck) = f.part.scaled_buck(sc) else {
                 continue;
             };
             let port = out.at.len() - out.loads;

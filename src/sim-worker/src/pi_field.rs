@@ -107,6 +107,7 @@ pub fn run(
             ports,
         }),
         network: None,
+        tolerances: None,
     };
     Ok(Produced {
         summary: AnalysisSummary::PiAc(summary),

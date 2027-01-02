@@ -373,6 +373,10 @@
                 "input_step": {
                     "$ref": "#/$defs/LoadStep",
                     "description": "Fast change of the input current when the output load steps; how fast is set by the converter's control loop. Absent: the input is not judged for impedance or droop unless it has an explicit target or stimulus."
+                },
+                "tolerance": {
+                    "$ref": "#/$defs/ConverterTolerance",
+                    "description": "Manufacturing tolerances on the converter's averaged model. Only stated fields are varied; absent means held nominal."
                 }
             },
             "required": [
@@ -751,6 +755,23 @@
                 }
             ],
             "description": "Output power over input power: one fraction for every load, or curves by\nrising input voltage. Between points the loss is interpolated, by current and\nby input voltage. Below a curve's first point the loss is that of the first\npoint; past its last it goes on rising as between the last two, with a\nfinding. Outside the curves' voltages the nearest holds, with a finding."
+        },
+        "ConverterTolerance": {
+            "type": "object",
+            "properties": {
+                "output_inductance": {
+                    "$ref": "#/$defs/ToleranceRange",
+                    "description": "Output inductor tolerance (affects inductor current slew limits)."
+                },
+                "control_bandwidth": {
+                    "$ref": "#/$defs/ToleranceRange",
+                    "description": "Control-loop gain / crossover bandwidth tolerance."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Stated manufacturing tolerances on a switching step-down converter's averaged model."
         },
         "TerminalPort": {
             "type": "object",
@@ -1156,6 +1177,10 @@
                 "derating": {
                     "$ref": "#/$defs/CapacitorDerating",
                     "description": "A capacitor's capacitance against DC bias and temperature, from the vendor or the user. Absent means the part is not derated; there are no built-in curves."
+                },
+                "tolerance": {
+                    "$ref": "#/$defs/PartTolerance",
+                    "description": "Manufacturing tolerances on the part's parameters. Only stated fields are varied; absent means held nominal."
                 }
             },
             "required": [
@@ -1482,6 +1507,28 @@
             "minItems": 1,
             "description": "By rising input voltage."
         },
+        "ToleranceRange": {
+            "type": "object",
+            "properties": {
+                "low_pct": {
+                    "type": "number",
+                    "exclusiveMinimum": -100,
+                    "maximum": 0
+                },
+                "high_pct": {
+                    "type": "number",
+                    "minimum": 0
+                }
+            },
+            "required": [
+                "low_pct",
+                "high_pct"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Manufacturing tolerance band as percent of nominal: low_pct in (-100, 0], high_pct >= 0."
+        },
         "PortGrouping": {
             "anyOf": [
                 {
@@ -1778,6 +1825,39 @@
             },
             "description": "A capacitor's derating tables: linear between points, held at the ends. Applied to an RLC model's capacitance at the rail's nominal voltage and the board temperature."
         },
+        "PartTolerance": {
+            "type": "object",
+            "properties": {
+                "capacitance": {
+                    "$ref": "#/$defs/ToleranceRange",
+                    "description": "Capacitor (rlc) capacitance tolerance."
+                },
+                "esr": {
+                    "$ref": "#/$defs/ToleranceRange",
+                    "description": "Capacitor (rlc) ESR tolerance."
+                },
+                "esl": {
+                    "$ref": "#/$defs/ToleranceRange",
+                    "description": "Capacitor (rlc) ESL tolerance."
+                },
+                "resistance": {
+                    "$ref": "#/$defs/ToleranceRange",
+                    "description": "Regulator (vrm, vrm-avp) or series part resistance tolerance."
+                },
+                "inductance": {
+                    "$ref": "#/$defs/ToleranceRange",
+                    "description": "Regulator (vrm, vrm-avp) or series part inductance tolerance."
+                },
+                "impedance": {
+                    "$ref": "#/$defs/ToleranceRange",
+                    "description": "Overall impedance magnitude scale tolerance (for touchstone, spice or measured models)."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Stated manufacturing tolerances on a part's AC model parameters. Only stated fields are varied; absent fields stay nominal."
+        },
         "FactSource": {
             "anyOf": [
                 {
@@ -1942,6 +2022,10 @@
                     "type": "number",
                     "minimum": 0,
                     "description": "A part is redundant when removing it keeps the margin and costs less than this, dB. Default 0.5."
+                },
+                "tolerances": {
+                    "type": "boolean",
+                    "description": "Evaluate worst-case impedance margin over stated part tolerances. Off when absent or false."
                 }
             },
             "unevaluatedProperties": {
@@ -2016,6 +2100,10 @@
                 "worst_case": {
                     "type": "boolean",
                     "description": "Also find the worst load pattern within each load's step size and rise time. Default true."
+                },
+                "tolerances": {
+                    "type": "boolean",
+                    "description": "Evaluate worst-case droop over stated part tolerances, combined with the worst load pattern. Off when absent or false."
                 }
             },
             "unevaluatedProperties": {

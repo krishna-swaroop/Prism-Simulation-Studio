@@ -599,6 +599,8 @@ export interface components {
             control_bandwidth_hz?: number;
             /** @description Fast change of the input current when the output load steps; how fast is set by the converter's control loop. Absent: the input is not judged for impedance or droop unless it has an explicit target or stimulus. */
             input_step?: components["schemas"]["Prism.Sim.Contracts.A0.LoadStep"];
+            /** @description Manufacturing tolerances on the converter's averaged model. Only stated fields are varied; absent means held nominal. */
+            tolerance?: components["schemas"]["Prism.Sim.Contracts.A0.ConverterTolerance"];
         };
         /**
          * @description Output power over input power: one fraction for every load, or curves by
@@ -686,6 +688,13 @@ export interface components {
              */
             iterations: number;
             converged: boolean;
+        };
+        /** @description Stated manufacturing tolerances on a switching step-down converter's averaged model. */
+        "Prism.Sim.Contracts.A0.ConverterTolerance": {
+            /** @description Output inductor tolerance (affects inductor current slew limits). */
+            output_inductance?: components["schemas"]["Prism.Sim.Contracts.A0.ToleranceRange"];
+            /** @description Control-loop gain / crossover bandwidth tolerance. */
+            control_bandwidth?: components["schemas"]["Prism.Sim.Contracts.A0.ToleranceRange"];
         };
         /** @enum {string} */
         "Prism.Sim.Contracts.A0.CostTerm": "count" | "bom-lines" | "area" | "cost";
@@ -1163,6 +1172,8 @@ export interface components {
             ac?: components["schemas"]["Prism.Sim.Contracts.A0.AcDeviceModel"];
             /** @description A capacitor's capacitance against DC bias and temperature, from the vendor or the user. Absent means the part is not derated; there are no built-in curves. */
             derating?: components["schemas"]["Prism.Sim.Contracts.A0.CapacitorDerating"];
+            /** @description Manufacturing tolerances on the part's parameters. Only stated fields are varied; absent means held nominal. */
+            tolerance?: components["schemas"]["Prism.Sim.Contracts.A0.PartTolerance"];
         };
         /**
          * @description What a new setup's power tree starts from: the whole tree the netlist proposes, or nothing.
@@ -1263,6 +1274,29 @@ export interface components {
             worst_case?: components["schemas"]["Prism.Sim.Contracts.A0.DroopExtreme"];
             verdict: components["schemas"]["Prism.Sim.Contracts.A0.PiVerdict"];
             contributions: components["schemas"]["Prism.Sim.Contracts.A0.ResonanceContribution"][];
+        };
+        /** @description Worst-case droop over part tolerances (combined with the worst load pattern) for one load. */
+        "Prism.Sim.Contracts.A0.DroopLoadTolerance": {
+            load: components["schemas"]["Prism.Sim.Contracts.A0.Slug"];
+            /** Format: double */
+            nominal_margin_v?: number;
+            worst_case: components["schemas"]["Prism.Sim.Contracts.A0.DroopExtreme"];
+            verdict: components["schemas"]["Prism.Sim.Contracts.A0.PiVerdict"];
+            /** @description Parts that moved the worst margin (or peak swing when unjudged) most, largest impact first. */
+            drivers: components["schemas"]["Prism.Sim.Contracts.A0.ToleranceDriver"][];
+            /** @description The corner that produced the worst droop. */
+            corner: components["schemas"]["Prism.Sim.Contracts.A0.ToleranceCornerParam"][];
+        };
+        /** @description Worst-case droop summary over stated part tolerances. */
+        "Prism.Sim.Contracts.A0.DroopToleranceSummary": {
+            loads: components["schemas"]["Prism.Sim.Contracts.A0.DroopLoadTolerance"][];
+            /** @description Modelled parts on the rails that had no stated tolerance and stayed nominal. */
+            unvaried_parts: string[];
+            /**
+             * Format: int32
+             * @description Corner evaluations the search performed.
+             */
+            evaluations: number;
         };
         "Prism.Sim.Contracts.A0.DropBudget": {
             rail: components["schemas"]["Prism.Sim.Contracts.A0.Slug"];
@@ -2085,6 +2119,21 @@ export interface components {
              */
             rise_k: number;
         };
+        /** @description Stated manufacturing tolerances on a part's AC model parameters. Only stated fields are varied; absent fields stay nominal. */
+        "Prism.Sim.Contracts.A0.PartTolerance": {
+            /** @description Capacitor (rlc) capacitance tolerance. */
+            capacitance?: components["schemas"]["Prism.Sim.Contracts.A0.ToleranceRange"];
+            /** @description Capacitor (rlc) ESR tolerance. */
+            esr?: components["schemas"]["Prism.Sim.Contracts.A0.ToleranceRange"];
+            /** @description Capacitor (rlc) ESL tolerance. */
+            esl?: components["schemas"]["Prism.Sim.Contracts.A0.ToleranceRange"];
+            /** @description Regulator (vrm, vrm-avp) or series part resistance tolerance. */
+            resistance?: components["schemas"]["Prism.Sim.Contracts.A0.ToleranceRange"];
+            /** @description Regulator (vrm, vrm-avp) or series part inductance tolerance. */
+            inductance?: components["schemas"]["Prism.Sim.Contracts.A0.ToleranceRange"];
+            /** @description Overall impedance magnitude scale tolerance (for touchstone, spice or measured models). */
+            impedance?: components["schemas"]["Prism.Sim.Contracts.A0.ToleranceRange"];
+        };
         /** @description Droop at the loads of the impedance check it names, for the steps on the power tree. */
         "Prism.Sim.Contracts.A0.PdnTransientAnalysis": {
             id: components["schemas"]["Prism.Sim.Contracts.A0.Slug"];
@@ -2132,6 +2181,8 @@ export interface components {
             t_stop_s?: number;
             /** @description Also find the worst load pattern within each load's step size and rise time. Default true. */
             worst_case?: boolean;
+            /** @description Evaluate worst-case droop over stated part tolerances, combined with the worst load pattern. Off when absent or false. */
+            tolerances?: boolean;
         };
         /**
          * @description pdn-transient result. Waveforms are series fields: v-<load> and i-<load> for
@@ -2152,6 +2203,8 @@ export interface components {
             capacitors: components["schemas"]["Prism.Sim.Contracts.A0.CapacitorRipple"][];
             fit: components["schemas"]["Prism.Sim.Contracts.A0.DroopFit"];
             findings: components["schemas"]["Prism.Sim.Contracts.A0.Finding"][];
+            /** @description Present when settings.tolerances is true. */
+            tolerances?: components["schemas"]["Prism.Sim.Contracts.A0.DroopToleranceSummary"];
         };
         /** @description What a mount or a part's heatsink is held at during a phase. Exactly one of mount and component is given. */
         "Prism.Sim.Contracts.A0.PhaseHold": {
@@ -2293,11 +2346,14 @@ export interface components {
              * @description A part is redundant when removing it keeps the margin and costs less than this, dB. Default 0.5.
              */
             redundant_db?: number;
+            /** @description Evaluate worst-case impedance margin over stated part tolerances. Off when absent or false. */
+            tolerances?: boolean;
         };
         /**
          * @description pi-ac result. Curves are series fields: z-<load> (with parts), z-<load>-bare,
-         *     z-<load>-nominal (parts without derating, when any part derates) and
-         *     zt-<a>-<b> (transfer between observed ports).
+         *     z-<load>-nominal (parts without derating, when any part derates),
+         *     z-<load>-worst (worst-case tolerance corner, when settings.tolerances is true)
+         *     and zt-<a>-<b> (transfer between observed ports).
          */
         "Prism.Sim.Contracts.A0.PiAcSummary": {
             /**
@@ -2317,6 +2373,8 @@ export interface components {
             field?: components["schemas"]["Prism.Sim.Contracts.A0.PiField"];
             /** @description Present when the analysis asks for its network. */
             network?: components["schemas"]["Prism.Sim.Contracts.A0.PiNetworkFile"];
+            /** @description Present when settings.tolerances is true. */
+            tolerances?: components["schemas"]["Prism.Sim.Contracts.A0.PiToleranceSummary"];
         };
         "Prism.Sim.Contracts.A0.PiCoupling": {
             a: string;
@@ -2364,7 +2422,7 @@ export interface components {
         "Prism.Sim.Contracts.A0.PiFinding": {
             /** @description impedance or plane_noise. */
             check: string;
-            /** @description over_target, anti_resonance, vrm_peak, redundant_part, above_validity, unmodelled_part, unmodelled_regulator, regulator_oscillates, sense_ignored, mode_at_load, coupling. */
+            /** @description over_target, anti_resonance, vrm_peak, redundant_part, above_validity, unmodelled_part, unmodelled_regulator, regulator_oscillates, sense_ignored, mode_at_load, coupling, tolerance_over_target, no_part_tolerance. */
             kind: string;
             severity: components["schemas"]["Prism.Sim.Contracts.A0.PiSeverity"];
             load?: string;
@@ -2400,6 +2458,23 @@ export interface components {
             worst_f_hz?: number;
             /** @description A rail whose regulator has no model is judged from 100 kHz up, where the capacitors hold it. unjudged: no target there. */
             verdict: components["schemas"]["Prism.Sim.Contracts.A0.PiVerdict"];
+        };
+        /** @description Worst-case impedance over part tolerances for one load. */
+        "Prism.Sim.Contracts.A0.PiLoadTolerance": {
+            load: components["schemas"]["Prism.Sim.Contracts.A0.Slug"];
+            /** Format: double */
+            nominal_margin_db?: number;
+            /** Format: double */
+            worst_margin_db?: number;
+            /** Format: double */
+            worst_f_hz?: number;
+            /** Format: double */
+            worst_z_ohm: number;
+            verdict: components["schemas"]["Prism.Sim.Contracts.A0.PiVerdict"];
+            /** @description Parts that moved the worst margin most, largest impact first. */
+            drivers: components["schemas"]["Prism.Sim.Contracts.A0.ToleranceDriver"][];
+            /** @description The corner that produced the worst margin. */
+            corner: components["schemas"]["Prism.Sim.Contracts.A0.ToleranceCornerParam"][];
         };
         "Prism.Sim.Contracts.A0.PiMode": {
             /** Format: double */
@@ -2473,6 +2548,17 @@ export interface components {
         };
         /** @enum {string} */
         "Prism.Sim.Contracts.A0.PiSeverity": "fail" | "warn" | "info";
+        /** @description Worst-case impedance summary over stated part tolerances. */
+        "Prism.Sim.Contracts.A0.PiToleranceSummary": {
+            loads: components["schemas"]["Prism.Sim.Contracts.A0.PiLoadTolerance"][];
+            /** @description Modelled parts on the rails that had no stated tolerance and stayed nominal. */
+            unvaried_parts: string[];
+            /**
+             * Format: int32
+             * @description Corner evaluations the search performed.
+             */
+            evaluations: number;
+        };
         /** @description A load's target as the power tree gives it: the rail's ripple limit over the step's amplitude, up to 0.35 over the rise time. */
         "Prism.Sim.Contracts.A0.PiTreeTarget": {
             /** Format: double */
@@ -3426,6 +3512,41 @@ export interface components {
             /** @description Absent without over_time in the analysis. */
             over_time?: components["schemas"]["Prism.Sim.Contracts.A0.ThermalOverTimeSummary"];
             findings?: components["schemas"]["Prism.Sim.Contracts.A0.Finding"][];
+        };
+        /** @description A part parameter held at one end of its tolerance in a worst-case corner. */
+        "Prism.Sim.Contracts.A0.ToleranceCornerParam": {
+            /** @description Part reference designator or converter id. */
+            part: string;
+            /** @description Parameter name: capacitance, esr, esl, resistance, inductance, impedance, output_inductance or control_bandwidth. */
+            parameter: string;
+            /**
+             * @description Which end of the tolerance: low or high.
+             * @enum {string}
+             */
+            end: "low" | "high";
+            /**
+             * Format: double
+             * @description Deviation applied, percent (e.g. -20 or 10).
+             */
+            pct: number;
+        };
+        /** @description One part's share in the worst-case loss. */
+        "Prism.Sim.Contracts.A0.ToleranceDriver": {
+            part: string;
+            /**
+             * Format: double
+             * @description How much the worst margin (or peak swing when unjudged) improves when this part alone returns to nominal.
+             */
+            margin_impact: number;
+            /** @description Unit of margin_impact: dB, ohm or V. */
+            unit: string;
+        };
+        /** @description Manufacturing tolerance band as percent of nominal: low_pct in (-100, 0], high_pct >= 0. */
+        "Prism.Sim.Contracts.A0.ToleranceRange": {
+            /** Format: double */
+            low_pct: number;
+            /** Format: double */
+            high_pct: number;
         };
         /** @description Measured two-terminal data: a one-port gives Z11, a two-port is read as `mount` says. */
         "Prism.Sim.Contracts.A0.TouchstoneAcModel": {

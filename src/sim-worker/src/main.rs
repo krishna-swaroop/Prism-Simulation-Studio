@@ -31,6 +31,7 @@ mod pi_loop;
 mod pi_network;
 mod pi_regulator;
 mod pi_summary;
+mod pi_tolerance;
 mod progress;
 mod staging;
 mod synthetic;

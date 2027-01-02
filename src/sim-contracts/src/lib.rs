@@ -194,6 +194,8 @@ pub struct Converter {
     pub control_bandwidth_hz: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_step: Option<LoadStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance: Option<ConverterTolerance>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

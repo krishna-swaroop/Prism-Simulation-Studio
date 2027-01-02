@@ -1,0 +1,90 @@
+{
+ "schema": "prism.sim.result",
+ "version": "a0",
+ "job_id": "job-tol-2",
+ "status": "succeeded",
+ "engine": {
+  "id": "pdn-transient",
+  "engine_version": "0.5.1",
+  "runner": "process"
+ },
+ "summary": {
+  "kind": "pdn-transient",
+  "extraction": {
+   "key": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+   "cached": true,
+   "ports": 4
+  },
+  "loads": [
+   {
+    "id": "mcu",
+    "part": "U1",
+    "rail": "3v3",
+    "start_v": 3.3,
+    "worst_case": {
+     "min_v": 3.23,
+     "max_v": 3.37,
+     "droop_v": 0.07,
+     "overshoot_v": 0.07,
+     "margin_v": 0.029
+    },
+    "verdict": "pass",
+    "contributions": []
+   }
+  ],
+  "converters": [],
+  "capacitors": [],
+  "fit": {
+   "order": 12,
+   "f_max_hz": 200000000.0,
+   "rms_relative_error": 0.0005,
+   "passive": true,
+   "low_frequency": "held"
+  },
+  "findings": [],
+  "tolerances": {
+   "loads": [
+    {
+     "load": "mcu",
+     "nominal_margin_v": 0.029,
+     "worst_case": {
+      "min_v": 3.19,
+      "max_v": 3.41,
+      "droop_v": 0.11,
+      "overshoot_v": 0.11,
+      "margin_v": -0.011
+     },
+     "verdict": "fail",
+     "drivers": [
+      {
+       "part": "C4",
+       "margin_impact": 0.025,
+       "unit": "V"
+      }
+     ],
+     "corner": [
+      {
+       "part": "C4",
+       "parameter": "capacitance",
+       "end": "low",
+       "pct": -20.0
+      }
+     ]
+    }
+   ],
+   "unvaried_parts": [
+    "U5"
+   ],
+   "evaluations": 9
+  }
+ },
+ "artifacts": [],
+ "bundle": {
+  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "board_id": "main"
+ },
+ "setup": {
+  "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "analysis_id": "droop"
+ }
+}

@@ -20,7 +20,7 @@ const LEAST_TOP_HZ: f64 = 3e6;
 
 /// What a load draws: its current in time, its way back, and the limits of
 /// the worst pattern. A load without any only listens.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Drawn {
     pub stimulus: Option<Stimulus>,
     /// The tree's step the other way.

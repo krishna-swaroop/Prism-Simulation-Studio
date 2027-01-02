@@ -168,3 +168,192 @@ fn inputs_that_cannot_be_answered_are_refused() {
     assert!(rail(0.0).worst(&[load(0, -1.0)], DECAY).is_err());
     assert!(rail(0.0).worst(&[load(0, 1.0)], 0.0).is_err());
 }
+
+fn bus_extraction(freqs: &[f64], l_mount: &[f64]) -> pdn::impedance::extraction::Extraction {
+    use pdn::impedance::Complex64;
+    let p = l_mount.len();
+    let z = freqs
+        .iter()
+        .map(|&f| {
+            let w = std::f64::consts::TAU * f;
+            let zp = 1.0 / Complex64::new(0.0, w * 1e-9);
+            (0..p * p)
+                .map(|n| {
+                    let (i, j) = (n / p, n % p);
+                    zp + if i == j {
+                        Complex64::new(1e-4, w * l_mount[i])
+                    } else {
+                        Complex64::new(0.0, 0.0)
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    pdn::impedance::extraction::Extraction {
+        names: vec!["U0".into(), "VRM".into(), "C1".into(), "C2".into()],
+        freqs: freqs.to_vec(),
+        z,
+    }
+}
+
+fn droop_test_parts() -> Result<(pdn::parts::Part, pdn::parts::Part, pdn::parts::Part), String> {
+    use sim_contracts::{AcDeviceModel, NetworkRegulatorModel, RegulatorPhase, RlcAcModel};
+    let build = |m: AcDeviceModel| {
+        pdn::parts::Part::build(&m, Default::default(), &|_| Err("no files".into()))
+    };
+    let p_vrm = build(AcDeviceModel::Vrm(NetworkRegulatorModel {
+        phases: vec![RegulatorPhase {
+            percent: 100.0,
+            r0_ohm: 5e-3,
+            l_out_h: 100e-9,
+            r_flat_ohm: 0.0,
+            l_skew_h: 0.0,
+        }],
+    }))?;
+    let rlc = |c_f, esr_ohm, esl_h| {
+        build(AcDeviceModel::Rlc(RlcAcModel {
+            capacitance_f: c_f,
+            esr_ohm,
+            esl_h,
+            dissipation_factor: Some(0.0),
+            dielectric: None,
+        }))
+    };
+    Ok((p_vrm, rlc(22e-6, 10e-3, 1e-9)?, rlc(1e-6, 8e-3, 0.5e-9)?))
+}
+
+fn fit_worst_droop(
+    x: &pdn::impedance::extraction::Extraction,
+    sites: &[pdn::impedance::tolerance::SiteModel<'_>],
+    params: &[pdn::impedance::tolerance::Param],
+    corner: &[Option<pdn::impedance::tolerance::End>],
+    (top_hz, edge): (f64, Edge),
+) -> Result<f64, String> {
+    use pdn::impedance::evaluate::{Site, evaluate};
+    use pdn::impedance::tolerance::scales_for;
+    use pdn::transient::model::{EntryId, EntryKind, FitOptions};
+    let sc = scales_for(sites.len(), params, corner);
+    let st: Vec<Site> = sites
+        .iter()
+        .zip(&sc)
+        .map(|(s, s_c)| s.site_at(&x.freqs, s_c))
+        .collect();
+    let e = evaluate(x, &[0], &st)?;
+    let mut curve = e.curve(0, 0);
+    curve.retain(|pt| pt.0 <= top_hz);
+    let ids = [EntryId {
+        name: "u0".into(),
+        kind: EntryKind::SelfPort,
+    }];
+    let opt = FitOptions {
+        tolerance: 1e-2,
+        max_order: 24,
+        dc_tolerance: 1e-6,
+    };
+    let (m, _) = Model::fit(&ids, &[curve], &[None], &opt)?;
+    let edged = m.without_ringing_above_band().behind_edges(&[Some(edge)]);
+    Ok(edged.worst(&[load(0, 2.0)], 1e-2)?.droop_v)
+}
+
+/// Droop tolerance candidates combined with `Model::worst` match an exhaustive
+/// 2^N transient corner search on a VRM + two-capacitor PDN network.
+#[test]
+fn droop_tolerance_candidates_with_worst_pattern_match_exhaustive() {
+    use pdn::impedance::evaluate::{Site, evaluate};
+    use pdn::impedance::tolerance::{
+        Corner, End, SearchSpec, SiteModel, droop_candidates, extract_params,
+    };
+    use pdn::parts::{Conditions, PartScale};
+    use sim_contracts::{PartTolerance, ToleranceRange};
+
+    let freqs: Vec<f64> = (0..180)
+        .map(|k| 1e3 * 10f64.powf(k as f64 / 36.0))
+        .collect();
+    let x = bus_extraction(&freqs, &[0.0, 0.0, 0.5e-9, 0.3e-9]);
+    let (p_vrm, p_c1, p_c2) = droop_test_parts().unwrap();
+    let cond = Conditions {
+        bias_v: 1.8,
+        temp_c: 25.0,
+        derate: false,
+    };
+    let sites = vec![
+        SiteModel {
+            at: 1.into(),
+            part: &p_vrm,
+            conditions: cond,
+            name: "VRM".into(),
+        },
+        SiteModel {
+            at: 2.into(),
+            part: &p_c1,
+            conditions: cond,
+            name: "C1".into(),
+        },
+        SiteModel {
+            at: 3.into(),
+            part: &p_c2,
+            conditions: cond,
+            name: "C2".into(),
+        },
+    ];
+    let rng = |a, b| {
+        Some(ToleranceRange {
+            low_pct: a,
+            high_pct: b,
+        })
+    };
+    let tol_vrm = PartTolerance {
+        inductance: rng(-20.0, 20.0),
+        ..Default::default()
+    };
+    let tol_cap = PartTolerance {
+        capacitance: rng(-20.0, 20.0),
+        esr: rng(-30.0, 30.0),
+        ..Default::default()
+    };
+    let mut params = extract_params(0, "VRM", &p_vrm, Some(&tol_vrm), None).unwrap();
+    params.extend(extract_params(1, "C1", &p_c1, Some(&tol_cap), None).unwrap());
+    params.extend(extract_params(2, "C2", &p_c2, Some(&tol_cap), None).unwrap());
+    let nom_sites: Vec<Site> = sites
+        .iter()
+        .map(|s| s.site_at(&freqs, &PartScale::default()))
+        .collect();
+    let nom = evaluate(&x, &[0], &nom_sites).unwrap();
+    let (edge, top_hz) = (Edge::new(20e-9).unwrap(), 1e8);
+    let spec = SearchSpec {
+        extraction: &x,
+        observed: &[0],
+        sites: &sites,
+        params: &params,
+        nominal: &nom,
+    };
+    let (cands, _) = droop_candidates(&spec, 0, [1e3, top_hz], |f| edge.gain_at(f)).unwrap();
+    let best_cand = cands
+        .iter()
+        .map(|c| fit_worst_droop(&x, &sites, &params, c, (top_hz, edge)).unwrap())
+        .fold(0.0f64, f64::max);
+    let mut best_exh = 0.0f64;
+    for mask in 0usize..(1usize << params.len()) {
+        let corner: Corner = (0..params.len())
+            .map(|b| {
+                Some(if (mask >> b) & 1 == 1 {
+                    End::High
+                } else {
+                    End::Low
+                })
+            })
+            .collect();
+        best_exh =
+            best_exh.max(fit_worst_droop(&x, &sites, &params, &corner, (top_hz, edge)).unwrap());
+    }
+    let nom_droop = fit_worst_droop(
+        &x,
+        &sites,
+        &params,
+        &vec![None; params.len()],
+        (top_hz, edge),
+    )
+    .unwrap();
+    assert!(best_cand > nom_droop * 1.15);
+    assert!((best_cand / best_exh - 1.0).abs() < 0.02);
+}

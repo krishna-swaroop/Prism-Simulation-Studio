@@ -17,5 +17,5 @@ pub mod spice;
 pub mod table;
 pub mod vrm;
 
-pub use model::{Conditions, Files, Model, Part};
+pub use model::{Conditions, Files, Model, Part, PartScale};
 pub use sim_numerics::Complex64;

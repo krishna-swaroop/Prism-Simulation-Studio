@@ -110,6 +110,40 @@ tagged_union! {
     }
 }
 
+/// `ToleranceRange`: percent deviation from nominal, `low_pct` in (-100, 0]
+/// and `high_pct` >= 0.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+pub struct ToleranceRange {
+    pub low_pct: f64,
+    pub high_pct: f64,
+}
+
+/// `PartTolerance`: stated manufacturing tolerances on a part's AC model.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct PartTolerance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacitance: Option<ToleranceRange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub esr: Option<ToleranceRange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub esl: Option<ToleranceRange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resistance: Option<ToleranceRange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inductance: Option<ToleranceRange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impedance: Option<ToleranceRange>,
+}
+
+/// `ConverterTolerance`: stated tolerances on a switching converter's averaged model.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct ConverterTolerance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_inductance: Option<ToleranceRange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_bandwidth: Option<ToleranceRange>,
+}
+
 /// `DeviceModelSnapshot`.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct DeviceModelSnapshot {
@@ -124,6 +158,8 @@ pub struct DeviceModelSnapshot {
     pub ac: Option<AcDeviceModel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub derating: Option<CapacitorDerating>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance: Option<PartTolerance>,
 }
 
 /// The kinds of part that pass a rail's current on to another.

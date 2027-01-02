@@ -59,6 +59,34 @@ impl Rlc {
     }
 }
 
+/// Multiplicative tolerance factors applied to one part's parameters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PartScale {
+    pub capacitance: f64,
+    pub esr: f64,
+    pub esl: f64,
+    pub resistance: f64,
+    pub inductance: f64,
+    pub impedance: f64,
+    pub output_inductance: f64,
+    pub control_bandwidth: f64,
+}
+
+impl Default for PartScale {
+    fn default() -> Self {
+        Self {
+            capacitance: 1.0,
+            esr: 1.0,
+            esl: 1.0,
+            resistance: 1.0,
+            inductance: 1.0,
+            impedance: 1.0,
+            output_inductance: 1.0,
+            control_bandwidth: 1.0,
+        }
+    }
+}
+
 /// A model of any kind.
 #[derive(Debug)]
 pub enum Model {
@@ -214,19 +242,52 @@ impl Part {
     /// Impedance at angular frequency `w` under `c`.
     #[must_use]
     pub fn impedance(&self, w: f64, c: &Conditions) -> Complex64 {
-        match &self.model {
+        self.impedance_scaled(w, c, &PartScale::default())
+    }
+
+    /// Impedance at angular frequency `w` under `c` with multiplicative
+    /// tolerance factors `s`.
+    #[must_use]
+    pub fn impedance_scaled(&self, w: f64, c: &Conditions, s: &PartScale) -> Complex64 {
+        let z = match &self.model {
             Model::Rlc(r) => {
                 let k = if c.derate {
                     self.derating.factor(c.bias_v, c.temp_c)
                 } else {
                     1.0
                 };
-                r.impedance(w, k)
+                let scaled = if r.c_f > 0.0 {
+                    Rlc {
+                        c_f: r.c_f * s.capacitance,
+                        esr_ohm: r.esr_ohm * s.esr,
+                        esl_h: r.esl_h * s.esl,
+                        ..*r
+                    }
+                } else {
+                    Rlc {
+                        esr_ohm: r.esr_ohm * s.resistance,
+                        esl_h: r.esl_h * s.inductance,
+                        ..*r
+                    }
+                };
+                scaled.impedance(w, k)
             }
             Model::Table(t) => t.impedance(w),
             Model::Spice(n) => n.impedance(w),
-            Model::Vrm(v) => v.impedance(w),
-            Model::Buck(b) => b.impedance(w),
+            Model::Vrm(v) => vrm_scaled(v, w, s),
+            Model::Buck(b) => b
+                .scaled(s.output_inductance, s.control_bandwidth)
+                .impedance(w),
+        };
+        z * s.impedance
+    }
+
+    /// This part's buck converter with tolerance factors `s`, when it is one.
+    #[must_use]
+    pub fn scaled_buck(&self, s: &PartScale) -> Option<Buck> {
+        match self.model {
+            Model::Buck(b) => Some(b.scaled(s.output_inductance, s.control_bandwidth)),
+            _ => None,
         }
     }
 
@@ -237,6 +298,37 @@ impl Part {
             Model::Rlc(r) => r.c_f > 0.0 && self.derating.any(),
             _ => false,
         }
+    }
+}
+
+fn vrm_scaled(v: &Vrm, w: f64, s: &PartScale) -> Complex64 {
+    match v {
+        Vrm::Network(phases) => {
+            let scaled = |p: &vrm::VrmPhase| vrm::VrmPhase {
+                r0_ohm: p.r0_ohm * s.resistance,
+                r_flat_ohm: p.r_flat_ohm * s.resistance,
+                l_out_h: p.l_out_h * s.inductance,
+                l_skew_h: p.l_skew_h * s.inductance,
+                ..*p
+            };
+            match phases.as_slice() {
+                [one] => scaled(one).impedance(w),
+                _ => {
+                    1.0 / phases
+                        .iter()
+                        .map(|p| 1.0 / scaled(p).impedance(w))
+                        .sum::<Complex64>()
+                }
+            }
+        }
+        Vrm::Measured(m) => m.impedance(w),
+        Vrm::Avp(a) => vrm::Avp {
+            r_droop_ohm: a.r_droop_ohm * s.resistance,
+            l_out_h: a.l_out_h * s.inductance,
+            l_skew_h: a.l_skew_h * s.inductance,
+            ..*a
+        }
+        .impedance(w),
     }
 }
 

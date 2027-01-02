@@ -244,6 +244,7 @@ pub(crate) fn output(
         findings: found.into_iter().map(finding).collect(),
         field: None,
         network: None,
+        tolerances: None,
     };
     Produced {
         summary: AnalysisSummary::PiAc(summary),

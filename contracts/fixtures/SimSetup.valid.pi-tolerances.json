@@ -1,0 +1,147 @@
+{
+ "schema": "prism.sim.setup",
+ "version": "a0",
+ "name": "3V3 tolerances",
+ "bundle": {
+  "board_id": "main",
+  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ },
+ "materials": {
+  "slices": {}
+ },
+ "components": {
+  "main:C4": {
+   "source": "override",
+   "model": {
+    "kind": "capacitor",
+    "ac": {
+     "kind": "rlc",
+     "capacitance_f": 1e-07,
+     "esr_ohm": 0.01,
+     "esl_h": 4e-10
+    },
+    "tolerance": {
+     "capacitance": {
+      "low_pct": -20.0,
+      "high_pct": 20.0
+     },
+     "esr": {
+      "low_pct": -25.0,
+      "high_pct": 50.0
+     }
+    }
+   }
+  },
+  "main:U5": {
+   "source": "override",
+   "model": {
+    "kind": "regulator",
+    "ac": {
+     "kind": "vrm",
+     "phases": [
+      {
+       "percent": 100,
+       "r0_ohm": 0.005,
+       "l_out_h": 4e-08,
+       "r_flat_ohm": 0.0,
+       "l_skew_h": 0.0
+      }
+     ]
+    },
+    "tolerance": {
+     "resistance": {
+      "low_pct": -15.0,
+      "high_pct": 15.0
+     },
+     "inductance": {
+      "low_pct": -20.0,
+      "high_pct": 20.0
+     }
+    }
+   }
+  }
+ },
+ "rails": [
+  {
+   "id": "3v3",
+   "net": "main:+3V3",
+   "voltage_v": 3.3,
+   "tolerance_pct": 3,
+   "limits": {
+    "ripple_pct": 3.0
+   }
+  }
+ ],
+ "terminals": [
+  {
+   "id": "vrm-out",
+   "positive": [
+    "main:U5.2"
+   ],
+   "reference": [
+    "main:U5.3"
+   ]
+  },
+  {
+   "id": "mcu-vdd",
+   "positive": [
+    "main:U1.12"
+   ],
+   "reference": [
+    "main:U1.13"
+   ]
+  }
+ ],
+ "sources": [
+  {
+   "id": "vrm",
+   "rail": "3v3",
+   "terminal": "vrm-out",
+   "component": "main:U5"
+  }
+ ],
+ "loads": [
+  {
+   "id": "mcu",
+   "rail": "3v3",
+   "terminal": "mcu-vdd",
+   "current_a": 0.5,
+   "distribution": "uniform",
+   "component": "main:U1",
+   "step": {
+    "amplitude_a": 0.5,
+    "rise_time_s": 1e-08
+   }
+  }
+ ],
+ "converters": [],
+ "probes": [],
+ "analyses": [
+  {
+   "id": "z",
+   "kind": "pi-ac",
+   "rails": [
+    "3v3"
+   ],
+   "loads": [
+    {
+     "id": "mcu",
+     "part": "U1",
+     "rail": "3v3"
+    }
+   ],
+   "vrm": "U5",
+   "settings": {
+    "tolerances": true
+   }
+  },
+  {
+   "id": "droop",
+   "kind": "pdn-transient",
+   "impedance": "z",
+   "settings": {
+    "tolerances": true
+   }
+  }
+ ]
+}

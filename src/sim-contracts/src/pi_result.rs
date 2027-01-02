@@ -7,7 +7,7 @@ use crate::tagged::tagged_union;
 use crate::{
     DcDropSummary, DecouplingSettings, Finding, FrequencyBand, LoopInductanceSettings,
     PdnTransientSettings, PiAcSettings, PiExtraction, PiLoadSummary, Quantity, RealizedDefault,
-    SiteChange, ThermalSettings,
+    SiteChange, ThermalSettings, ToleranceCornerParam, ToleranceDriver,
 };
 use serde::{Deserialize, Serialize};
 
@@ -178,6 +178,26 @@ pub struct DroopFit {
     pub low_frequency: String,
 }
 
+/// `DroopLoadTolerance`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct DroopLoadTolerance {
+    pub load: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nominal_margin_v: Option<f64>,
+    pub worst_case: DroopExtreme,
+    pub verdict: String,
+    pub drivers: Vec<ToleranceDriver>,
+    pub corner: Vec<ToleranceCornerParam>,
+}
+
+/// `DroopToleranceSummary`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct DroopToleranceSummary {
+    pub loads: Vec<DroopLoadTolerance>,
+    pub unvaried_parts: Vec<String>,
+    pub evaluations: u32,
+}
+
 /// `PdnTransientSummary`.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct PdnTransientSummary {
@@ -188,6 +208,8 @@ pub struct PdnTransientSummary {
     pub capacitors: Vec<CapacitorRipple>,
     pub fit: DroopFit,
     pub findings: Vec<Finding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerances: Option<DroopToleranceSummary>,
 }
 
 /// `EnergyBalance`.

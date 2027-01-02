@@ -115,6 +115,17 @@ impl Buck {
         self
     }
 
+    /// This converter with its output inductor scaled by `inductance` and its
+    /// loop gain/bandwidth scaled by `bandwidth` (for tolerance corners).
+    #[must_use]
+    pub fn scaled(mut self, inductance: f64, bandwidth: f64) -> Self {
+        self.stage.inductance_h *= inductance;
+        self.bandwidth_hz *= bandwidth;
+        self.gain *= bandwidth;
+        self.integral *= bandwidth;
+        self
+    }
+
     /// The rate the inductor's current follows its command at, 1/s: half a
     /// switching period is the mean time to the next switching.
     #[must_use]

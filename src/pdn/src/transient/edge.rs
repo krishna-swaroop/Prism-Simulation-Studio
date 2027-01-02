@@ -81,6 +81,13 @@ impl Edge {
         self.dc() / (pair(POLES[0]) * pair(POLES[1]))
     }
 
+    /// Magnitude `|H(j 2π f)|` of this edge's Bessel low-pass at `f_hz`.
+    #[must_use]
+    pub fn gain_at(self, f_hz: f64) -> f64 {
+        self.gain(Complex64::new(0.0, std::f64::consts::TAU * f_hz))
+            .norm()
+    }
+
     /// The part of a jump still to come `t` after it.
     fn rest(self, t: f64) -> f64 {
         let each = self.modes().map(|(p, h)| (h / p * (p * t).exp()).re);

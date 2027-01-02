@@ -32,6 +32,8 @@ pub struct PiAcSettings {
     pub peak_prominence_db: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redundant_db: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerances: Option<bool>,
 }
 
 /// [`PiAcSettings`] with the contract's defaults filled in.
@@ -44,6 +46,7 @@ pub struct PiAcResolved {
     pub board_temperature_c: f64,
     pub peak_prominence_db: f64,
     pub redundant_db: f64,
+    pub tolerances: bool,
 }
 
 impl PiAcSettings {
@@ -61,6 +64,7 @@ impl PiAcSettings {
             ),
             peak_prominence_db: d.fill("/peak_prominence_db", &mut self.peak_prominence_db, 3.0),
             redundant_db: d.fill("/redundant_db", &mut self.redundant_db, 0.5),
+            tolerances: self.tolerances.unwrap_or(false),
         }
     }
 }
@@ -279,6 +283,47 @@ pub struct PiNetworkFile {
     pub asymmetry: f64,
 }
 
+/// `ToleranceCornerParam`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct ToleranceCornerParam {
+    pub part: String,
+    pub parameter: String,
+    pub end: String,
+    pub pct: f64,
+}
+
+/// `ToleranceDriver`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct ToleranceDriver {
+    pub part: String,
+    pub margin_impact: f64,
+    pub unit: String,
+}
+
+/// `PiLoadTolerance`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct PiLoadTolerance {
+    pub load: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nominal_margin_db: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worst_margin_db: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worst_f_hz: Option<f64>,
+    pub worst_z_ohm: f64,
+    pub verdict: String,
+    pub drivers: Vec<ToleranceDriver>,
+    pub corner: Vec<ToleranceCornerParam>,
+}
+
+/// `PiToleranceSummary`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct PiToleranceSummary {
+    pub loads: Vec<PiLoadTolerance>,
+    pub unvaried_parts: Vec<String>,
+    pub evaluations: u32,
+}
+
 /// `PiAcSummary`.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct PiAcSummary {
@@ -295,4 +340,6 @@ pub struct PiAcSummary {
     pub field: Option<PiField>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<PiNetworkFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerances: Option<PiToleranceSummary>,
 }
