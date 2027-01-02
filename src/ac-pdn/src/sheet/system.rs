@@ -43,8 +43,8 @@ pub(super) enum Weight {
     Shunt(usize, usize),
     /// `1 / jωμ₀`.
     Flux,
-    /// `−Z_wall (h / Z_ser)²`: what the loss on a layer's face differs from
-    /// that of the even current of a cavity between closed planes.
+    /// What the loss on a layer's face differs from that of the even current of
+    /// a cavity between closed planes.
     Face(usize, usize),
     /// The loss of the currents an opening's own flux drives on a face of a
     /// layer's foil.
@@ -55,8 +55,6 @@ pub(super) enum Weight {
     /// the layers that bound them. The current on one face of its foil has a
     /// field on the other.
     Through(usize, usize, usize),
-    /// What that changes in the cavity above (`true`) or below alone.
-    Back(usize, usize, usize, bool),
     /// Between the two faces of a layer's foil, of the openings' own currents
     /// ([`joint`]).
     Both(usize),
@@ -75,16 +73,19 @@ pub(super) enum Weight {
 }
 
 impl Weight {
-    /// Whether it is no part of the system, but of the impedance by the
-    /// system's solution `x`: `−x ΔA x`. So are the losses of the openings' own
-    /// currents. For a given flux `p` they would be in the admittance, `p G
-    /// (jωμ₀ G + L)⁻¹ G p` with `G` its energy and `L` the loss, and flux takes
-    /// the least of that: one over `1 G⁻¹ (jωμ₀ G + L) G⁻¹ 1`. The impedance is
-    /// linear in the loss, with the currents of copper without any. Flux of a
-    /// few shapes does not find the least, and would lose too little.
+    /// Whether it is loss in copper, to the first order of its currents
+    /// without any. No such term is in the system that is solved; they change
+    /// its magnetic part on the reduced space ([`reduced`]). In the system each
+    /// would be in the admittance, `p G (jωμ₀ G + L)⁻¹ G p` for a flux `p` of
+    /// energy `G` and loss `L`, of which flux takes the least: one over `1 G⁻¹
+    /// (jωμ₀ G + L) G⁻¹ 1`. Flux of a few shapes does not find it, and would
+    /// lose too little.
     const fn is_late(self) -> bool {
-        use Weight::{Across, Along, Both, Meet, Own};
-        matches!(self, Own(_) | Meet(..) | Both(_) | Across(..) | Along(..))
+        use Weight::{Across, Along, Both, Face, Meet, Own, Through};
+        matches!(
+            self,
+            Own(_) | Meet(..) | Face(..) | Both(_) | Across(..) | Along(..) | Through(..)
+        )
     }
 }
 
@@ -997,13 +998,16 @@ impl<'a> System<'a> {
         let main = terms.len();
         beyond.values_mut().for_each(|e| *e += n as u32);
         told.iter_mut().for_each(|t| t.edges += n);
-        terms.extend(fast::through_terms(self, n + beyond.len(), &beyond)?);
         if !far.is_empty() {
             terms.push((Weight::Flux, fast::term_fast(n, &far, self.threads)?));
         }
         let of =
             |(w, v): (Weight, Vec<(u32, u32, f64)>)| Ok((w, fast::term_fast(n, &v, self.threads)?));
-        let late = late.into_iter().map(of).collect::<Result<_, String>>()?;
+        let mut late = late
+            .into_iter()
+            .map(of)
+            .collect::<Result<Vec<_>, String>>()?;
+        late.extend(fast::through_terms(self, n + beyond.len(), &beyond)?);
         tell("terms");
         Ok(Operator {
             late,
@@ -1841,62 +1845,47 @@ impl Operator<'_> {
     }
 
     fn weight(&self, k: Weight, w: f64) -> Complex64 {
-        let z = |a: usize, b: usize| self.layers.series(a, b, w);
+        let free = Complex64::new(0.0, w * MU0).inv();
         match k {
-            Weight::Series(a, b) => z(a, b).inv(),
+            Weight::Series(a, b) => self.layers.series(a, b, w).inv(),
             Weight::Shunt(u, l) => (u..l)
                 .map(|c| self.layers.cavities[c].shunt(w).inv())
                 .sum::<Complex64>()
                 .inv(),
-            Weight::Flux => Complex64::new(0.0, w * MU0).inv(),
-            Weight::Face(l, c) => {
-                let q = self.layers.cavities[c].h / z(c, c + 1);
-                -wall_impedance(self.layers.thickness[l], COPPER_SIGMA, w) * q * q
-            }
-            Weight::Own(l) => {
-                let free = Complex64::new(0.0, w * MU0).inv();
+            Weight::Flux => free,
+            Weight::Face(l, _) | Weight::Own(l) | Weight::Meet(l, _) => {
                 -wall_impedance(self.layers.thickness[l], COPPER_SIGMA, w) * free * free
             }
-            Weight::Meet(l, c) => self.weight(Weight::Face(l, c), w),
-            Weight::Through(a, l, b) | Weight::Back(a, l, b, _) => {
-                let (up, down) = (z(a, l), z(l, b));
-                let m = through_impedance(self.layers.thickness[l], COPPER_SIGMA, w);
-                // two cavities' own series matrix, turned round
-                let both = m / (up * down - m * m);
-                match k {
-                    Weight::Back(_, _, _, true) => both * m / up,
-                    Weight::Back(..) => both * m / down,
-                    _ => both,
-                }
-            }
-            Weight::Both(l) => {
-                let free = Complex64::new(0.0, w * MU0).inv();
+            Weight::Both(l) | Weight::Across(l, _) => {
                 through_impedance(self.layers.thickness[l], COPPER_SIGMA, w) * free * free
             }
-            Weight::Across(l, c) => self.across(l, c, w) * Complex64::new(0.0, w * MU0).inv(),
-            Weight::Along(a, b) => {
-                let free = Complex64::new(0.0, w * MU0);
-                let field = |c: Option<(usize, usize)>| {
-                    c.map_or(free.inv(), |(u, l)| {
-                        z(u, l).inv() * self.layers.height(u, l)
-                    })
-                };
-                -free * field(a) * field(b)
+            Weight::Through(a, l, b) => {
+                let both = self.layers.height(a, l) * self.layers.height(l, b);
+                through_impedance(self.layers.thickness[l], COPPER_SIGMA, w) * free * free / both
             }
+            Weight::Along(..) => -free,
             Weight::One => Complex64::new(1.0, 0.0),
             Weight::Barrel(t) => -wall_impedance(f64::from(t) * 1e-9, COPPER_SIGMA, w),
             Weight::Thin => Complex64::new(0.0, -w * MU0),
         }
     }
 
-    /// An own current on one face of a layer's foil with cavity `c`'s even one
-    /// on the other.
-    fn across(&self, l: usize, c: usize, w: f64) -> Complex64 {
-        let even = self.layers.cavities[c].h / self.layers.series(c, c + 1, w);
-        through_impedance(self.layers.thickness[l], COPPER_SIGMA, w) * even
+    /// Of term `k`, in this order: what it is of the magnetic energy without
+    /// loss, its loss to first order, and what is neither.
+    pub(super) fn split(&self, k: usize, w: f64) -> [Complex64; 3] {
+        let zero = Complex64::new(0.0, 0.0);
+        let all = self.weight(self.terms[k].0, w);
+        match self.terms[k].0 {
+            Weight::Series(a, b) => {
+                let field = Complex64::new(0.0, w * MU0 * self.layers.height(a, b));
+                let walls = self.layers.series(a, b, w) - field;
+                [field.inv(), -walls / (field * field), zero]
+            }
+            Weight::Flux => [all, zero, zero],
+            _ => [zero, zero, all],
+        }
     }
 
-    /// Whether some openings are solved without what crowding costs.
     /// [`System::crowded`] on a space of `m` patterns, with its weight at each
     /// of `freqs`.
     ///
@@ -1947,9 +1936,13 @@ impl Operator<'_> {
         self.threads
     }
 
-    /// Term `k`'s weight.
-    pub(super) fn theta(&self, k: usize, w: f64) -> Complex64 {
-        self.weight(self.terms[k].0, w)
+    /// Term `k`'s weight, if `ideal` without the loss of the copper's faces.
+    pub(super) fn theta(&self, k: usize, w: f64, ideal: bool) -> Complex64 {
+        let [field, _, other] = self.split(k, w);
+        match ideal {
+            true => field + other,
+            false => self.weight(self.terms[k].0, w),
+        }
     }
 
     pub(super) fn solver(&self) -> Result<Solver<'_>, String> {
@@ -2046,8 +2039,12 @@ impl Solver<'_> {
     }
 
     /// The port matrix and the unknowns (a column per port) at each of
-    /// `freqs`.
-    pub(super) fn fields(&self, freqs: &[f64]) -> Vec<Result<(CMatrix, Vec<Complex64>), String>> {
+    /// `freqs`, of copper without loss if `ideal`.
+    pub(super) fn fields(
+        &self,
+        freqs: &[f64],
+        ideal: bool,
+    ) -> Vec<Result<(CMatrix, Vec<Complex64>), String>> {
         let (n, ports) = (self.op.n(), self.ports.len());
         let mut b = vec![Complex64::new(0.0, 0.0); n * ports];
         for (p, c) in self.ports.iter().enumerate() {
@@ -2064,8 +2061,8 @@ impl Solver<'_> {
             let w = std::f64::consts::TAU * f;
             let mut a = SymMatrix::zeros(Arc::clone(&self.op.pattern));
             let values = a.values_mut();
-            for (k, t) in &self.op.terms[..self.op.main] {
-                let theta = self.op.weight(*k, w) * held(*k, w);
+            for (q, (k, t)) in self.op.terms[..self.op.main].iter().enumerate() {
+                let theta = self.op.theta(q, w, ideal) * held(*k, w);
                 for (slot, _, _, v) in t.entries() {
                     values[slot] += theta * v;
                 }
@@ -2104,7 +2101,7 @@ impl Solver<'_> {
             // conjugate gradients on the symmetric system, the factor before
             // it: what the factor does not have, a foil's two faces, is not
             // small at the lowest frequencies
-            let besides = fast::Besides::new(self.op, w);
+            let besides = fast::Besides::new(self.op, w, ideal);
             let mut x = factor.solve(&left, ports).map_err(text)?;
             tell("solve");
             let mut of_x = besides.apply(&x, ports, self.inside);

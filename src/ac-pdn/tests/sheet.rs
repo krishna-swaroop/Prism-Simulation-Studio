@@ -88,6 +88,24 @@ fn a_plane_pair_is_its_capacitance_at_low_frequency() -> Result<(), String> {
     Ok(())
 }
 
+/// The same planes' first mode: 713.8 MHz and Q 22.5 from the poles of a field
+/// solve in 3D. Loss sets the height there, and is not small beside what the
+/// fields leave.
+#[test]
+fn a_plane_pair_rings_as_a_field_solve_says() -> Result<(), String> {
+    let fs: Vec<f64> = (0..81).map(|k| 690e6 + 0.6e6 * f64::from(k)).collect();
+    let r = solve(&board("cmp-plane-pair", &["U1", "U2"])?, &fs)?;
+    let size: Vec<f64> = r.z.iter().map(|z| z.get(1, 0).norm()).collect();
+    let most = size.iter().copied().fold(0.0, f64::max);
+    let on = |k: &usize| size[*k] > most / 2f64.sqrt();
+    let half: Vec<usize> = (0..size.len()).filter(on).collect();
+    let top = fs[size.iter().position(|&s| s >= most).unwrap_or(0)];
+    let q = top / (fs[half[half.len() - 1]] - fs[half[0]]);
+    assert!((top / 713.8e6 - 1.0).abs() < 0.01, "{} MHz", top / 1e6);
+    assert!((q / 22.5 - 1.0).abs() < 0.08, "Q {q}");
+    Ok(())
+}
+
 /// Seven planes of two nets whose outlines and clearances differ, so that
 /// layers run out beside each other: every net stays apart.
 #[test]

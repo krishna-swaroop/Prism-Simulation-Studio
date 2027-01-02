@@ -31,18 +31,15 @@ pub(super) struct Besides<'a> {
 }
 
 impl<'a> Besides<'a> {
-    pub(super) fn new(op: &'a Operator<'a>, w: f64) -> Self {
+    pub(super) fn new(op: &'a Operator<'a>, w: f64, ideal: bool) -> Self {
         let n = op.n();
         let whole = n + op.told.iter().map(|t| t.of.nrows()).sum::<usize>();
-        let less = op.terms[..op.main]
-            .iter()
-            .map(|t| (&t.1, op.weight(t.0, w) * (1.0 - held(t.0, w))))
-            .filter(|t| t.1.norm() > 0.0);
-        let more = op.terms[op.main..]
-            .iter()
-            .map(|t| (&t.1, op.weight(t.0, w)))
-            .filter(|t| t.1.norm() > 0.0);
-        let terms: Vec<(&Term, Complex64)> = less.chain(more).collect();
+        let all = op.terms.iter().enumerate().map(|(q, (k, t))| {
+            // what the factor has of it
+            let had = if q < op.main { held(*k, w) } else { 0.0 };
+            (t, op.theta(q, w, ideal) * (1.0 - had))
+        });
+        let terms: Vec<(&Term, Complex64)> = all.filter(|t| t.1.norm() > 0.0).collect();
         let total_entries = terms.iter().map(|(t, _)| t.len()).sum();
         Self {
             n,
@@ -368,16 +365,6 @@ pub(super) fn through_terms(
                     for &(q, g, v) in &y {
                         let twice = if f == g { 2.0 } else { 1.0 };
                         both.push((f.min(g), f.max(g), twice * u * v * m[k][q]));
-                    }
-                }
-                for (x, above) in [(x, true), (y, false)] {
-                    let own = raw
-                        .entry(Weight::Back(at.0, at.1, at.2, above))
-                        .or_default();
-                    for &(k, f, u) in &x {
-                        for &(q, g, v) in x.iter().filter(|y| f <= y.1) {
-                            own.push((f, g, u * v * m[k][q]));
-                        }
                     }
                 }
             }
