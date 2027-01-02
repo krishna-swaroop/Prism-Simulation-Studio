@@ -201,6 +201,8 @@ pub struct System<'a> {
 struct Rim {
     /// Of one that touches it, where its flux is.
     beside: Option<rim::Beside>,
+    /// What its electric field has besides its edge functions.
+    bent: Option<rim::Bent>,
     /// The way through the foil (m).
     way: f64,
     /// How much flux runs along, at each of its points.
@@ -673,6 +675,43 @@ impl<'a> System<'a> {
         of(c.upper, -1.0).chain(of(c.lower, 1.0))
     }
 
+    /// The same and, as functions 3 and 4, what the fields of the upper and
+    /// the lower layer have besides the edge functions: each for the flux of its
+    /// cell, all its edges together.
+    fn bends(&self, c: Cavity, t: usize) -> impl Iterator<Item = (usize, On, f64)> + '_ {
+        let of = move |(l, s, k): (usize, f64, usize)| {
+            let has = self.bent(l, t).is_some();
+            let own = self.fields(l, t).filter(move |_| has);
+            own.map(move |(_, e, sign)| (k, e, s * sign))
+        };
+        let both = [(c.upper, -1.0, 3), (c.lower, 1.0, 4)];
+        self.turns(c, t).chain(both.into_iter().flat_map(of))
+    }
+
+    fn bent(&self, l: usize, t: usize) -> Option<&rim::Bent> {
+        self.rims.get(&(l, t as u32))?.bent.as_ref()
+    }
+
+    /// [`mass`] with functions 3 and 4 of [`Self::bends`].
+    fn mass(&self, c: Cavity, t: usize) -> [[f64; 5]; 5] {
+        let p = self.plan.corners(t);
+        let mut out = [[0.0; 5]; 5];
+        for (to, from) in out.iter_mut().zip(mass(p)) {
+            to[..3].copy_from_slice(&from);
+        }
+        let own = [c.upper, c.lower].map(|l| self.bent(l, t));
+        for (i, a) in own.iter().enumerate() {
+            let Some(a) = a else { continue };
+            for (k, v) in a.with_edges(p).into_iter().enumerate() {
+                (out[k][3 + i], out[3 + i][k]) = (v, v);
+            }
+            for (j, b) in own.iter().enumerate() {
+                out[3 + i][3 + j] = b.map_or(0.0, |b| a.with(b, self.plan.area[t]));
+            }
+        }
+        out
+    }
+
     /// What the exact field at copper's edges says of the triangles beside
     /// them.
     fn beside_edges(&self) -> HashMap<(usize, u32), Rim> {
@@ -713,12 +752,23 @@ impl<'a> System<'a> {
                 let sides = [false, true].map(|b| self.beside(l, t, b).filter(|c| !c.straight));
                 let tall = sides[0].zip(sides[1]).map(|(a, b)| a.h + b.h);
                 let beside = touches.then(|| rim::beside(p, d, thick, tall));
+                let bent = || {
+                    let near: Vec<(Pt, Pt)> = near.iter().map(|&k| edges[k as usize]).collect();
+                    rim::Bent::new(p, &near, (thick, tall))
+                };
+                let bent = touches.then(bent).flatten();
                 let way = beside.as_ref().map_or_else(
                     || thick * rim::crossing(from(cell.centre) / thick),
                     |b| b.way,
                 );
                 let along = cell.points().map(|x| rim::along(from(x) / thick));
-                Some(((l, t as u32), Rim { beside, way, along }))
+                let rim = Rim {
+                    beside,
+                    bent,
+                    way,
+                    along,
+                };
+                Some(((l, t as u32), rim))
             };
             let some = par_map_items(&all, self.threads, &one);
             out.extend(some.into_iter().flatten());
@@ -807,11 +857,11 @@ impl<'a> System<'a> {
         };
         let mut raw: BTreeMap<Weight, Vec<(u32, u32, f64)>> = BTreeMap::new();
         for t in 0..self.plan.t.len() {
-            let m = mass(self.plan.corners(t));
             for c in self.cavities(t) {
+                let m = self.mass(c, t);
                 let mut x = self.rises(c, t);
                 x.extend(
-                    self.turns(c, t)
+                    self.bends(c, t)
                         .filter_map(|(k, e, s)| Some((k, *self.edge.get(&e)?, s))),
                 );
                 let mine = raw.entry(Weight::Series(c.upper, c.lower)).or_default();
@@ -1079,9 +1129,9 @@ impl<'a> System<'a> {
             let mut drive: Vec<(usize, usize, f64)> = Vec::new();
             let mut series: BTreeMap<(usize, usize), f64> = BTreeMap::new();
             for (c, t) in cells {
-                let m = mass(self.plan.corners(t));
+                let m = self.mass(c, t);
                 let e: Vec<(usize, usize, f64)> =
-                    self.turns(c, t).map(|(k, x, s)| (k, name[&x], s)).collect();
+                    self.bends(c, t).map(|(k, x, s)| (k, name[&x], s)).collect();
                 let rises = self.rises(c, t);
                 for &(k, x, u) in &e {
                     for &(r, y, w) in &e {

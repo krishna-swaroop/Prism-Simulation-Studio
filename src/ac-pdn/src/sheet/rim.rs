@@ -14,7 +14,8 @@
 //! With `s` and `σ` at their places the exact field solves the equations of the
 //! two planes. Both are one some thicknesses away.
 
-use crate::kernel::curve::{Pt, sub};
+use super::plan::to_segment;
+use crate::kernel::curve::{Pt, cross, sub};
 use sim_numerics::Complex64;
 use std::f64::consts::PI;
 use std::sync::OnceLock;
@@ -154,6 +155,152 @@ pub(super) struct Beside {
     pub way: f64,
 }
 
+/// Flux per area at `d` from the edge, `1/√d` some way off. Between two planes,
+/// `tall` apart, it dies out.
+fn density(d: f64, thick: f64, tall: Option<f64>) -> f64 {
+    let dies = tall.map_or(1.0, |h| {
+        let x = 2.0 * PI * d / h;
+        if x < 1e-6 {
+            1.0
+        } else {
+            (x / x.exp_m1()).sqrt()
+        }
+    });
+    flux(d / thick) / thick.sqrt() * dies
+}
+
+/// Points of Gauss on `0..1` and their weights.
+const GAUSS: [(f64, f64); 6] = [
+    (0.033_765_242_898_424, 0.085_662_246_189_585),
+    (0.169_395_306_766_868, 0.180_380_786_524_069),
+    (0.380_690_406_958_402, 0.233_956_967_286_346),
+    (0.619_309_593_041_598, 0.233_956_967_286_346),
+    (0.830_604_693_233_132, 0.180_380_786_524_069),
+    (0.966_234_757_101_576, 0.085_662_246_189_585),
+];
+
+/// Parts a triangle is cut in along each side for [`Bent`].
+const CUTS: usize = 4;
+/// Points in them.
+const SAMPLES: usize = 3 * CUTS * CUTS;
+
+/// Flux that is not even over a triangle has an electric field that edge
+/// functions do not: along the edge, and what flux there is from the edge on.
+/// This is how much more, at points of equal weight, for one of flux.
+pub(super) struct Bent([[f32; 2]; SAMPLES]);
+
+/// How straight an edge has to be: one corner has another field.
+const STRAIGHT: f64 = 0.95;
+
+impl Bent {
+    /// Of triangle `p`, which touches some of `edges`; none at a corner.
+    pub(super) fn new(
+        p: [Pt; 3],
+        edges: &[(Pt, Pt)],
+        (thick, tall): (f64, Option<f64>),
+    ) -> Option<Self> {
+        // away from the edge, and how far
+        let from = |x: Pt| {
+            let one = |&(a, b): &(Pt, Pt)| {
+                let (_, d) = to_segment(x, a, b);
+                let along = sub(b, a);
+                let l = along[0].hypot(along[1]);
+                let side = (along[0] * (x[1] - a[1]) - along[1] * (x[0] - a[0])).signum() / l;
+                (d, [-along[1] * side, along[0] * side])
+            };
+            let all = edges.iter().map(one);
+            all.min_by(|a, b| a.0.total_cmp(&b.0))
+        };
+        let c = [0, 1].map(|k| (p[0][k] + p[1][k] + p[2][k]) / 3.0);
+        let (_, out) = from(c)?;
+        // the field along the edge: all flux there is up to `d`
+        let field = |x: Pt| -> Option<Pt> {
+            let (d, way) = from(x)?;
+            if d > 1e-9 && way[0] * out[0] + way[1] * out[1] < STRAIGHT {
+                return None;
+            }
+            let one = |&(y, w): &(f64, f64)| w * 2.0 * y * density(d * y * y, thick, tall);
+            let sum = d * GAUSS.iter().map(one).sum::<f64>();
+            Some([-out[1] * sum, out[0] * sum])
+        };
+        let mut on = [0.0; 3];
+        for (k, on) in on.iter_mut().enumerate() {
+            let (a, d) = (p[k], sub(p[(k + 1) % 3], p[k]));
+            for (y, w) in GAUSS {
+                // closer towards both ends
+                let (s, ds) = (y * y * (3.0 - 2.0 * y), 6.0 * y * (1.0 - y));
+                let v = field([a[0] + s * d[0], a[1] + s * d[1]])?;
+                *on += w * ds * (v[0] * d[0] + v[1] * d[1]);
+            }
+        }
+        let whole: f64 = on.iter().sum();
+        let two = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+        let grad = [0, 1, 2].map(|i: usize| {
+            let d = sub(p[(i + 2) % 3], p[(i + 1) % 3]);
+            [-d[1] / two, d[0] / two]
+        });
+        let mut at = [[0.0; 2]; SAMPLES];
+        for (w, to) in samples().zip(&mut at) {
+            let x = [0, 1].map(|k| (0..3).map(|i| w[i] * p[i][k]).sum());
+            let v = field(x)?;
+            *to = [0, 1].map(|k| {
+                let even = |e: usize| {
+                    let (i, j) = (e, (e + 1) % 3);
+                    on[e] * (w[i] * grad[j][k] - w[j] * grad[i][k])
+                };
+                ((v[k] - (0..3).map(even).sum::<f64>()) / whole) as f32
+            });
+        }
+        Some(Self(at))
+    }
+
+    /// `∫` of this times another, over the triangle's `area`.
+    pub(super) fn with(&self, other: &Self, area: f64) -> f64 {
+        let all = self.0.iter().zip(&other.0);
+        let sum: f64 = all
+            .map(|(a, b)| f64::from(a[0]) * f64::from(b[0]) + f64::from(a[1]) * f64::from(b[1]))
+            .sum();
+        area / SAMPLES as f64 * sum
+    }
+
+    /// The same with each of triangle `p`'s three edge functions.
+    pub(super) fn with_edges(&self, p: [Pt; 3]) -> [f64; 3] {
+        let two = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+        let grad = [0, 1, 2].map(|i: usize| {
+            let d = sub(p[(i + 2) % 3], p[(i + 1) % 3]);
+            [-d[1] / two, d[0] / two]
+        });
+        let scale = 0.5 * two.abs() / SAMPLES as f64;
+        [0, 1, 2].map(|e: usize| {
+            let (i, j) = (e, (e + 1) % 3);
+            let one = |(w, v): ([f64; 3], &[f32; 2])| {
+                let f = |k: usize| (w[i] * grad[j][k] - w[j] * grad[i][k]) * f64::from(v[k]);
+                f(0) + f(1)
+            };
+            scale * samples().zip(&self.0).map(one).sum::<f64>()
+        })
+    }
+}
+
+/// Where the points are, by the triangle's corners.
+fn samples() -> impl Iterator<Item = [f64; 3]> {
+    let n = CUTS as f64;
+    let small = (0..CUTS).flat_map(|i| (0..CUTS - i).map(move |j| (i, j)));
+    small.flat_map(move |(i, j)| {
+        let (i0, j0) = (i as f64, j as f64);
+        let up = Some([[i0, j0], [i0 + 1.0, j0], [i0, j0 + 1.0]]);
+        let down =
+            (i + j + 1 < CUTS).then_some([[i0 + 1.0, j0 + 1.0], [i0, j0 + 1.0], [i0 + 1.0, j0]]);
+        up.into_iter().chain(down).flat_map(move |c| {
+            (0..3).map(move |k: usize| {
+                let w = |m: usize| if m == k { 2.0 / 3.0 } else { 1.0 / 6.0 };
+                let x = [0, 1].map(|a| (0..3).map(|m| w(m) * c[m][a]).sum::<f64>() / n);
+                [1.0 - x[0] - x[1], x[0], x[1]]
+            })
+        })
+    })
+}
+
 /// Strips a triangle beside an edge is cut in, each with about as much flux.
 const STRIPS: usize = 4;
 
@@ -179,17 +326,7 @@ pub(super) fn beside(p: [Pt; 3], d: [f64; 3], thick: f64, tall: Option<f64>) -> 
             .map(|i| ([p[i], p[(i + 1) % 3], c], [0.0, 0.0, deep]))
             .collect()
     };
-    let b = |d: f64| {
-        let dies = tall.map_or(1.0, |h| {
-            let x = 2.0 * PI * d / h;
-            if x < 1e-6 {
-                1.0
-            } else {
-                (x / x.exp_m1()).sqrt()
-            }
-        });
-        flux(d / thick) / thick.sqrt() * dies
-    };
+    let b = |d: f64| density(d, thick, tall);
     let mut parts = Vec::new();
     let (mut whole, mut squares) = (0.0, 0.0);
     for (p, d) in pieces {
