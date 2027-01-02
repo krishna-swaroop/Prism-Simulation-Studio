@@ -12,7 +12,7 @@ use crate::policy::MU0;
 use crate::structure::Structure;
 use crate::system::{Net, System};
 use sim_numerics::Complex64;
-use sim_numerics::sparse::{Factorization, GpuBatchSolver, SparseColumns, SparseError, SymMatrix};
+use sim_numerics::sparse::{Factorization, SparseColumns, SparseError, SymMatrix};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -311,7 +311,7 @@ pub struct Circuit<'a> {
     /// Each structure node's prepared node.
     alias: Vec<u32>,
     /// Lazily initialized optional GPU batch solver reused across sweep rounds.
-    pub(crate) gpu: Mutex<Option<Option<GpuBatchSolver>>>,
+    pub(crate) gpu: Mutex<crate::gpu_sweep::GpuState>,
 }
 
 impl<'a> Circuit<'a> {
@@ -389,7 +389,7 @@ impl<'a> Circuit<'a> {
             via_scatter,
             leaves,
             alias: p.alias,
-            gpu: Mutex::new(None),
+            gpu: Mutex::new(crate::gpu_sweep::GpuState::Uninit),
         })
     }
 
@@ -413,14 +413,25 @@ impl<'a> Circuit<'a> {
         self.on.sym.pattern().n()
     }
 
-    /// Estimated resident bytes held by this circuit and its symbolic analysis.
+    /// Resident bytes charged to the engine's memory budget by an initialized
+    /// GPU batch solver on this circuit (0 when none is active).
+    #[must_use]
+    pub(crate) fn gpu_resident_bytes(&self) -> u64 {
+        self.gpu
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .resident_budget_bytes()
+    }
+
+    /// Estimated resident bytes held by this circuit, its symbolic analysis,
+    /// and any initialized GPU solver.
     #[must_use]
     pub(crate) fn resident_bytes(&self) -> u64 {
         let scatter = self.on.scatter.0.len() * size_of::<usize>()
             + self.on.scatter.1.len() * size_of::<(usize, f64)>();
         let pat = self.on.sym.pattern().nnz_lower() * size_of::<usize>()
             + self.on.sym.pattern().n() * size_of::<usize>();
-        self.on.sym.resident_bytes() + (scatter + pat) as u64
+        self.on.sym.resident_bytes() + (scatter + pat) as u64 + self.gpu_resident_bytes()
     }
 
     /// Estimated peak bytes one frequency-point worker holds while solving
@@ -644,6 +655,9 @@ impl<'a> Circuit<'a> {
 
 use crate::woodbury::{DiffBasis, SolvePlan};
 
+/// Per-set bare-first results and optional unconverged refinement error.
+type BareFirstOut = (Vec<Option<Vec<Complex64>>>, Option<f64>);
+
 impl<'a> Circuit<'a> {
     /// Builds reusable port RHS columns and optional bare-first differential
     /// Schur-complement plan for `sets` on this circuit.
@@ -718,7 +732,8 @@ impl<'a> Circuit<'a> {
     }
 
     /// Stamps `parts` into `a`, factors or refactors into `fac`, and solves
-    /// `keep` using pre-built `b`.
+    /// `keep` using pre-built `b`. Also returns `Some(worst)` when chunked
+    /// iterative refinement did not converge.
     fn solve_one_set(
         &self,
         f: f64,
@@ -726,14 +741,14 @@ impl<'a> Circuit<'a> {
         parts: &[(usize, Complex64)],
         a: &mut SymMatrix,
         fac: &mut Option<Factorization>,
-    ) -> Result<Vec<Complex64>, SparseError> {
+    ) -> Result<(Vec<Complex64>, Option<f64>), SparseError> {
         self.stamp_parts(f, parts, a)?;
         let fz = self.factor_into(a, fac)?;
-        let mut z = crate::refine::port_matrix(fz, a, b)?;
+        let (mut z, unconv) = crate::refine::port_matrix_checked(fz, a, b)?;
         for (i, &k) in keep.iter().enumerate() {
             z[i * keep.len() + i] += self.series(k, f);
         }
-        Ok(z)
+        Ok((z, unconv))
     }
 
     /// Active stamped parts `(pos_in_stamped, z_part + series)` with finite
@@ -766,7 +781,7 @@ impl<'a> Circuit<'a> {
         plan: &SolvePlan,
         diff: &DiffBasis,
         (a, fac): (&mut SymMatrix, &mut Option<Factorization>),
-    ) -> Result<Vec<Option<Vec<Complex64>>>, SparseError> {
+    ) -> Result<BareFirstOut, SparseError> {
         let fz = self.factor_into(a, fac)?;
         let series_open: Vec<Complex64> =
             sets[0].open().iter().map(|&k| self.series(k, f)).collect();
@@ -774,16 +789,18 @@ impl<'a> Circuit<'a> {
         let Some((z_tilde, direct_err)) = solved else {
             let p = series_open.len();
             let mut out = vec![None; sets.len()];
+            let mut unconv = None;
             for (slot, (l, b)) in out.iter_mut().zip(sets.iter().zip(&plan.cols)) {
                 if l.loaded().is_empty() {
-                    let mut zb = crate::refine::port_matrix(fz, a, b)?;
+                    let (mut zb, err) = crate::refine::port_matrix_checked(fz, a, b)?;
+                    unconv = crate::refine::merge_unconverged(unconv, err);
                     for (i, &s) in series_open.iter().enumerate() {
                         zb[i * p + i] += s;
                     }
                     *slot = Some(zb);
                 }
             }
-            return Ok(out);
+            return Ok((out, unconv));
         };
         let mut out = Vec::with_capacity(sets.len());
         for l in sets {
@@ -792,11 +809,13 @@ impl<'a> Circuit<'a> {
                 .and_then(|act| diff.bare_attach(&z_tilde, direct_err, &act, &series_open));
             out.push(got);
         }
-        Ok(out)
+        Ok((out, None))
     }
 
     /// Solves every part set at `f` (Hz) sharing one base assembly and
-    /// reusing `a` and `fac` across sets and frequencies.
+    /// reusing `a` and `fac` across sets and frequencies. Returns the per-set
+    /// port matrices and `Some(worst)` when chunked iterative refinement did
+    /// not converge.
     pub(crate) fn solve_sets_with(
         &self,
         f: f64,
@@ -804,26 +823,33 @@ impl<'a> Circuit<'a> {
         plan: &SolvePlan,
         a: &mut SymMatrix,
         fac: &mut Option<Factorization>,
-    ) -> Result<Vec<Vec<Complex64>>, SparseError> {
+    ) -> Result<(Vec<Vec<Complex64>>, Option<f64>), SparseError> {
         let w = std::f64::consts::TAU * f;
         self.assemble_into(a, f)?;
         if let Some(diff) = &plan.bare_diff {
-            let prelim = self.try_bare_first(f, sets, plan, diff, (a, fac))?;
+            let (prelim, mut unconv) = self.try_bare_first(f, sets, plan, diff, (a, fac))?;
             let mut out = Vec::with_capacity(sets.len());
             for (slot, (l, b)) in prelim.into_iter().zip(sets.iter().zip(&plan.cols)) {
                 match slot {
                     Some(z) => out.push(z),
                     None => {
-                        out.push(self.solve_one_set(f, (l.open(), b), &l.impedances(w), a, fac)?)
+                        let (z, err) =
+                            self.solve_one_set(f, (l.open(), b), &l.impedances(w), a, fac)?;
+                        unconv = crate::refine::merge_unconverged(unconv, err);
+                        out.push(z);
                     }
                 }
             }
-            return Ok(out);
+            return Ok((out, unconv));
         }
-        sets.iter()
-            .zip(&plan.cols)
-            .map(|(l, b)| self.solve_one_set(f, (l.open(), b), &l.impedances(w), a, fac))
-            .collect()
+        let mut out = Vec::with_capacity(sets.len());
+        let mut unconv = None;
+        for (l, b) in sets.iter().zip(&plan.cols) {
+            let (z, err) = self.solve_one_set(f, (l.open(), b), &l.impedances(w), a, fac)?;
+            unconv = crate::refine::merge_unconverged(unconv, err);
+            out.push(z);
+        }
+        Ok((out, unconv))
     }
 
     /// The port matrix over the ports `keep` at `f` (Hz), row-major, with
@@ -842,7 +868,9 @@ impl<'a> Circuit<'a> {
         let mut a = self.assemble(f)?;
         let b = self.columns_for(keep)?;
         let mut fac = None;
-        self.solve_one_set(f, (keep, &b), parts, &mut a, &mut fac)
+        Ok(self
+            .solve_one_set(f, (keep, &b), parts, &mut a, &mut fac)?
+            .0)
     }
 }
 

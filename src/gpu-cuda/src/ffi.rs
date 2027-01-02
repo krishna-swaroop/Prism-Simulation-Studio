@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 pub(crate) const RTLD_LAZY: c_int = 0x0001;
 pub(crate) const RTLD_GLOBAL: c_int = 0x0100;
 
+pub(crate) const CUDA_DEV_ATTR_INTEGRATED: c_int = 18;
 pub(crate) const CUDA_DEV_ATTR_COMPUTE_CAPABILITY_MAJOR: c_int = 75;
 pub(crate) const CUDA_MEMCPY_H2D: c_int = 1;
 pub(crate) const CUDA_MEMCPY_D2H: c_int = 2;
@@ -43,6 +44,7 @@ pub(crate) type CudssMatrix = *mut c_void;
     unsafe_code,
     reason = "POSIX dynamic loader symbols for runtime CUDA/cuDSS lookup"
 )]
+// SAFETY: `dlopen` and `dlsym` are standard POSIX dynamic-loader symbols on Linux.
 unsafe extern "C" {
     fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
@@ -106,6 +108,7 @@ pub(crate) struct CudaApi {
     pub(crate) cuda_device_sync: FnCudaDeviceSync,
     pub(crate) cuda_mem_get_info: FnCudaMemGetInfo,
     pub(crate) compute_major: c_int,
+    pub(crate) integrated: bool,
     pub(crate) cudss_create: FnCudssCreate,
     pub(crate) cudss_destroy: FnCudssDestroy,
     pub(crate) cudss_set_threading_layer: Option<FnCudssSetThreadingLayer>,
@@ -126,17 +129,24 @@ pub(crate) struct CudaApi {
     unsafe_code,
     reason = "Function pointers loaded from process-lifetime shared libraries are Send+Sync"
 )]
+// SAFETY: `CudaApi` holds only immutable C function pointers from process-lifetime
+// shared libraries and immutable read-only metadata.
 unsafe impl Send for CudaApi {}
 #[allow(
     unsafe_code,
     reason = "Function pointers loaded from process-lifetime shared libraries are Send+Sync"
 )]
+// SAFETY: All fields of `CudaApi` are immutable and thread-safe to read concurrently.
 unsafe impl Sync for CudaApi {}
 
 static API: OnceLock<Option<CudaApi>> = OnceLock::new();
 
 pub(crate) fn api() -> Option<&'static CudaApi> {
     API.get_or_init(load_api).as_ref()
+}
+
+pub(crate) fn is_shared_memory() -> bool {
+    api().is_some_and(|a| a.integrated)
 }
 
 pub(crate) fn free_memory_bytes() -> Option<u64> {
@@ -170,6 +180,7 @@ fn open_first(candidates: &[String]) -> Option<(*mut c_void, String)> {
     unsafe_code,
     reason = "dlsym returns an untyped symbol pointer cast to matching C function signature"
 )]
+// SAFETY: Caller guarantees `handle` is a valid `dlopen` handle and `T` matches the C ABI symbol.
 unsafe fn sym<T: Copy>(handle: *mut c_void, name: &CStr) -> Option<T> {
     // SAFETY: caller guarantees `handle` is a valid dlopen handle and `T` matches the C ABI symbol.
     let ptr = unsafe { dlsym(handle, name.as_ptr()) };
@@ -255,12 +266,14 @@ fn load_api() -> Option<CudaApi> {
             return None;
         }
         let mut compute_major: c_int = 0;
+        let mut integrated: c_int = 0;
         if let Some(get_attr) = sym::<FnCudaDeviceGetAttribute>(rt, c"cudaDeviceGetAttribute") {
             let _ = get_attr(
                 &mut compute_major,
                 CUDA_DEV_ATTR_COMPUTE_CAPABILITY_MAJOR,
                 0,
             );
+            let _ = get_attr(&mut integrated, CUDA_DEV_ATTR_INTEGRATED, 0);
         }
         Some(CudaApi {
             cuda_malloc: sym(rt, c"cudaMalloc")?,
@@ -269,6 +282,7 @@ fn load_api() -> Option<CudaApi> {
             cuda_device_sync: sym(rt, c"cudaDeviceSynchronize")?,
             cuda_mem_get_info: sym(rt, c"cudaMemGetInfo")?,
             compute_major,
+            integrated: integrated != 0,
             cudss_create: sym(ds, c"cudssCreate")?,
             cudss_destroy: sym(ds, c"cudssDestroy")?,
             cudss_set_threading_layer: sym(ds, c"cudssSetThreadingLayer"),

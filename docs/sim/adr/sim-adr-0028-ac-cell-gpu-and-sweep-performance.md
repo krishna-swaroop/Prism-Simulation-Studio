@@ -76,6 +76,13 @@ GPU and vendor-library backend evaluated.
      frequencies, `≤ 64` differential RHS columns), stopping GPU batch claims
      before the sweep tail (`remaining < 2 × ub`) and falling back to CPU on any
      `check::verify` or accuracy-guard failure.
+   - Estimate the GPU worker's memory footprint before allocation (from
+     `point_solver_bytes`, caller device/host buffers, and `gpu_free_memory_bytes`)
+     and re-check cuDSS's `CUDSS_DATA_MEMORY_ESTIMATES` (peak/permanent device and
+     host bytes) immediately after `CUDSS_PHASE_ANALYSIS`, charging the full
+     host + device footprint against the engine's memory budget on shared-memory
+     devices (`cudaDevAttrIntegrated != 0`, e.g. Jetson) and falling back to CPU
+     with a warning when it does not fit.
    - On Blackwell SM 11+ GPUs (1:64 native FP64), opt into `cuDSS 1.0`'s 53-bit
      IEEE-754 Tensor-Core FP64 emulation (`CUDSS_CONFIG_EMULATION_MANTISSA_BIT_COUNT = 53`);
      on SM ≤ 10 (A100/H100/B200), retain native FP64 with Bunch–Kaufman pivoting.
