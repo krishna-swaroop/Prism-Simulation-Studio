@@ -185,6 +185,21 @@ impl Model {
         dc: &[Option<f64>],
         opt: &FitOptions,
     ) -> Result<(Self, FitReport), String> {
+        Self::fit_from(ids, samples, dc, opt, 2)
+    }
+
+    /// Like [`Self::fit`], trying even orders from `start_order` up to
+    /// `max_order`.
+    ///
+    /// # Errors
+    /// Same as [`Self::fit`].
+    pub fn fit_from(
+        ids: &[EntryId],
+        samples: &[Samples],
+        dc: &[Option<f64>],
+        opt: &FitOptions,
+        start_order: usize,
+    ) -> Result<(Self, FitReport), String> {
         let job = Job {
             ids,
             samples,
@@ -197,7 +212,8 @@ impl Model {
         let max_order = opt.max_order.min((shortest / 2).saturating_sub(1));
         let mut use_for_poles = job.pole_entries();
         let mut best: Option<Miss> = None;
-        for n in (2..=max_order).step_by(2) {
+        let start = (start_order / 2 * 2).clamp(2, max_order.max(2));
+        for n in (start..=max_order).step_by(2) {
             match job.attempt(n, &mut use_for_poles) {
                 Ok(done) => return Ok(done),
                 Err(miss) => {
@@ -686,9 +702,18 @@ mod tests {
             max_order: 20,
             dc_tolerance: 1e-6,
         };
-        let (model, rep) =
-            Model::fit(&[id], &[samples], &[None], &opt).expect("transfer with deep null fits");
+        let (model, rep) = Model::fit(
+            std::slice::from_ref(&id),
+            std::slice::from_ref(&samples),
+            &[None],
+            &opt,
+        )
+        .expect("transfer with deep null fits");
         assert!(rep.rms[0] <= opt.tolerance, "rms={}", rep.rms[0]);
         assert!(model.entries[0].at(TAU * 1e3).norm() > 1e-3);
+        let (_, rep_from) = Model::fit_from(&[id], &[samples], &[None], &opt, rep.order)
+            .expect("fit_from starting at nominal order fits");
+        assert!(rep_from.order >= rep.order);
+        assert!(rep_from.rms[0] <= opt.tolerance);
     }
 }
