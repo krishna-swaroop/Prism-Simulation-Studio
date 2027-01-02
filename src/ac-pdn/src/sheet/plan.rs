@@ -400,9 +400,8 @@ fn quadtree((lo, hi): (Pt, Pt), sources: &[(Pt, f64)], sizes: &Sizes) -> Vec<(Pt
         let up: Vec<(i64, i64)> = split[l]
             .iter()
             .flat_map(|&(i, j)| {
-                [i - m, i + m]
-                    .into_iter()
-                    .flat_map(move |a| [j - m, j + m].map(|b| (a.div_euclid(2), b.div_euclid(2))))
+                let parents = |k: i64| (k - m).div_euclid(2)..=(k + m).div_euclid(2);
+                parents(i).flat_map(move |a| parents(j).map(move |b| (a, b)))
             })
             .collect();
         split[l - 1].extend(up);
