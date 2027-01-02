@@ -110,6 +110,16 @@ impl Fit {
         top_hz: f64,
         fits: &[FitOptions],
     ) -> Result<Self, Failure> {
+        Self::new_from(ports, e, top_hz, fits, 2)
+    }
+
+    fn new_from(
+        ports: &Ports,
+        e: &Evaluation,
+        top_hz: f64,
+        fits: &[FitOptions],
+        start_order: usize,
+    ) -> Result<Self, Failure> {
         let (mut ids, mut samples) = (Vec::new(), Vec::new());
         for (a, b, kind) in ports.entries() {
             ids.push(EntryId {
@@ -121,9 +131,17 @@ impl Fit {
             samples.push(curve);
         }
         let dc = vec![None; ids.len()];
-        let ((model, report), tolerance) =
-            loosening(fits, |opt| Model::fit(&ids, &samples, &dc, opt))
-                .map_err(|e| Failure::new("fit-failed", e))?;
+        let fitted = loosening(fits, |opt| {
+            Model::fit_from(&ids, &samples, &dc, opt, start_order)
+        })
+        .or_else(|e| {
+            if start_order > 2 {
+                loosening(fits, |opt| Model::fit(&ids, &samples, &dc, opt))
+            } else {
+                Err(e)
+            }
+        });
+        let ((model, report), tolerance) = fitted.map_err(|e| Failure::new("fit-failed", e))?;
         Ok(Self {
             model: model.without_ringing_above_band(),
             report,
@@ -486,6 +504,19 @@ impl Run<'_> {
             findings,
         })
     }
+
+    /// Like [`Self::play`], returning only the [`Swing`] without building
+    /// waveform fields.
+    fn swing_only(&self, k: usize, case: &Case, idle: f64) -> Result<Option<Swing>, Failure> {
+        let Some((answered, _)) = self.response(k, case)? else {
+            return Ok(None);
+        };
+        Ok(Some(Swing::of(
+            &answered.response,
+            idle,
+            answered.limited_s,
+        )))
+    }
 }
 
 /// `s` with nothing after `last`.
@@ -844,7 +875,7 @@ pub fn run(
             &net,
             &fitted,
             (&load_ports, &e, &out),
-            (&run.drawn, top, &run.settings),
+            (&run.drawn, top, run.fit.report.order, &run.settings),
         )?;
         findings.extend(tol_findings);
         Some(tol_sum)

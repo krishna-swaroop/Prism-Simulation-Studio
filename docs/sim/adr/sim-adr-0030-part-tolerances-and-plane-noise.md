@@ -97,9 +97,16 @@ converter inductor slew limits):
    loads), run direct transient single-parameter refinement over the top 3
    most sensitive parameters (up to 2 steps), and attribute driver impact by
    returning each top part (up to 5) to nominal in the full transient model.
-   If a corner's rational fit fails (`Fit::new`), that corner is skipped and
-   counted (`unfitted_corners` and a `tolerance-corners-unfitted` warning)
-   rather than aborting the normal droop answer.
+   To keep runtime bounded without altering the search or its accuracy,
+   tolerance corners start `Model::fit_from` near the nominal fit order
+   (falling back to order 2 if needed), batch-prefetch independent corner fits
+   across worker threads, evaluate each load lazily on demand, and compute
+   only `DroopExtreme` (skipping waveform fields, findings, and redundant PWL
+   playback when no slew-limited buck converter is active and `worst.rs`
+   already gives the exact analytic bound). If a corner's rational fit fails
+   (`Fit::new_from`), that corner is skipped and counted (`unfitted_corners`
+   and a `tolerance-corners-unfitted` warning) rather than aborting the normal
+   droop answer.
 
 ## What The Search Can Miss And What Is Unproven
 
