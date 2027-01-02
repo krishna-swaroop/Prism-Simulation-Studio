@@ -22,9 +22,9 @@ const AT: [f64; 4] = [1.0, 0.22, 0.05, 0.012];
 /// Largest residual of a solution: its square is what the answer feels. Nor
 /// does it feel more of a rough flux ([`Flux::nearly`]), as the flows' own flux
 /// is taken in full in the end.
-const CLOSE: f64 = 4e-3;
+const CLOSE: f64 = 4e-4;
 /// Steps at most.
-const STEPS: usize = 60;
+const STEPS: usize = 200;
 /// Parts solved together.
 const TOGETHER: usize = 8;
 /// The flux of a branch and those beside it over its own, for the

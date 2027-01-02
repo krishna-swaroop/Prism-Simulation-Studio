@@ -775,6 +775,13 @@ pub fn sweep(
             .filter(|k: &(usize, Mat<f64>)| k.1.nrows() > 0)
             .collect(),
     };
+    // loss needs more than the currents of one frequency, which hold some of
+    // its charge
+    if freqs.len() < 3 {
+        for r in solver.fields(&[0.5 * freqs[0]]) {
+            space.add(&r?.1, n, op.threads());
+        }
+    }
     let last = freqs.len() - 1;
     let mut done: Vec<Option<CMatrix>> = vec![None; freqs.len()];
     let mut next: Vec<usize> = (0..batch.max(3))
