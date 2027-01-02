@@ -266,7 +266,7 @@ impl Factorization {
     }
 
     /// Refactors `a` into `self`'s existing workspace and checks the factor
-    /// (bit-identical to [`Factorization::new`]).
+    /// (equal to [`Factorization::new`] up to rounding).
     ///
     /// # Errors
     /// [`SparseError::PatternMismatch`], [`SparseError::Singular`],

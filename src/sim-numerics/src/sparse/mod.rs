@@ -53,8 +53,9 @@
 //! Each factorisation runs on the calling thread or on a lent thread pool
 //! ([`with_pool`], [`with_lent_threads`]). Both tree-level and supernode
 //! kernel parallelism are enabled so memory-limited large boards utilize inner
-//! threads on large fronts while matching single-thread results to `1e-13`;
-//! the sweep also solves independent frequencies in parallel.
+//! threads on large fronts; the sweep also solves independent frequencies in
+//! parallel. Sums run in any order, so two runs agree to rounding, not bit for
+//! bit.
 
 mod check;
 mod columns;
