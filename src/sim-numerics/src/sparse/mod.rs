@@ -51,15 +51,17 @@
 //! # Determinism and parallelism
 //!
 //! Each factorisation runs on the calling thread or on a lent thread pool
-//! ([`with_pool`], [`with_lent_threads`]). Intra-supernode kernel splitting
-//! (`par_gemm`, `par_cdiv`, `fork_min_flops`) is disabled so tree-parallel
-//! factorisations avoid split-update nondeterminism; the sweep also solves
-//! independent frequencies in parallel.
+//! ([`with_pool`], [`with_lent_threads`]). Both tree-level and supernode
+//! kernel parallelism are enabled so memory-limited large boards utilize inner
+//! threads on large fronts; the sweep also solves independent frequencies in
+//! parallel. Sums run in any order, so two runs agree to rounding, not bit for
+//! bit.
 
 mod check;
 mod columns;
 mod error;
 mod factor;
+mod gpu;
 mod pattern;
 
 pub use columns::SparseColumns;
@@ -67,4 +69,5 @@ pub use error::SparseError;
 pub use factor::{
     Factorization, LentPool, SymbolicAnalysis, current_pool, with_lent_threads, with_pool,
 };
+pub use gpu::{GpuBatchSolver, gpu_available, gpu_free_memory_bytes};
 pub use pattern::{SymMatrix, SymPattern};

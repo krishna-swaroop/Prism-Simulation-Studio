@@ -113,38 +113,6 @@ fn dot(a: &[Complex64], b: &[Complex64]) -> Complex64 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
-/// `Z` of `f`, the factor of `a`, and its error at one combination of the
-/// ports: `|wᵀ Z w − wᵀ A⁻¹ w|`, the weights `w` of the size
-/// `1 / sqrt(|Zii|)`, their phases quadratic in the port: neither errors that
-/// are alike at every port nor ones that add up to nothing cancel over them.
-fn direct(
-    f: &Factorization,
-    a: &SymMatrix,
-    b: &SparseColumns,
-) -> Result<(Vec<Complex64>, f64), SparseError> {
-    let p = b.ncols();
-    let z = f.port_matrix(b)?;
-    let golden = std::f64::consts::PI * (3.0 - 5f64.sqrt());
-    let weight = |i: usize| {
-        let size = z[i * p + i].norm().sqrt();
-        let size = if size > 0.0 { 1.0 / size } else { 1.0 };
-        Complex64::from_polar(size, golden * (i * i) as f64)
-    };
-    let w: Vec<Complex64> = (0..p).map(weight).collect();
-    let mut rhs = vec![ZERO; a.n()];
-    for (c, w) in w.iter().enumerate() {
-        let (rows, values) = b.column(c);
-        for (&r, v) in rows.iter().zip(values) {
-            rhs[r] += v * w;
-        }
-    }
-    let x = f.solve(&rhs, 1)?;
-    let exact = dot(&rhs, &x) + dot(&x, &residual(a, &x, &rhs));
-    let rows = z.chunks(p).zip(&w);
-    let found: Complex64 = rows.map(|(row, wi)| wi * dot(row, &w)).sum();
-    Ok((z, (found - exact).norm()))
-}
-
 /// Accumulates `-A x` into 4-column double-double `sums` in one matrix scan.
 fn accum_block4(a: &SymMatrix, x: &[Complex64], c0: usize, sums: &mut [[Sum; 4]]) {
     let n = a.n();
@@ -199,20 +167,26 @@ fn accum_tail(a: &SymMatrix, x: &[Complex64], (c0, m): (usize, usize), sums: &mu
     }
 }
 
-/// `b − A x` for all columns in blocks of 4, scanning `a` once per block
-/// and seeding directly from sparse `b` (bit-identical to per-column `residual`).
-fn residual_many(a: &SymMatrix, x: &[Complex64], b: &SparseColumns, r: &mut [Complex64]) {
+/// `b − A x` for columns `col_offset..col_offset+m` in blocks of 4, scanning
+/// `a` once per block and seeding directly from sparse `b`.
+fn residual_slice(
+    a: &SymMatrix,
+    x: &[Complex64],
+    b: &SparseColumns,
+    (col_offset, ncols): (usize, usize),
+    r: &mut [Complex64],
+) {
     const BLK: usize = 4;
-    let (n, p) = (a.n(), b.ncols());
+    let n = a.n();
     let mut sums = vec![[Sum::default(); BLK]; n];
     let mut c0 = 0;
-    while c0 < p {
-        let m = (p - c0).min(BLK);
+    while c0 < ncols {
+        let m = (ncols - c0).min(BLK);
         for s in &mut sums {
             s[..m].fill(Sum::default());
         }
-        for (k, col) in (c0..c0 + m).enumerate() {
-            let (b_rows, b_vals) = b.column(col);
+        for (k, local) in (c0..c0 + m).enumerate() {
+            let (b_rows, b_vals) = b.column(col_offset + local);
             for (&row, &val) in b_rows.iter().zip(b_vals) {
                 sums[row][k].0.add(val.re);
                 sums[row][k].1.add(val.im);
@@ -233,14 +207,121 @@ fn residual_many(a: &SymMatrix, x: &[Complex64], b: &SparseColumns, r: &mut [Com
     }
 }
 
-/// `Z` by the adjoint estimate `Bᵀx + xᵀr`, symmetrised, the solutions
-/// corrected by `A⁻¹r` until its correction term is within [`ADJOINT_TOL`]
-/// or grows (the estimate before is then the result).
+/// `b − A x` for all columns in blocks of 4, scanning `a` once per block
+/// and seeding directly from sparse `b` (bit-identical to per-column `residual`).
+fn residual_many(a: &SymMatrix, x: &[Complex64], b: &SparseColumns, r: &mut [Complex64]) {
+    residual_slice(a, x, b, (0, b.ncols()), r);
+}
+
+/// Builds dense column-major RHS for columns `c0..c0+m` of sparse `b`.
+fn dense_slice(b: &SparseColumns, c0: usize, m: usize) -> Vec<Complex64> {
+    let n = b.n();
+    let mut out = vec![ZERO; n * m];
+    for local in 0..m {
+        let (rows, vals) = b.column(c0 + local);
+        let base = local * n;
+        for (&row, &val) in rows.iter().zip(vals) {
+            out[base + row] = val;
+        }
+    }
+    out
+}
+
+/// Refines one chunk `c0..c0+m` of sparse `b` and writes `Bᵀ X` (plus diagonal
+/// adjoint correction) into `out[:, c0..c0+m]`.
+fn refine_one_chunk(
+    f: &Factorization,
+    a: &SymMatrix,
+    b: &SparseColumns,
+    (c0, m): (usize, usize),
+    out: &mut [Complex64],
+) -> Result<(), SparseError> {
+    let (n, p) = (a.n(), b.ncols());
+    let mut buf = dense_slice(b, c0, m);
+    let mut x = f.solve(&buf, m)?;
+    for step in 0..=MAX_CORRECTIONS {
+        residual_slice(a, &x, b, (c0, m), &mut buf);
+        let worst = chunk_diag_err(b, (&x, &buf), (c0, m), n);
+        if step == MAX_CORRECTIONS || worst <= ADJOINT_TOL * 0.1 {
+            break;
+        }
+        let dx = f.solve(&buf, m)?;
+        x.iter_mut().zip(dx).for_each(|(xi, d)| *xi += d);
+    }
+    for i in 0..p {
+        let (rows, vals) = b.column(i);
+        for local in 0..m {
+            let xk = &x[local * n..(local + 1) * n];
+            let mut sum: Complex64 = rows.iter().zip(vals).map(|(&r, &v)| v * xk[r]).sum();
+            if i == c0 + local {
+                sum += dot(xk, &buf[local * n..(local + 1) * n]);
+            }
+            out[i * p + (c0 + local)] = sum;
+        }
+    }
+    Ok(())
+}
+
+fn chunk_diag_err(
+    b: &SparseColumns,
+    (x, r): (&[Complex64], &[Complex64]),
+    (c0, m): (usize, usize),
+    n: usize,
+) -> f64 {
+    let mut worst = 0.0f64;
+    for local in 0..m {
+        let xk = &x[local * n..(local + 1) * n];
+        let rk = &r[local * n..(local + 1) * n];
+        let (b_rows, b_vals) = b.column(c0 + local);
+        let zii: Complex64 = b_rows
+            .iter()
+            .zip(b_vals)
+            .map(|(&row, &v)| v * xk[row])
+            .sum();
+        let corr = dot(xk, rk);
+        let denom = (zii + corr).norm();
+        if denom > 0.0 {
+            worst = worst.max(corr.norm() / denom);
+        }
+    }
+    worst
+}
+
+/// Memory-bounded chunked iterative refinement for large port counts (`p > 16`):
+/// refines at most `CHUNK` columns at a time so peak scratch stays bounded at
+/// `3 × CHUNK × n × 16` bytes instead of `3 × p × n × 16` bytes.
+fn refined_chunked(
+    f: &Factorization,
+    a: &SymMatrix,
+    b: &SparseColumns,
+) -> Result<Vec<Complex64>, SparseError> {
+    const CHUNK: usize = 16;
+    let p = b.ncols();
+    let mut out = vec![ZERO; p * p];
+    let mut c0 = 0;
+    while c0 < p {
+        let m = (p - c0).min(CHUNK);
+        refine_one_chunk(f, a, b, (c0, m), &mut out)?;
+        c0 += m;
+    }
+    for i in 0..p {
+        for j in (i + 1)..p {
+            let avg = (out[i * p + j] + out[j * p + i]) * 0.5;
+            out[i * p + j] = avg;
+            out[j * p + i] = avg;
+        }
+    }
+    Ok(out)
+}
+
 fn refined(
     f: &Factorization,
     a: &SymMatrix,
     b: &SparseColumns,
 ) -> Result<Vec<Complex64>, SparseError> {
+    if b.ncols() > 16 {
+        return refined_chunked(f, a, b);
+    }
     let (n, p) = (a.n(), b.ncols());
     let mut buf = b.to_dense();
     let mut x = f.solve(&buf, p)?;
@@ -287,20 +368,70 @@ fn refined(
     Ok(best.map(|b| b.1).unwrap_or_default())
 }
 
+/// Checks an already-computed `p × p` port matrix `z` against a single
+/// golden-phase combination `w` solved via `solve_1col`, returning `Some(error)`
+/// when the relative error is within `DIRECT_TOL` (for differential port bases,
+/// `bare_attach` checks `DIRECT_OHM` on the loaded output `Z_out`).
+pub(crate) fn check_direct_diff(
+    z: &[Complex64],
+    a: &SymMatrix,
+    b: &SparseColumns,
+    mut solve_1col: impl FnMut(&[Complex64]) -> Result<Vec<Complex64>, SparseError>,
+) -> Result<Option<f64>, SparseError> {
+    let p = b.ncols();
+    let golden = std::f64::consts::PI * (3.0 - 5f64.sqrt());
+    let w: Vec<Complex64> = (0..p)
+        .map(|i| {
+            let size = z[i * p + i].norm().sqrt();
+            let inv = if size > 0.0 { 1.0 / size } else { 1.0 };
+            Complex64::from_polar(inv, golden * (i * i) as f64)
+        })
+        .collect();
+    let mut rhs = vec![ZERO; a.n()];
+    for (c, &wc) in w.iter().enumerate() {
+        let (rows, values) = b.column(c);
+        for (&r, &v) in rows.iter().zip(values) {
+            rhs[r] += v * wc;
+        }
+    }
+    let x = solve_1col(&rhs)?;
+    let exact = dot(&rhs, &x) + dot(&x, &residual(a, &x, &rhs));
+    let found: Complex64 = z
+        .chunks(p)
+        .zip(&w)
+        .map(|(row, &wi)| wi * dot(row, &w))
+        .sum();
+    let error = (found - exact).norm();
+    Ok((error <= DIRECT_TOL).then_some(error))
+}
+
 /// Returns `Some((Z, error))` when the fast direct `port_matrix` passes the
-/// accuracy check, or `None` when iterative refinement would be needed.
+/// relative accuracy check on a differential port basis.
+pub(crate) fn port_matrix_direct_diff(
+    f: &Factorization,
+    a: &SymMatrix,
+    b: &SparseColumns,
+) -> Result<Option<(Vec<Complex64>, f64)>, SparseError> {
+    let z = f.port_matrix(b)?;
+    let err = check_direct_diff(&z, a, b, |rhs| f.solve(rhs, 1))?;
+    Ok(err.map(|e| (z, e)))
+}
+
+/// Returns `Some((Z, error))` when the fast direct `port_matrix` passes both
+/// relative and absolute ohm accuracy checks, or `None` when iterative
+/// refinement is needed.
 pub(crate) fn port_matrix_direct(
     f: &Factorization,
     a: &SymMatrix,
     b: &SparseColumns,
 ) -> Result<Option<(Vec<Complex64>, f64)>, SparseError> {
-    let (z, error) = direct(f, a, b)?;
-    let own = (0..b.ncols()).map(|i| z[i * (b.ncols() + 1)].norm());
-    if error <= DIRECT_TOL && error * own.fold(0.0, f64::max) <= DIRECT_OHM {
-        Ok(Some((z, error)))
-    } else {
-        Ok(None)
-    }
+    let z = f.port_matrix(b)?;
+    let Some(error) = check_direct_diff(&z, a, b, |rhs| f.solve(rhs, 1))? else {
+        return Ok(None);
+    };
+    let p = b.ncols();
+    let max_own = (0..p).map(|i| z[i * p + i].norm()).fold(0.0f64, f64::max);
+    Ok((error * max_own <= DIRECT_OHM).then_some((z, error)))
 }
 
 /// The port matrix `Bᵀ A⁻¹ B` (row-major `p × p`), `f` the factor of `a`.

@@ -12,9 +12,9 @@ use crate::policy::MU0;
 use crate::structure::Structure;
 use crate::system::{Net, System};
 use sim_numerics::Complex64;
-use sim_numerics::sparse::{Factorization, SparseColumns, SparseError, SymMatrix};
+use sim_numerics::sparse::{Factorization, GpuBatchSolver, SparseColumns, SparseError, SymMatrix};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// The adapter's eighth of a square, already carried by the cell's own
 /// section, and the least bracket an adapter is used at.
@@ -310,6 +310,8 @@ pub struct Circuit<'a> {
     leaves: Vec<EvalLeaf>,
     /// Each structure node's prepared node.
     alias: Vec<u32>,
+    /// Lazily initialized optional GPU batch solver reused across sweep rounds.
+    pub(crate) gpu: Mutex<Option<Option<GpuBatchSolver>>>,
 }
 
 impl<'a> Circuit<'a> {
@@ -387,6 +389,7 @@ impl<'a> Circuit<'a> {
             via_scatter,
             leaves,
             alias: p.alias,
+            gpu: Mutex::new(None),
         })
     }
 
@@ -420,14 +423,13 @@ impl<'a> Circuit<'a> {
         self.on.sym.resident_bytes() + (scatter + pat) as u64
     }
 
-    /// Bytes one frequency point of this circuit holds while it is solved
-    /// (an estimate): the assembled matrix, its factor and the solution of
-    /// every port column.
+    /// Estimated peak bytes one frequency-point worker holds while solving
+    /// `open_ncols` open ports (without phantom dense buffers for stamped ports).
     #[must_use]
-    pub fn point_bytes(&self) -> u64 {
+    pub(crate) fn point_bytes_for(&self, open_ncols: usize) -> u64 {
         let entry = size_of::<Complex64>() + size_of::<usize>();
         let matrix = self.on.sym.pattern().nnz_lower() * entry;
-        matrix as u64 + self.on.sym.bytes(self.on.b.ncols())
+        matrix as u64 + self.on.sym.point_solver_bytes(open_ncols)
     }
 
     fn admittance(&self, kind: &EvalKind, w: f64, sf: &[StackFreq]) -> Complex64 {
@@ -640,11 +642,11 @@ impl<'a> Circuit<'a> {
     }
 }
 
-use crate::woodbury::{SolvePlan, delta_impedances, extract_open_block};
+use crate::woodbury::{DiffBasis, SolvePlan};
 
 impl<'a> Circuit<'a> {
-    /// Builds reusable port RHS columns and optional main-first Woodbury plan
-    /// for `sets` on this circuit.
+    /// Builds reusable port RHS columns and optional bare-first differential
+    /// Schur-complement plan for `sets` on this circuit.
     pub(crate) fn solve_plan(
         &self,
         sets: &[crate::components::Loads],
@@ -657,18 +659,22 @@ impl<'a> Circuit<'a> {
         let same_open = sets
             .first()
             .is_some_and(|first| sets.iter().all(|l| l.open() == first.open()));
-        let woodbury = if sets.len() >= 2
+        let bare_diff = if sets.len() >= 2
             && same_open
             && !stamped.is_empty()
             && stamped.len() <= crate::woodbury::MAX_PARTS
         {
-            let mut all_ports: Vec<usize> = sets[0].open().to_vec();
-            all_ports.extend_from_slice(&stamped);
-            Some((self.columns_for(&all_ports)?, stamped))
+            let common = self.on.basis.common_unknowns(&self.index);
+            Some(DiffBasis::new(
+                &self.on.b,
+                sets[0].open(),
+                &stamped,
+                &common,
+            )?)
         } else {
             None
         };
-        Ok(SolvePlan { cols, woodbury })
+        Ok(SolvePlan { cols, bare_diff })
     }
 
     /// Factors or refactors `a` into `fac` and returns a reference to it.
@@ -730,83 +736,60 @@ impl<'a> Circuit<'a> {
         Ok(z)
     }
 
-    /// Per stamped port index, total finite impedance (`z_part + series`), or `None` if open.
-    fn stamped_impedances(
+    /// Active stamped parts `(pos_in_stamped, z_part + series)` with finite
+    /// impedance for `l` at `f`.
+    pub(crate) fn active_stamped(
         &self,
         f: f64,
-        parts: &[(usize, Complex64)],
+        l: &crate::components::Loads,
         stamped: &[usize],
-    ) -> Option<Vec<Option<Complex64>>> {
-        let mut out = vec![None; stamped.len()];
-        for &(k, z) in parts {
+    ) -> Option<Vec<(usize, Complex64)>> {
+        let w = std::f64::consts::TAU * f;
+        let mut out = Vec::new();
+        for (k, z) in l.impedances(w) {
             let pos = stamped.iter().position(|&s| s == k)?;
             let zt = z + self.series(k, f);
             if zt.is_finite() {
-                out[pos] = Some(zt);
+                out.push((pos, zt));
             }
         }
         Some(out)
     }
 
-    /// Evaluates variant `l` from the already-factored `main` `(p + m) × (p + m)`
-    /// port matrix `z_all` via Woodbury on `ΔY = Y_var - Y_main`.
-    fn woodbury_variant(
-        &self,
-        f: f64,
-        l: &crate::components::Loads,
-        main_z: &[Option<Complex64>],
-        (z_all, direct_err): (&[Complex64], f64),
-        (stamped, series_open): (&[usize], &[Complex64]),
-    ) -> Option<Vec<Complex64>> {
-        let (p, m) = (series_open.len(), stamped.len());
-        let var_z =
-            self.stamped_impedances(f, &l.impedances(std::f64::consts::TAU * f), stamped)?;
-        let delta = delta_impedances(main_z, &var_z);
-        if delta.is_empty() {
-            return Some(extract_open_block(z_all, p + m, series_open));
-        }
-        let err_tol = if l.loaded().is_empty() {
-            crate::woodbury::BARE_ERR_TOL
-        } else {
-            crate::woodbury::LOADED_ERR_TOL
-        };
-        crate::woodbury::update(z_all, (direct_err, err_tol), (p, m), &delta, series_open)
-    }
-
-    /// Factors `sets[0]` (`main`) once and attempts Woodbury on `sets[1..]`,
-    /// always keeping `sets[0]` exact and reusing its factor even on `direct` miss.
-    fn try_woodbury(
+    /// Factors the bare matrix once and evaluates every part set in `sets`
+    /// through the differential port-basis Schur complement, returning `None`
+    /// only for sets whose accuracy guard requires a direct refactor.
+    fn try_bare_first(
         &self,
         f: f64,
         sets: &[crate::components::Loads],
         plan: &SolvePlan,
-        (all_b, stamped): (&SparseColumns, &[usize]),
+        diff: &DiffBasis,
         (a, fac): (&mut SymMatrix, &mut Option<Factorization>),
     ) -> Result<Vec<Option<Vec<Complex64>>>, SparseError> {
-        let w = std::f64::consts::TAU * f;
-        let main_parts = sets[0].impedances(w);
-        self.stamp_parts(f, &main_parts, a)?;
         let fz = self.factor_into(a, fac)?;
         let series_open: Vec<Complex64> =
             sets[0].open().iter().map(|&k| self.series(k, f)).collect();
-        let p = series_open.len();
-        let Some((z_all, direct_err)) = crate::refine::port_matrix_direct(fz, a, all_b)? else {
-            let mut z0 = crate::refine::port_matrix(fz, a, &plan.cols[0])?;
-            for (i, &s) in series_open.iter().enumerate() {
-                z0[i * p + i] += s;
-            }
+        let solved = crate::refine::port_matrix_direct_diff(fz, a, &diff.b_diff)?;
+        let Some((z_tilde, direct_err)) = solved else {
+            let p = series_open.len();
             let mut out = vec![None; sets.len()];
-            out[0] = Some(z0);
+            for (slot, (l, b)) in out.iter_mut().zip(sets.iter().zip(&plan.cols)) {
+                if l.loaded().is_empty() {
+                    let mut zb = crate::refine::port_matrix(fz, a, b)?;
+                    for (i, &s) in series_open.iter().enumerate() {
+                        zb[i * p + i] += s;
+                    }
+                    *slot = Some(zb);
+                }
+            }
             return Ok(out);
         };
-        let n = p + stamped.len();
         let mut out = Vec::with_capacity(sets.len());
-        out.push(Some(extract_open_block(&z_all, n, &series_open)));
-        let main_z = self.stamped_impedances(f, &main_parts, stamped);
-        for l in &sets[1..] {
-            let got = main_z.as_ref().and_then(|mz| {
-                self.woodbury_variant(f, l, mz, (&z_all, direct_err), (stamped, &series_open))
-            });
+        for l in sets {
+            let got = self
+                .active_stamped(f, l, &diff.stamped)
+                .and_then(|act| diff.bare_attach(&z_tilde, direct_err, &act, &series_open));
             out.push(got);
         }
         Ok(out)
@@ -824,8 +807,8 @@ impl<'a> Circuit<'a> {
     ) -> Result<Vec<Vec<Complex64>>, SparseError> {
         let w = std::f64::consts::TAU * f;
         self.assemble_into(a, f)?;
-        if let Some((all_b, stamped)) = &plan.woodbury {
-            let prelim = self.try_woodbury(f, sets, plan, (all_b, stamped), (a, fac))?;
+        if let Some(diff) = &plan.bare_diff {
+            let prelim = self.try_bare_first(f, sets, plan, diff, (a, fac))?;
             let mut out = Vec::with_capacity(sets.len());
             for (slot, (l, b)) in prelim.into_iter().zip(sets.iter().zip(&plan.cols)) {
                 match slot {

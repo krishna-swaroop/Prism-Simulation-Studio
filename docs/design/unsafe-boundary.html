@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Native Accelerator FFI and Unsafe Boundary</title>
+</head>
+<body data-design="unsafe-boundary" data-doc-status="accepted">
+  <h1>Native Accelerator FFI and Unsafe Boundary</h1>
+  <p>
+    Workspace crates enforce <code>unsafe_code = "forbid"</code> through
+    <code>[workspace.lints.rust]</code>. This document defines the narrow,
+    user-approved exception for the native CUDA sparse-solver accelerator crate
+    (<code>src/gpu-cuda</code>) per <code>sim-adr-0028</code>.
+  </p>
+
+  <h2>Scope of the Exception</h2>
+  <ul>
+    <li>
+      Only the dedicated FFI leaf crate (<code>src/gpu-cuda</code>) may override
+      the workspace lint to <code>[lints.rust] unsafe_code = "deny"</code>.
+    </li>
+    <li>
+      All physics, numerics, worker, model, and geometry crates
+      (<code>ac-cell</code>, <code>sim-numerics</code>, <code>sim-worker</code>,
+      <code>pdn</code>, <code>board-model</code>, and all other workspace
+      members) MUST keep <code>unsafe_code = "forbid"</code> via
+      <code>[lints] workspace = true</code>.
+    </li>
+    <li>
+      Every <code>unsafe</code> block, <code>unsafe fn</code>, or
+      <code>unsafe extern "C"</code> block inside an allowed FFI crate MUST
+      carry an explicit <code>#[allow(unsafe_code, reason = "...")]</code> and a
+      <code>// SAFETY:</code> comment stating the invariants that make the
+      operation sound.
+    </li>
+  </ul>
+
+  <h2>Safe Public Interface</h2>
+  <p>
+    Each accelerator crate exposes only safe Rust types and functions. No raw
+    pointers, C handles, or uninitialized buffers may cross the crate boundary.
+    Ownership of device/library resources is encapsulated in RAII structs whose
+    <code>Drop</code> implementations release handles in reverse creation order
+    even on early error return or unwind.
+  </p>
+
+  <h2>Runtime Dynamic Loading and Licensing</h2>
+  <ul>
+    <li>
+      <code>src/gpu-cuda</code> loads CUDA runtime and NVIDIA cuDSS shared
+      libraries at run time via <code>dlopen</code>/<code>dlsym</code> on
+      Linux. Zero NVIDIA headers, object files, or shared libraries are
+      vendored, statically linked, or redistributed with Prism binaries.
+    </li>
+    <li>
+      <code>src/gpu-cuda</code> compiles cleanly without any GPU SDK on macOS
+      arm64, Linux arm64, and Linux x64 (pure-safe stub on non-Linux targets),
+      and falls back automatically to the pure-Rust <code>rslab</code> CPU
+      solver whenever CUDA/cuDSS is absent, disabled, or fails backward-error
+      verification.
+    </li>
+  </ul>
+
+  <h2>Numerical Verification Invariant</h2>
+  <p>
+    Every factorization returned by an accelerator backend MUST pass the same
+    symmetrically equilibrated backward-error and reciprocal-condition check
+    (<code>sim_numerics::sparse::check::verify</code>) as the CPU solver. If an
+    accelerated solve fails verification, the caller transparently falls back to
+    CPU without loosening any tolerance.
+  </p>
+</body>
+</html>

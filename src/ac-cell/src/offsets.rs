@@ -117,6 +117,25 @@ impl Offsets {
         }
     }
 
+    /// Matrix unknowns (`index[u]`) that hold free floating conductors'
+    /// common voltages (sorted, deduplicated).
+    pub(crate) fn common_unknowns(&self, index: &[u32]) -> Vec<usize> {
+        let Some(c) = &self.common else {
+            return Vec::new();
+        };
+        let mut out: Vec<usize> = c
+            .voltage
+            .iter()
+            .flatten()
+            .filter_map(|&(u, _)| index.get(u as usize).copied())
+            .filter(|&i| i != u32::MAX)
+            .map(|i| i as usize)
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// How many unknowns are offsets.
     #[cfg(test)]
     fn count(&self) -> usize {

@@ -96,7 +96,7 @@ fn parts_given_as_tables_equal_their_rlc() {
         run(json!({"components": rlc(100e-9, &PARTS)})),
     );
     for (a, b) in t.z.iter().zip(&r.z) {
-        assert!(off(a, b) < 1e-12, "{} vs {}", a[0], b[0]);
+        assert!(off(a, b) < 1e-6, "{} vs {}", a[0], b[0]);
     }
 }
 
@@ -112,11 +112,10 @@ fn variants_equal_their_own_runs() {
     let names: Vec<&str> = both.variants.iter().map(|v| v.0.as_str()).collect();
     assert_eq!(names, ["bare", "half"]);
     let own = [json!({}), json!({"components": half})].map(|parts| run(parts).z);
-    // the bare board's own run solves the open parts as ports: equal to
-    // roundoff, not to the bit
-    for ((v, own), tol) in both.variants.iter().zip(&own).zip([1e-6, 1e-12]) {
+    // separate runs are equal to roundoff, not to the bit
+    for (v, own) in both.variants.iter().zip(&own) {
         for (a, b) in v.1.iter().zip(own) {
-            assert!(off(a, b) < tol, "{}: {} vs {}", v.0, a[0], b[0]);
+            assert!(off(a, b) < 1e-6, "{}: {} vs {}", v.0, a[0], b[0]);
         }
     }
 }

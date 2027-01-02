@@ -4,6 +4,11 @@
 use ac_cell::api::{self, Options, Setup, Stage};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+/// Two runs of one setup agree this closely, not bit for bit: parallel kernels
+/// sum in any order, and a sweep may reach a point by a direct factorisation or
+/// by the Schur complement, whose error bound this is (1e-5 is 0.0001 dB).
+const REPEAT_TOL: f64 = 1e-5;
+
 fn bundle() -> Vec<u8> {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/compare/cmp-vip-a/board.prism");
@@ -91,10 +96,10 @@ fn descending_frequencies_across_short_states_keep_every_point() {
     let od = api::run(&bundle(), &desc, &Options::default(), &()).unwrap();
     assert_eq!(od.freqs, [1e9, 1e3]);
     assert_eq!(od.z.len(), 2);
-    assert_eq!(od.z[0][0].re.to_bits(), oa.z[1][0].re.to_bits());
-    assert_eq!(od.z[0][0].im.to_bits(), oa.z[1][0].im.to_bits());
-    assert_eq!(od.z[1][0].re.to_bits(), oa.z[0][0].re.to_bits());
-    assert_eq!(od.z[1][0].im.to_bits(), oa.z[0][0].im.to_bits());
+    for (d, a) in [(0, 1), (1, 0)] {
+        let (d, a) = (od.z[d][0], oa.z[a][0]);
+        assert!((d - a).norm() < REPEAT_TOL * a.norm(), "{d} {a}");
+    }
 }
 
 /// The rail's own impedance on `points` from 100 MHz to 10 GHz: the
@@ -121,7 +126,8 @@ fn a_resolved_sweep_keeps_its_points_and_reaches_the_peaks_of_a_dense_one() {
     assert!(resolved.0.windows(2).all(|f| f[0] < f[1]));
     for (f, z) in coarse.0.iter().zip(&coarse.1) {
         let k = resolved.0.iter().position(|x| x == f).unwrap();
-        assert_eq!(resolved.1[k].to_bits(), z.to_bits(), "{f:e}");
+        let r = resolved.1[k];
+        assert!((r - z).abs() < REPEAT_TOL * z.abs(), "{f:e}: {r} {z}");
     }
     let z = &dense.1;
     let peaks = (1..z.len() - 1).filter(|&k| z[k] > z[k - 1] && z[k] >= z[k + 1]);
@@ -188,7 +194,7 @@ fn a_field_run_agrees_with_the_sweep_and_reads_back_its_ports() {
     let u1 = o.ports.iter().position(|p| p.0 == "U1").unwrap();
     let z = swept.z[0][0];
     assert!(
-        (o.ports[u1].1 - z).norm() < 1e-9 * z.norm(),
+        (o.ports[u1].1 - z).norm() < REPEAT_TOL * z.norm(),
         "{} {z}",
         o.ports[u1].1
     );

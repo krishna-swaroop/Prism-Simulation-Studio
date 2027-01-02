@@ -61,7 +61,7 @@ jobs:
       - name: Compile the tests
         run: |
           cargo test --locked --workspace --no-run
-          cargo test --locked --release -p ac-cell --test golden --no-run
+          cargo test --locked --release -p ac-cell --no-run
           cargo test --locked --release -p sim-worker --no-run
 
       - name: Save the cargo cache
@@ -78,8 +78,8 @@ jobs:
       - name: Test
         run: cargo test --locked --workspace
 
-      - name: AC cell engine goldens
-        run: cargo test --locked --release -p ac-cell --test golden
+      - name: AC cell engine, including the tests too slow unoptimised
+        run: cargo test --locked --release -p ac-cell
 
       - name: Hot-loop engine against FastHenry
         run: cargo test --locked --release -p sim-worker oracle
