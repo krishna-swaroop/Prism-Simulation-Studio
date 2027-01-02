@@ -353,10 +353,6 @@ pub fn run(
     }
     let (setup, fitted, derates) = build_stamped_setup(staged, &pl, &models, &freqs);
     let loaded = extract(&setup, progress)?;
-    // a field job follows its check, whose extraction is in the cache
-    if let Some(req) = &staged.job.field {
-        return crate::pi_field::run(staged, (&pl, &loaded, &models), req, progress);
-    }
     let variant = |name: &str| {
         loaded
             .variant(name)
@@ -368,6 +364,10 @@ pub fn run(
     } else {
         loaded.variant_free()
     };
+    // a field job follows its check, whose extraction is in the cache
+    if let Some(req) = &staged.job.field {
+        return crate::pi_field::run(staged, (&pl, &loaded, &bare, &models), req, progress);
+    }
     let nominal = (fitted && derates).then(|| variant(NOMINAL)).transpose()?;
     progress.stage("evaluate");
     let mut out = judge(staged, &pl, (&loaded, &bare, nominal.as_ref()), &models)?;
@@ -570,7 +570,7 @@ fn unstable(
 
 /// The observed ports: every load, then the probes the extraction holds,
 /// as `(name, port)`.
-fn observed(pl: &Plan, x: &Extraction) -> Result<Vec<(String, usize)>, Failure> {
+pub(crate) fn observed(pl: &Plan, x: &Extraction) -> Result<Vec<(String, usize)>, Failure> {
     let mut out =
         pl.a.loads
             .iter()

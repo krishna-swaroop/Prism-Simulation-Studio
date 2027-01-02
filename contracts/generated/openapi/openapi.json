@@ -5836,9 +5836,102 @@
             "items": {
               "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiFieldPort"
             }
+          },
+          "drives": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiFieldDrive"
+            }
+          },
+          "maps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiFieldMap"
+            }
           }
         },
-        "description": "A field job's ports: voltages at the pins per ampere at the drive, and currents."
+        "description": "A field job's plane noise maps. Legacy single-frequency jobs read f_hz, drive and ports; multi-frequency or multi-drive jobs also populate drives and maps."
+      },
+      "Prism.Sim.Contracts.A0.PiFieldDrive": {
+        "type": "object",
+        "required": [
+          "drive",
+          "port",
+          "amplitude_a",
+          "phase_deg"
+        ],
+        "properties": {
+          "drive": {
+            "type": "string"
+          },
+          "port": {
+            "type": "string"
+          },
+          "amplitude_a": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
+          "phase_deg": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "description": "A resolved current drive applied to a plane-noise map."
+      },
+      "Prism.Sim.Contracts.A0.PiFieldFrequencySource": {
+        "type": "string",
+        "enum": [
+          "requested",
+          "impedance_peak",
+          "cavity_mode",
+          "max_impedance"
+        ]
+      },
+      "Prism.Sim.Contracts.A0.PiFieldMap": {
+        "type": "object",
+        "required": [
+          "f_hz",
+          "source",
+          "max_v_abs",
+          "max_v_bound_abs",
+          "artifacts",
+          "ports"
+        ],
+        "properties": {
+          "f_hz": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
+          "source": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiFieldFrequencySource"
+          },
+          "max_v_abs": {
+            "type": "number",
+            "format": "double",
+            "description": "Peak coherent (phased) plane voltage magnitude across all rail slices, V."
+          },
+          "max_v_bound_abs": {
+            "type": "number",
+            "format": "double",
+            "description": "Peak unknown-phase upper bound (sum of single-drive magnitudes) across all rail slices, V."
+          },
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Workspace-relative paths of the mesh-pack artifacts for this frequency."
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiFieldPort"
+            }
+          }
+        },
+        "description": "One frequency of a plane-noise map. `ports` and mesh-pack frames `v_abs` and\n`v_phase_deg` give the coherent (phased / in-phase) superposition; `v_bound_abs`\nand `max_v_bound_abs` give the unknown-phase upper bound (sum of single-drive\nmagnitudes)."
       },
       "Prism.Sim.Contracts.A0.PiFieldPort": {
         "type": "object",
@@ -5855,7 +5948,8 @@
           },
           "v_re": {
             "type": "number",
-            "format": "double"
+            "format": "double",
+            "description": "Coherent (phased) port voltage, V."
           },
           "v_im": {
             "type": "number",
@@ -5863,11 +5957,17 @@
           },
           "i_re": {
             "type": "number",
-            "format": "double"
+            "format": "double",
+            "description": "Coherent (phased) port current, A."
           },
           "i_im": {
             "type": "number",
             "format": "double"
+          },
+          "v_bound_abs": {
+            "type": "number",
+            "format": "double",
+            "description": "Unknown-phase upper bound on |V| (sum of single-drive |V|), V."
           }
         }
       },

@@ -1575,6 +1575,18 @@
                     "items": {
                         "$ref": "#/$defs/PiFieldPort"
                     }
+                },
+                "drives": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PiFieldDrive"
+                    }
+                },
+                "maps": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PiFieldMap"
+                    }
                 }
             },
             "required": [
@@ -1585,7 +1597,7 @@
             "unevaluatedProperties": {
                 "not": {}
             },
-            "description": "A field job's ports: voltages at the pins per ampere at the drive, and currents."
+            "description": "A field job's plane noise maps. Legacy single-frequency jobs read f_hz, drive and ports; multi-frequency or multi-drive jobs also populate drives and maps."
         },
         "PiNetworkFile": {
             "type": "object",
@@ -3667,16 +3679,22 @@
                     "type": "string"
                 },
                 "v_re": {
-                    "type": "number"
+                    "type": "number",
+                    "description": "Coherent (phased) port voltage, V."
                 },
                 "v_im": {
                     "type": "number"
                 },
                 "i_re": {
-                    "type": "number"
+                    "type": "number",
+                    "description": "Coherent (phased) port current, A."
                 },
                 "i_im": {
                     "type": "number"
+                },
+                "v_bound_abs": {
+                    "type": "number",
+                    "description": "Unknown-phase upper bound on |V| (sum of single-drive |V|), V."
                 }
             },
             "required": [
@@ -3689,6 +3707,79 @@
             "unevaluatedProperties": {
                 "not": {}
             }
+        },
+        "PiFieldDrive": {
+            "type": "object",
+            "properties": {
+                "drive": {
+                    "type": "string"
+                },
+                "port": {
+                    "type": "string"
+                },
+                "amplitude_a": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "phase_deg": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "drive",
+                "port",
+                "amplitude_a",
+                "phase_deg"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A resolved current drive applied to a plane-noise map."
+        },
+        "PiFieldMap": {
+            "type": "object",
+            "properties": {
+                "f_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "source": {
+                    "$ref": "#/$defs/PiFieldFrequencySource"
+                },
+                "max_v_abs": {
+                    "type": "number",
+                    "description": "Peak coherent (phased) plane voltage magnitude across all rail slices, V."
+                },
+                "max_v_bound_abs": {
+                    "type": "number",
+                    "description": "Peak unknown-phase upper bound (sum of single-drive magnitudes) across all rail slices, V."
+                },
+                "artifacts": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Workspace-relative paths of the mesh-pack artifacts for this frequency."
+                },
+                "ports": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PiFieldPort"
+                    }
+                }
+            },
+            "required": [
+                "f_hz",
+                "source",
+                "max_v_abs",
+                "max_v_bound_abs",
+                "artifacts",
+                "ports"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One frequency of a plane-noise map. `ports` and mesh-pack frames `v_abs` and\n`v_phase_deg` give the coherent (phased / in-phase) superposition; `v_bound_abs`\nand `max_v_bound_abs` give the unknown-phase upper bound (sum of single-drive\nmagnitudes)."
         },
         "PiNetworkBoard": {
             "anyOf": [
@@ -5052,6 +5143,26 @@
                 "not": {}
             },
             "description": "One element's part of a rail's drop."
+        },
+        "PiFieldFrequencySource": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "requested"
+                },
+                {
+                    "type": "string",
+                    "const": "impedance_peak"
+                },
+                {
+                    "type": "string",
+                    "const": "cavity_mode"
+                },
+                {
+                    "type": "string",
+                    "const": "max_impedance"
+                }
+            ]
         },
         "PiPortRole": {
             "anyOf": [

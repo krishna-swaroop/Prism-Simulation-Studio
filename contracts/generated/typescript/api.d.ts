@@ -2400,23 +2400,71 @@ export interface components {
              */
             seconds?: number;
         };
-        /** @description A field job's ports: voltages at the pins per ampere at the drive, and currents. */
+        /** @description A field job's plane noise maps. Legacy single-frequency jobs read f_hz, drive and ports; multi-frequency or multi-drive jobs also populate drives and maps. */
         "Prism.Sim.Contracts.A0.PiField": {
             /** Format: double */
             f_hz: number;
             drive: string;
             ports: components["schemas"]["Prism.Sim.Contracts.A0.PiFieldPort"][];
+            drives?: components["schemas"]["Prism.Sim.Contracts.A0.PiFieldDrive"][];
+            maps?: components["schemas"]["Prism.Sim.Contracts.A0.PiFieldMap"][];
+        };
+        /** @description A resolved current drive applied to a plane-noise map. */
+        "Prism.Sim.Contracts.A0.PiFieldDrive": {
+            drive: string;
+            port: string;
+            /** Format: double */
+            amplitude_a: number;
+            /** Format: double */
+            phase_deg: number;
+        };
+        /** @enum {string} */
+        "Prism.Sim.Contracts.A0.PiFieldFrequencySource": "requested" | "impedance_peak" | "cavity_mode" | "max_impedance";
+        /**
+         * @description One frequency of a plane-noise map. `ports` and mesh-pack frames `v_abs` and
+         *     `v_phase_deg` give the coherent (phased / in-phase) superposition; `v_bound_abs`
+         *     and `max_v_bound_abs` give the unknown-phase upper bound (sum of single-drive
+         *     magnitudes).
+         */
+        "Prism.Sim.Contracts.A0.PiFieldMap": {
+            /** Format: double */
+            f_hz: number;
+            source: components["schemas"]["Prism.Sim.Contracts.A0.PiFieldFrequencySource"];
+            /**
+             * Format: double
+             * @description Peak coherent (phased) plane voltage magnitude across all rail slices, V.
+             */
+            max_v_abs: number;
+            /**
+             * Format: double
+             * @description Peak unknown-phase upper bound (sum of single-drive magnitudes) across all rail slices, V.
+             */
+            max_v_bound_abs: number;
+            /** @description Workspace-relative paths of the mesh-pack artifacts for this frequency. */
+            artifacts: string[];
+            ports: components["schemas"]["Prism.Sim.Contracts.A0.PiFieldPort"][];
         };
         "Prism.Sim.Contracts.A0.PiFieldPort": {
             port: string;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Coherent (phased) port voltage, V.
+             */
             v_re: number;
             /** Format: double */
             v_im: number;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Coherent (phased) port current, A.
+             */
             i_re: number;
             /** Format: double */
             i_im: number;
+            /**
+             * Format: double
+             * @description Unknown-phase upper bound on |V| (sum of single-drive |V|), V.
+             */
+            v_bound_abs?: number;
         };
         /** @description An annotation on a pi-ac result: about objects, at a frequency, with its evidence in the result's curves. */
         "Prism.Sim.Contracts.A0.PiFinding": {

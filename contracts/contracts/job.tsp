@@ -51,12 +51,33 @@ model SimJob {
     checked against the snapshot's file_sha256. Omitted means no model files.
     """)
   model_dir?: string;
-  @doc("A pi-ac job that writes the plane voltage at one frequency instead of the sweep's results.")
+  @doc("A pi-ac job that writes plane noise maps for one or more drives and frequencies instead of the sweep's results.")
   field?: FieldRequest;
 }
 
-@doc("The plane voltage at one frequency: `drive` (a load id or a part) driven with 1 A, the parts ended in their models.")
-model FieldRequest {
-  @minValueExclusive(0) f_hz: float64;
+@doc("One current drive for a plane-noise field job: a load id or a part, with amplitude (A) and phase (degrees).")
+model FieldDrive {
+  @doc("A load id of the pi-ac analysis, or a part reference designator.")
   drive: string;
+  @doc("Current amplitude, A. Default 1.")
+  @minValueExclusive(0) amplitude_a?: float64;
+  @doc("Phase, degrees. Default 0 (in phase).")
+  phase_deg?: float64;
+}
+
+@doc("""
+  Plane noise maps across the rail layers: one or more simultaneous drives, at
+  one or more frequencies. Give `drive` (1 A, 0 deg) or `drives` (at least one).
+  Give `f_hz`, `frequencies_hz`, or omit both to choose default frequencies from
+  the check's cavity modes and impedance peaks.
+  """)
+model FieldRequest {
+  @doc("Single frequency, Hz. Omit with `frequencies_hz` to choose from modes and peaks.")
+  @minValueExclusive(0) f_hz?: float64;
+  @doc("Chosen frequencies, Hz.")
+  @minItems(1) frequencies_hz?: float64[];
+  @doc("Single drive (load id or part) at 1 A, 0 deg.")
+  drive?: string;
+  @doc("Simultaneous drives, each with amplitude and phase.")
+  @minItems(1) drives?: FieldDrive[];
 }

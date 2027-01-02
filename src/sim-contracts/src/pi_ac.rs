@@ -129,11 +129,27 @@ pub struct PiAcAnalysis {
     pub settings: Option<PiAcSettings>,
 }
 
-/// `FieldRequest` (a job's `field`).
+/// `FieldDrive`: one simultaneous current drive.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-pub struct FieldRequest {
-    pub f_hz: f64,
+pub struct FieldDrive {
     pub drive: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amplitude_a: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_deg: Option<f64>,
+}
+
+/// `FieldRequest` (a job's `field`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct FieldRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub f_hz: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequencies_hz: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drives: Option<Vec<FieldDrive>>,
 }
 
 /// `PiExtraction`.
@@ -242,6 +258,15 @@ pub struct PiFinding {
     pub fixes: Vec<PiFix>,
 }
 
+/// `PiFieldDrive`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct PiFieldDrive {
+    pub drive: String,
+    pub port: String,
+    pub amplitude_a: f64,
+    pub phase_deg: f64,
+}
+
 /// `PiFieldPort`.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct PiFieldPort {
@@ -250,6 +275,19 @@ pub struct PiFieldPort {
     pub v_im: f64,
     pub i_re: f64,
     pub i_im: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v_bound_abs: Option<f64>,
+}
+
+/// `PiFieldMap`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct PiFieldMap {
+    pub f_hz: f64,
+    pub source: String,
+    pub max_v_abs: f64,
+    pub max_v_bound_abs: f64,
+    pub artifacts: Vec<String>,
+    pub ports: Vec<PiFieldPort>,
 }
 
 /// `PiField`.
@@ -258,6 +296,10 @@ pub struct PiField {
     pub f_hz: f64,
     pub drive: String,
     pub ports: Vec<PiFieldPort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drives: Option<Vec<PiFieldDrive>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maps: Option<Vec<PiFieldMap>>,
 }
 
 /// `PiNetworkPort`; `role` is a `PiPortRole`.

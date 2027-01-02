@@ -3,7 +3,7 @@ type = "adr"
 id = "sim-adr-0030"
 domain = "sim"
 status = "accepted"
-title = "Worst-Case Part Tolerances Over One Board Extraction"
+title = "Worst-Case Part Tolerances And Multi-Drive Plane Noise Maps"
 created = "2027-01-02"
 design_refs = ["docs/sim/design/board-model.html"]
 adr_refs = ["sim-adr-0016", "sim-adr-0023", "sim-adr-0024"]
@@ -103,3 +103,29 @@ converter inductor slew limits):
   and exhaustive `2^N` corner searches on small networks, and timed on public
   boards with example tolerances, not yet against Monte Carlo bench
   measurements of hardware builds.
+
+## Plane Noise Maps Over Frequency
+
+A `pi-ac` field job (`SimJob.field`) can excite several switching chips at once
+(`drives`, each with amplitude and phase) across multiple frequencies
+(`frequencies_hz`, or defaults chosen automatically):
+
+- **Single board build, one factor per frequency**: `ac_cell::api::field_maps`
+  builds the board model once and reuses the nodal `LDLᵀ` factorization across
+  all drives at each frequency (`x_m = A⁻¹ B I_m`).
+- **Coherent (phased) vs unknown-phase bound**:
+  - `v_abs` and `v_phase_deg` (and port `v_re`, `v_im`) report the exact linear
+    superposition `V(k, l) = Σ_m V_m(k, l)` for the given amplitudes and phases
+    (the in-phase answer when phases are 0°).
+  - `v_bound_abs` (and `max_v_bound_abs`, port `v_bound_abs`) reports the
+    phase-independent upper bound `Σ_m |V_m(k, l)|` by the triangle inequality,
+    achievable at any point where the chips' switching phases happen to align
+    constructively.
+- **Default frequencies**: when `f_hz` and `frequencies_hz` are omitted, up to
+  5 frequencies are chosen from the check's loaded impedance peaks (`peaks.rs`,
+  up to 3) and bare-board cavity modes (`modes.rs`, filling remaining slots),
+  merged within 2 % and recorded in `realization.defaults`. Flat rails with no
+  prominent peaks or modes fall back to the frequency of maximum `|Z|`.
+- **Unproven**: plane noise maps have been verified for linear superposition,
+  triangle-inequality bounds, and port-voltage consistency (`bᵀ x = (Z I)_nodal`)
+  on `ac-cell` models, not yet against near-field probe scans of hardware boards.

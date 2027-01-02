@@ -113,19 +113,58 @@ model PiFinding {
   fixes: PiFix[];
 }
 
-model PiFieldPort {
+@doc("A resolved current drive applied to a plane-noise map.")
+model PiFieldDrive {
+  drive: string;
   port: string;
-  v_re: float64;
-  v_im: float64;
-  i_re: float64;
-  i_im: float64;
+  @minValueExclusive(0) amplitude_a: float64;
+  phase_deg: float64;
 }
 
-@doc("A field job's ports: voltages at the pins per ampere at the drive, and currents.")
+model PiFieldPort {
+  port: string;
+  @doc("Coherent (phased) port voltage, V.")
+  v_re: float64;
+  v_im: float64;
+  @doc("Coherent (phased) port current, A.")
+  i_re: float64;
+  i_im: float64;
+  @doc("Unknown-phase upper bound on |V| (sum of single-drive |V|), V.")
+  v_bound_abs?: float64;
+}
+
+union PiFieldFrequencySource {
+  "requested",
+  "impedance_peak",
+  "cavity_mode",
+  "max_impedance",
+}
+
+@doc("""
+  One frequency of a plane-noise map. `ports` and mesh-pack frames `v_abs` and
+  `v_phase_deg` give the coherent (phased / in-phase) superposition; `v_bound_abs`
+  and `max_v_bound_abs` give the unknown-phase upper bound (sum of single-drive
+  magnitudes).
+  """)
+model PiFieldMap {
+  @minValueExclusive(0) f_hz: float64;
+  source: PiFieldFrequencySource;
+  @doc("Peak coherent (phased) plane voltage magnitude across all rail slices, V.")
+  max_v_abs: float64;
+  @doc("Peak unknown-phase upper bound (sum of single-drive magnitudes) across all rail slices, V.")
+  max_v_bound_abs: float64;
+  @doc("Workspace-relative paths of the mesh-pack artifacts for this frequency.")
+  artifacts: string[];
+  ports: PiFieldPort[];
+}
+
+@doc("A field job's plane noise maps. Legacy single-frequency jobs read f_hz, drive and ports; multi-frequency or multi-drive jobs also populate drives and maps.")
 model PiField {
   @minValueExclusive(0) f_hz: float64;
   drive: string;
   ports: PiFieldPort[];
+  drives?: PiFieldDrive[];
+  maps?: PiFieldMap[];
 }
 
 union PiPortRole {
