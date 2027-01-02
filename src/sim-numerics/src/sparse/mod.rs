@@ -69,5 +69,8 @@ pub use error::SparseError;
 pub use factor::{
     Factorization, LentPool, SymbolicAnalysis, current_pool, with_lent_threads, with_pool,
 };
-pub use gpu::{GpuBatchSolver, gpu_available, gpu_free_memory_bytes};
+pub use gpu::{
+    GpuBatchSolver, GpuMemoryEstimate, gpu_available, gpu_device_buffer_bytes,
+    gpu_free_memory_bytes, gpu_host_buffer_bytes, gpu_shared_memory,
+};
 pub use pattern::{SymMatrix, SymPattern};

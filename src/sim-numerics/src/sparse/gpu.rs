@@ -5,16 +5,49 @@
 use super::{SparseColumns, SparseError, SymMatrix, SymPattern, check};
 use crate::Complex64;
 
+pub use gpu_cuda::MemoryEstimate as GpuMemoryEstimate;
+
 /// Returns `true` if a CUDA GPU and NVIDIA `cuDSS` runtime library are present.
 #[must_use]
 pub fn gpu_available() -> bool {
     gpu_cuda::is_available()
 }
 
+/// Returns `true` if the active CUDA device shares physical memory with the CPU
+/// (`cudaDevAttrIntegrated != 0`, e.g. Jetson unified memory).
+#[must_use]
+pub fn gpu_shared_memory() -> bool {
+    gpu_cuda::is_shared_memory()
+}
+
 /// Returns free CUDA device memory in bytes, if available.
 #[must_use]
 pub fn gpu_free_memory_bytes() -> Option<u64> {
     gpu_cuda::free_device_memory_bytes()
+}
+
+/// CUDA device buffer bytes allocated directly by [`GpuBatchSolver::new`].
+#[must_use]
+pub fn gpu_device_buffer_bytes(n: usize, nnz: usize, ubatch: usize, max_rhs_chunk: usize) -> u64 {
+    gpu_cuda::device_buffer_bytes(n, nnz, ubatch, max_rhs_chunk)
+}
+
+/// Peak host-RAM staging buffers held by [`GpuBatchSolver`] and its caller
+/// while assembling, factoring, verifying, and solving a `ubatch`-wide batch.
+#[must_use]
+pub fn gpu_host_buffer_bytes(n: usize, nnz: usize, ubatch: usize, max_rhs_chunk: usize) -> u64 {
+    let c64 = size_of::<[f64; 2]>() as u64;
+    let (n, nnz, ub, chunk) = (n as u64, nnz as u64, ubatch as u64, max_rhs_chunk as u64);
+    // Caller batch SymMatrix values (ub * nnz) + flat upload buffer (ub * nnz)
+    let values = ub.saturating_mul(nnz).saturating_mul(2);
+    // probe + probe_raw (2 * n) + verify_slots raw_xs & x_slot ((ub + 1) * n)
+    let verify = ub.saturating_add(3).saturating_mul(n);
+    // rhs_buf (n * chunk) + sol_buf (ub * n * chunk)
+    let rhs_sol = ub.saturating_add(1).saturating_mul(n).saturating_mul(chunk);
+    values
+        .saturating_add(verify)
+        .saturating_add(rhs_sol)
+        .saturating_mul(c64)
 }
 
 /// Uniform-batch GPU sparse complex-symmetric solver for one fixed `SymPattern`.
@@ -111,10 +144,16 @@ impl GpuBatchSolver {
         self.inner.ubatch()
     }
 
-    /// Estimated device memory required by the cuDSS analysis (bytes).
+    /// Estimated peak device memory required by cuDSS plus device buffers (bytes).
     #[must_use]
     pub fn device_memory_estimate(&self) -> u64 {
         self.inner.device_memory_estimate()
+    }
+
+    /// Full cuDSS memory estimate after analysis, plus caller device buffers.
+    #[must_use]
+    pub fn memory_estimate(&self) -> GpuMemoryEstimate {
+        self.inner.memory_estimate()
     }
 
     /// Factors `mats` (`1..=ubatch`, padding trailing slots with the last matrix)

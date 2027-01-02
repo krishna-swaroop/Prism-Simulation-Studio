@@ -228,21 +228,27 @@ fn dense_slice(b: &SparseColumns, c0: usize, m: usize) -> Vec<Complex64> {
 }
 
 /// Refines one chunk `c0..c0+m` of sparse `b` and writes `Bᵀ X` (plus diagonal
-/// adjoint correction) into `out[:, c0..c0+m]`.
+/// adjoint correction) into `out[:, c0..c0+m]`. Returns `Some(worst)` when the
+/// chunk reached `MAX_CORRECTIONS` without converging within `ADJOINT_TOL * 0.1`.
 fn refine_one_chunk(
     f: &Factorization,
     a: &SymMatrix,
     b: &SparseColumns,
     (c0, m): (usize, usize),
     out: &mut [Complex64],
-) -> Result<(), SparseError> {
+) -> Result<Option<f64>, SparseError> {
     let (n, p) = (a.n(), b.ncols());
     let mut buf = dense_slice(b, c0, m);
     let mut x = f.solve(&buf, m)?;
+    let mut unconverged = None;
     for step in 0..=MAX_CORRECTIONS {
         residual_slice(a, &x, b, (c0, m), &mut buf);
         let worst = chunk_diag_err(b, (&x, &buf), (c0, m), n);
-        if step == MAX_CORRECTIONS || worst <= ADJOINT_TOL * 0.1 {
+        if worst <= ADJOINT_TOL * 0.1 {
+            break;
+        }
+        if step == MAX_CORRECTIONS {
+            unconverged = Some(worst);
             break;
         }
         let dx = f.solve(&buf, m)?;
@@ -259,7 +265,7 @@ fn refine_one_chunk(
             out[i * p + (c0 + local)] = sum;
         }
     }
-    Ok(())
+    Ok(unconverged)
 }
 
 fn chunk_diag_err(
@@ -287,6 +293,19 @@ fn chunk_diag_err(
     worst
 }
 
+/// Merges two optional unconverged refinement errors, keeping the larger
+/// (preserving NaN if either is NaN).
+pub(crate) fn merge_unconverged(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(if x.is_nan() || y.is_nan() {
+            f64::NAN
+        } else {
+            x.max(y)
+        }),
+        (x, y) => x.or(y),
+    }
+}
+
 /// Memory-bounded chunked iterative refinement for large port counts (`p > 16`):
 /// refines at most `CHUNK` columns at a time so peak scratch stays bounded at
 /// `3 × CHUNK × n × 16` bytes instead of `3 × p × n × 16` bytes.
@@ -294,14 +313,16 @@ fn refined_chunked(
     f: &Factorization,
     a: &SymMatrix,
     b: &SparseColumns,
-) -> Result<Vec<Complex64>, SparseError> {
+) -> Result<(Vec<Complex64>, Option<f64>), SparseError> {
     const CHUNK: usize = 16;
     let p = b.ncols();
     let mut out = vec![ZERO; p * p];
+    let mut unconverged = None;
     let mut c0 = 0;
     while c0 < p {
         let m = (p - c0).min(CHUNK);
-        refine_one_chunk(f, a, b, (c0, m), &mut out)?;
+        let chunk_err = refine_one_chunk(f, a, b, (c0, m), &mut out)?;
+        unconverged = merge_unconverged(unconverged, chunk_err);
         c0 += m;
     }
     for i in 0..p {
@@ -311,14 +332,14 @@ fn refined_chunked(
             out[j * p + i] = avg;
         }
     }
-    Ok(out)
+    Ok((out, unconverged))
 }
 
 fn refined(
     f: &Factorization,
     a: &SymMatrix,
     b: &SparseColumns,
-) -> Result<Vec<Complex64>, SparseError> {
+) -> Result<(Vec<Complex64>, Option<f64>), SparseError> {
     if b.ncols() > 16 {
         return refined_chunked(f, a, b);
     }
@@ -365,7 +386,7 @@ fn refined(
         let dx = f.solve(&buf, p)?;
         x.iter_mut().zip(dx).for_each(|(x, d)| *x += d);
     }
-    Ok(best.map(|b| b.1).unwrap_or_default())
+    Ok((best.map(|b| b.1).unwrap_or_default(), None))
 }
 
 /// Checks an already-computed `p × p` port matrix `z` against a single
@@ -434,6 +455,22 @@ pub(crate) fn port_matrix_direct(
     Ok((error * max_own <= DIRECT_OHM).then_some((z, error)))
 }
 
+/// The port matrix `Bᵀ A⁻¹ B` (row-major `p × p`), `f` the factor of `a`,
+/// together with `Some(worst)` when chunked refinement did not converge.
+///
+/// # Errors
+/// A solve.
+pub(crate) fn port_matrix_checked(
+    f: &Factorization,
+    a: &SymMatrix,
+    b: &SparseColumns,
+) -> Result<(Vec<Complex64>, Option<f64>), SparseError> {
+    if let Some((z, _)) = port_matrix_direct(f, a, b)? {
+        return Ok((z, None));
+    }
+    refined(f, a, b)
+}
+
 /// The port matrix `Bᵀ A⁻¹ B` (row-major `p × p`), `f` the factor of `a`.
 ///
 /// # Errors
@@ -443,10 +480,7 @@ pub(crate) fn port_matrix(
     a: &SymMatrix,
     b: &SparseColumns,
 ) -> Result<Vec<Complex64>, SparseError> {
-    if let Some((z, _)) = port_matrix_direct(f, a, b)? {
-        return Ok(z);
-    }
-    refined(f, a, b)
+    Ok(port_matrix_checked(f, a, b)?.0)
 }
 
 #[cfg(test)]
@@ -474,7 +508,7 @@ mod tests {
         // Z = Y⁻¹ with det = (g + y)² − g² = y (2g + y)
         let det = y * (g * 2.0 + y);
         let want = [(g + y) / det, g / det];
-        for z in [port_matrix(&f, &a, &b), refined(&f, &a, &b)] {
+        for z in [port_matrix(&f, &a, &b), refined(&f, &a, &b).map(|(z, _)| z)] {
             let z = z.unwrap();
             assert!((z[0] - want[0]).norm() < 1e-12 * want[0].norm());
             assert!((z[1] - want[1]).norm() < 1e-12 * want[1].norm());
@@ -534,5 +568,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn refine_one_chunk_reports_non_convergence() {
+        let c = |re: f64, im: f64| Complex64::new(re, im);
+        let pattern = Arc::new(SymPattern::from_entries(2, [(0, 1)]).unwrap());
+        let mut a = SymMatrix::zeros(Arc::clone(&pattern));
+        let mut a_mismatched = SymMatrix::zeros(Arc::clone(&pattern));
+        for (i, j, v) in [
+            (0, 0, c(10.0, 0.0)),
+            (1, 1, c(10.0, 0.0)),
+            (0, 1, c(-1.0, 0.0)),
+        ] {
+            a.add(i, j, v).unwrap();
+        }
+        // Factor a matrix far enough from `a` that fixed-iteration refinement diverges.
+        for (i, j, v) in [
+            (0, 0, c(3.0, 0.0)),
+            (1, 1, c(3.0, 0.0)),
+            (0, 1, c(-1.0, 0.0)),
+        ] {
+            a_mismatched.add(i, j, v).unwrap();
+        }
+        let sym = SymbolicAnalysis::new(pattern, &[]).unwrap();
+        let f_bad = Factorization::new(&sym, &a_mismatched).unwrap();
+        let b = SparseColumns::new(2, &[vec![(0, c(1.0, 0.0))], vec![(1, c(1.0, 0.0))]]).unwrap();
+        let mut out = vec![ZERO; 4];
+        let unconv = refine_one_chunk(&f_bad, &a, &b, (0, 2), &mut out).unwrap();
+        assert!(
+            unconv.is_some_and(|w| w > ADJOINT_TOL * 0.1),
+            "expected non-convergence report, got {unconv:?}"
+        );
     }
 }

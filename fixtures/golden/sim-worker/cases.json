@@ -1,0 +1,262 @@
+{
+  "about": "sim-worker end-to-end regression goldens covering impedance (pi-ac), DC drop (dc-drop), droop (pdn-transient), decoupling, thermal, part tolerances, multi-drive plane noise maps, and Touchstone network export on committed fixtures. Run: cargo test --locked -p sim-worker --test golden (CI runs this on Linux pull requests and on every system on main). Regenerate after an intended engine change (updates both ac-cell and sim-worker goldens): UPDATE_GOLDENS=1 cargo test --locked --release -p ac-cell -p sim-worker --test golden (or UPDATE_GOLDENS=1 cargo test --locked -p sim-worker --test golden for sim-worker only).",
+  "cases": {
+    "cmp-bga-field": {
+      "bundle": "fixtures/compare/cmp-bga-field/board.prism",
+      "setup": {
+        "schema": "prism.sim.setup",
+        "version": "a0",
+        "name": "golden-bga-field",
+        "bundle": { "board_id": "main" },
+        "components": {
+          "main:C1": { "source": "override", "model": { "kind": "capacitor", "ac": { "kind": "rlc", "capacitance_f": 1e-7, "esr_ohm": 0.02, "esl_h": 4e-10, "dielectric": "x5r" } } },
+          "main:C2": { "source": "override", "model": { "kind": "capacitor", "ac": { "kind": "rlc", "capacitance_f": 1e-7, "esr_ohm": 0.02, "esl_h": 4e-10, "dielectric": "x5r" } } },
+          "main:C3": { "source": "override", "model": { "kind": "capacitor", "ac": { "kind": "rlc", "capacitance_f": 1e-7, "esr_ohm": 0.02, "esl_h": 4e-10, "dielectric": "x5r" } } },
+          "main:C4": { "source": "ignored" },
+          "main:U2": { "source": "override", "model": { "kind": "regulator", "ac": { "kind": "vrm", "phases": [{ "percent": 100, "r0_ohm": 0.002, "l_out_h": 5e-9, "r_flat_ohm": 0.0, "l_skew_h": 0.0 }] } } }
+        },
+        "rails": [
+          { "id": "vdd", "net": "main:VDD", "voltage_v": 1.0, "tolerance_pct": 5.0, "limits": { "ripple_pct": 3.0 } }
+        ],
+        "terminals": [
+          {
+            "id": "t-u1",
+            "positive": [
+              "main:U1.1","main:U1.3","main:U1.5","main:U1.7","main:U1.9",
+              "main:U1.12","main:U1.14","main:U1.16","main:U1.18","main:U1.20",
+              "main:U1.21","main:U1.23","main:U1.25","main:U1.27","main:U1.29",
+              "main:U1.32","main:U1.34","main:U1.36","main:U1.38","main:U1.40",
+              "main:U1.41","main:U1.43","main:U1.45","main:U1.47","main:U1.49",
+              "main:U1.52","main:U1.54","main:U1.56","main:U1.58","main:U1.60",
+              "main:U1.61","main:U1.63","main:U1.65","main:U1.67","main:U1.69",
+              "main:U1.72","main:U1.74","main:U1.76","main:U1.78","main:U1.80",
+              "main:U1.81","main:U1.83","main:U1.85","main:U1.87","main:U1.89",
+              "main:U1.92","main:U1.94","main:U1.96","main:U1.98","main:U1.100"
+            ],
+            "reference": [
+              "main:U1.2","main:U1.4","main:U1.6","main:U1.8","main:U1.10",
+              "main:U1.11","main:U1.13","main:U1.15","main:U1.17","main:U1.19",
+              "main:U1.22","main:U1.24","main:U1.26","main:U1.28","main:U1.30",
+              "main:U1.31","main:U1.33","main:U1.35","main:U1.37","main:U1.39",
+              "main:U1.42","main:U1.44","main:U1.46","main:U1.48","main:U1.50",
+              "main:U1.51","main:U1.53","main:U1.55","main:U1.57","main:U1.59",
+              "main:U1.62","main:U1.64","main:U1.66","main:U1.68","main:U1.70",
+              "main:U1.71","main:U1.73","main:U1.75","main:U1.77","main:U1.79",
+              "main:U1.82","main:U1.84","main:U1.86","main:U1.88","main:U1.90",
+              "main:U1.91","main:U1.93","main:U1.95","main:U1.97","main:U1.99"
+            ]
+          },
+          { "id": "t-u2", "positive": ["main:U2.1"], "reference": ["main:U2.2"] }
+        ],
+        "sources": [{ "id": "s-u2", "rail": "vdd", "terminal": "t-u2", "component": "main:U2" }],
+        "loads": [
+          {
+            "id": "u1",
+            "rail": "vdd",
+            "terminal": "t-u1",
+            "current_a": 4.0,
+            "distribution": "uniform",
+            "component": "main:U1",
+            "step": { "amplitude_a": 2.0, "rise_time_s": 2e-8 }
+          }
+        ],
+        "converters": [],
+        "probes": [],
+        "library": [
+          { "id": "c10u", "part": "10u", "model": { "kind": "capacitor", "ac": { "kind": "rlc", "capacitance_f": 1e-5, "esr_ohm": 0.004, "esl_h": 4e-10, "dielectric": "x5r" } }, "max_voltage_v": 6.3 },
+          { "id": "c1u", "part": "1u", "model": { "kind": "capacitor", "ac": { "kind": "rlc", "capacitance_f": 1e-6, "esr_ohm": 0.008, "esl_h": 4e-10, "dielectric": "x5r" } }, "max_voltage_v": 6.3 }
+        ],
+        "analyses": [
+          { "id": "dc", "kind": "dc-drop", "rails": ["vdd"] },
+          { "id": "z", "kind": "pi-ac", "rails": ["vdd"], "loads": [{ "id": "u1", "part": "U1", "rail": "vdd" }], "settings": { "points": 80 } },
+          { "id": "droop", "kind": "pdn-transient", "impedance": "z" },
+          { "id": "caps", "kind": "decoupling", "impedance": "z", "settings": { "optimiser": { "objective": "min-violation", "count": 4 } } }
+        ]
+      },
+      "jobs": [
+        { "id": "dc", "engine": "dc-drop-grid", "analysis": "dc" },
+        { "id": "z", "engine": "ac-cell", "analysis": "z" },
+        { "id": "droop", "engine": "pdn-transient", "analysis": "droop" },
+        { "id": "caps", "engine": "pi-decoupling", "analysis": "caps" }
+      ]
+    },
+    "cmp-rail-link": {
+      "bundle": "fixtures/compare/cmp-rail-link/board.prism",
+      "setup": {
+        "schema": "prism.sim.setup",
+        "version": "a0",
+        "name": "golden-rail-link",
+        "bundle": { "board_id": "main" },
+        "components": {
+          "main:U1": { "source": "override", "model": { "kind": "regulator", "ac": { "kind": "vrm", "phases": [{ "percent": 100, "r0_ohm": 0.002, "l_out_h": 5e-9, "r_flat_ohm": 0.0, "l_skew_h": 0.0 }] } } },
+          "main:R1": { "source": "override", "model": { "kind": "shunt", "ac": { "kind": "series", "resistance_ohm": 0.01, "inductance_h": 5e-10 } } },
+          "main:C1": {
+            "source": "override",
+            "model": {
+              "kind": "capacitor",
+              "ac": { "kind": "rlc", "capacitance_f": 1e-5, "esr_ohm": 0.004, "esl_h": 4e-10, "dielectric": "x5r" },
+              "tolerance": { "capacitance": { "low_pct": -20.0, "high_pct": 20.0 }, "esr": { "low_pct": -30.0, "high_pct": 50.0 } }
+            }
+          },
+          "main:C2": {
+            "source": "override",
+            "model": {
+              "kind": "capacitor",
+              "ac": { "kind": "rlc", "capacitance_f": 1e-5, "esr_ohm": 0.004, "esl_h": 4e-10, "dielectric": "x5r" },
+              "tolerance": { "capacitance": { "low_pct": -20.0, "high_pct": 20.0 }, "esr": { "low_pct": -30.0, "high_pct": 50.0 } }
+            }
+          },
+          "main:C3": { "source": "override", "model": { "kind": "capacitor", "ac": { "kind": "rlc", "capacitance_f": 1e-6, "esr_ohm": 0.008, "esl_h": 4e-10, "dielectric": "x5r" } } }
+        },
+        "rails": [
+          { "id": "in", "net": "main:VIN", "voltage_v": 1.0, "tolerance_pct": 5.0, "limits": { "ripple_pct": 3.0 } },
+          { "id": "out", "net": "main:VOUT", "voltage_v": 1.0, "tolerance_pct": 5.0, "limits": { "ripple_pct": 3.0 } }
+        ],
+        "terminals": [
+          { "id": "t-u1", "positive": ["main:U1.1"], "reference": ["main:U1.2"] },
+          { "id": "t-r1-in", "positive": ["main:R1.1"], "reference": [] },
+          { "id": "t-r1-out", "positive": ["main:R1.2"], "reference": [] },
+          { "id": "t-u2", "positive": ["main:U2.1"], "reference": ["main:U2.2"] }
+        ],
+        "sources": [
+          { "id": "s-u1", "rail": "in", "terminal": "t-u1", "component": "main:U1" },
+          { "id": "s-r1", "rail": "out", "terminal": "t-r1-out", "component": "main:R1" }
+        ],
+        "loads": [
+          {
+            "id": "u2",
+            "rail": "out",
+            "terminal": "t-u2",
+            "current_a": 2.0,
+            "distribution": "uniform",
+            "component": "main:U2",
+            "step": { "amplitude_a": 1.0, "rise_time_s": 2e-8 }
+          }
+        ],
+        "converters": [
+          { "id": "r1", "component": "main:R1", "input_rail": "in", "input_terminal": "t-r1-in", "output_source": "s-r1", "kind": "linear" }
+        ],
+        "probes": [],
+        "analyses": [
+          { "id": "dc", "kind": "dc-drop", "rails": ["in", "out"] },
+          {
+            "id": "z",
+            "kind": "pi-ac",
+            "rails": ["out", "in"],
+            "loads": [{ "id": "u2", "part": "U2", "rail": "out" }],
+            "network": { "board": "bare", "parameter": "s", "reference_ohm": 50.0 },
+            "settings": { "points": 80, "tolerances": true }
+          },
+          { "id": "droop", "kind": "pdn-transient", "impedance": "z", "settings": { "tolerances": true } }
+        ]
+      },
+      "jobs": [
+        { "id": "dc", "engine": "dc-drop-grid", "analysis": "dc" },
+        { "id": "z-tol-net", "engine": "ac-cell", "analysis": "z" },
+        { "id": "droop-tol", "engine": "pdn-transient", "analysis": "droop" },
+        {
+          "id": "noise-map",
+          "engine": "ac-cell",
+          "analysis": "z",
+          "remove_components": ["main:C2"],
+          "field": {
+            "drives": [
+              { "drive": "u2", "amplitude_a": 1.5, "phase_deg": 0.0 },
+              { "drive": "C2", "amplitude_a": 0.8, "phase_deg": 90.0 }
+            ],
+            "frequencies_hz": [1e6, 2e7]
+          }
+        }
+      ]
+    },
+    "cmp-deep-stack": {
+      "bundle": "fixtures/compare/cmp-deep-stack/board.prism",
+      "setup": {
+        "schema": "prism.sim.setup",
+        "version": "a0",
+        "name": "golden-deep-stack",
+        "bundle": { "board_id": "main" },
+        "rails": [
+          { "id": "vdd", "net": "main:VDD", "voltage_v": 5.0, "tolerance_pct": 5.0 },
+          { "id": "vio", "net": "main:VIO", "voltage_v": 1.8, "tolerance_pct": 5.0 }
+        ],
+        "terminals": [
+          { "id": "u1", "positive": ["main:U1.1"], "reference": ["main:U1.2"] },
+          { "id": "u2", "positive": ["main:U2.1"], "reference": ["main:U2.2"] },
+          { "id": "u3", "positive": ["main:U3.1"], "reference": ["main:U3.2"] },
+          { "id": "c2", "positive": ["main:C2.1"], "reference": ["main:C2.2"] }
+        ],
+        "sources": [
+          { "id": "in", "rail": "vdd", "terminal": "u1" },
+          { "id": "vio-in", "rail": "vio", "terminal": "c2" }
+        ],
+        "loads": [
+          { "id": "core", "rail": "vio", "terminal": "u3", "current_a": 0.5, "distribution": "uniform", "component": "main:U3" }
+        ],
+        "converters": [
+          { "id": "buck", "component": "main:U2", "input_rail": "vdd", "input_terminal": "u2", "output_source": "vio-in", "kind": "switching", "efficiency": 0.9 }
+        ],
+        "part_facts": {
+          "main:C1": { "dissipation_w": 0.2 },
+          "main:U3": { "max_case_c": 100.0 }
+        },
+        "thermal_environment": {
+          "medium": "air",
+          "ambient_c": 40.0,
+          "top": { "convection": { "kind": "natural", "orientation": "vertical", "up": "+y" }, "emissivity": 0.9 },
+          "bottom": { "convection": { "kind": "natural", "orientation": "vertical", "up": "+y" }, "emissivity": 0.9 }
+        },
+        "analyses": [
+          { "id": "dc", "kind": "dc-drop", "rails": ["vdd", "vio"] },
+          { "id": "heat-dc", "kind": "thermal", "dc": "dc" }
+        ]
+      },
+      "jobs": [
+        { "id": "dc", "engine": "dc-drop-grid", "analysis": "dc" },
+        { "id": "heat-dc", "engine": "board-thermal", "analysis": "heat-dc" }
+      ]
+    },
+    "via-ladder": {
+      "bundle": "fixtures/handcalc/via-ladder/board.prism",
+      "setup_file": "fixtures/handcalc/via-ladder/setup.json",
+      "jobs": [
+        { "id": "dc", "engine": "dc-drop-grid", "analysis": "dc" }
+      ]
+    },
+    "lm1117-to252-l3": {
+      "bundle": "fixtures/measured/lm1117_to252_L3.prism",
+      "setup": {
+        "schema": "prism.sim.setup",
+        "version": "a0",
+        "name": "golden-lm1117-l3",
+        "bundle": { "board_id": "main" },
+        "rails": [],
+        "terminals": [],
+        "sources": [],
+        "loads": [],
+        "converters": [],
+        "probes": [],
+        "part_facts": {
+          "main:U1": {
+            "dissipation_w": 1.0,
+            "thermal": { "kind": "two-resistor", "theta_jc_k_per_w": 1.0, "theta_jb_k_per_w": 1.7 },
+            "body": { "x_mm": 6.1, "y_mm": 6.6, "height_mm": 2.3 },
+            "emissivity": 0.9
+          }
+        },
+        "thermal_environment": {
+          "medium": "air",
+          "ambient_c": 25.0,
+          "top": { "convection": { "kind": "fixed", "h_w_per_m2k": 12.76 }, "emissivity": 0.9 },
+          "bottom": { "convection": { "kind": "fixed", "h_w_per_m2k": 6.38 }, "emissivity": 0.9 }
+        },
+        "analyses": [
+          { "id": "heat", "kind": "thermal" }
+        ]
+      },
+      "jobs": [
+        { "id": "heat", "engine": "board-thermal", "analysis": "heat" }
+      ]
+    }
+  }
+}

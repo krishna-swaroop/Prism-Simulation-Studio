@@ -1,0 +1,23 @@
+{
+  "jobs": {
+    "heat": {
+      "kind": "thermal",
+      "values": {
+        "ambient_c": 25.0,
+        "max_temperature_c": 95.84033008325032,
+        "sources_w": 1.0,
+        "losses_w": 0.9999999999969476,
+        "convection_w": 0.5938419457735896,
+        "radiation_w": 0.4061580542233579,
+        "components": {
+          "main:U1": {
+            "power_w": 1.0,
+            "board_c": 95.84033008325032,
+            "case_c": 96.52876366311664,
+            "junction_c": 96.67310338838489
+          }
+        }
+      }
+    }
+  }
+}

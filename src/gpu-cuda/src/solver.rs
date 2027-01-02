@@ -1,6 +1,7 @@
 //! Safe RAII wrapper around NVIDIA `cuDSS` uniform-batch complex-symmetric
 //! sparse direct solver (`CUDA_C_64F`, `CUDSS_MTYPE_SYMMETRIC`, `CUDSS_MVIEW_UPPER`).
 
+use crate::MemoryEstimate;
 use crate::ffi::{
     CUDA_C_64F, CUDA_MEMCPY_D2D, CUDA_MEMCPY_D2H, CUDA_MEMCPY_H2D, CUDA_R_32I, CUDSS_BASE_ZERO,
     CUDSS_CONFIG_EMULATION_MANTISSA_BIT_COUNT, CUDSS_CONFIG_PIVOT_TYPE, CUDSS_CONFIG_UBATCH_INDEX,
@@ -35,6 +36,8 @@ struct DeviceBuf {
     unsafe_code,
     reason = "DeviceBuf exclusively owns its CUDA device allocation"
 )]
+// SAFETY: `DeviceBuf` has unique ownership of its CUDA device pointer and CUDA
+// allocations may be accessed or freed from any host thread.
 unsafe impl Send for DeviceBuf {}
 
 impl DeviceBuf {
@@ -145,6 +148,8 @@ struct CudssHandles {
     unsafe_code,
     reason = "CudssHandles exclusively owns its cuDSS handles and is not shared concurrently"
 )]
+// SAFETY: `CudssHandles` exclusively owns all cuDSS handles and is never shared
+// concurrently across threads without synchronization.
 unsafe impl Send for CudssHandles {}
 
 impl Drop for CudssHandles {
@@ -235,7 +240,7 @@ pub struct CudssBatchSolver {
     ubatch: usize,
     max_rhs_chunk: usize,
     factored: bool,
-    mem_estimate: u64,
+    mem_estimate: MemoryEstimate,
     // Keep device buffers after `handles` so `handles` drops before buffers!
     _d_ptr: DeviceBuf,
     _d_col: DeviceBuf,
@@ -413,8 +418,17 @@ impl CudssBatchSolver {
             (n, nnz, ubatch),
             (&d_ptr, &d_col, &d_val, &d_rhs1, &d_sol1),
         )?;
-        let b_ana = TempDn::new(api, n, 1, &d_rhs)?;
-        let x_ana = TempDn::new(api, n, 1, &d_sol)?;
+        let device_buffers = (d_ptr.bytes
+            + d_col.bytes
+            + d_val.bytes
+            + d_rhs.bytes
+            + d_sol.bytes
+            + d_rhs1.bytes
+            + d_sol1.bytes) as u64;
+        // Pass `max_rhs_chunk` to analysis so `CUDSS_DATA_MEMORY_ESTIMATES`
+        // reflects the maximum nrhs used during solve (per cuDSS docs).
+        let b_ana = TempDn::new(api, n, max_rhs_chunk, &d_rhs)?;
+        let x_ana = TempDn::new(api, n, max_rhs_chunk, &d_sol)?;
         #[allow(
             unsafe_code,
             reason = "Execute cuDSS symbolic analysis over valid handles and device buffers"
@@ -432,7 +446,7 @@ impl CudssBatchSolver {
             )
         };
         check_rc("cudssExecute(ANALYSIS)", rc)?;
-        let mem_estimate = query_mem_estimate(api, &handles);
+        let mem_estimate = query_mem_estimate(api, &handles, device_buffers);
         Ok(Self {
             handles,
             n,
@@ -457,9 +471,15 @@ impl CudssBatchSolver {
         self.ubatch
     }
 
-    /// Estimated device memory required by the cuDSS analysis (bytes).
+    /// Estimated peak device memory required by cuDSS plus caller device buffers (bytes).
     #[must_use]
     pub fn device_memory_estimate(&self) -> u64 {
+        self.mem_estimate.total_device_bytes()
+    }
+
+    /// Full cuDSS memory estimate after analysis, plus caller device buffers.
+    #[must_use]
+    pub fn memory_estimate(&self) -> MemoryEstimate {
         self.mem_estimate
     }
 
@@ -630,7 +650,11 @@ impl CudssBatchSolver {
     }
 }
 
-fn query_mem_estimate(api: &'static CudaApi, handles: &CudssHandles) -> u64 {
+fn query_mem_estimate(
+    api: &'static CudaApi,
+    handles: &CudssHandles,
+    device_buffers: u64,
+) -> MemoryEstimate {
     let mut mem = [0i64; 16];
     let mut written = 0usize;
     #[allow(
@@ -648,9 +672,18 @@ fn query_mem_estimate(api: &'static CudaApi, handles: &CudssHandles) -> u64 {
             &mut written,
         )
     };
-    if rc == 0 && mem[0] > 0 {
-        mem[0] as u64
-    } else {
-        0
+    if rc != 0 {
+        return MemoryEstimate {
+            device_buffers,
+            ..MemoryEstimate::default()
+        };
+    }
+    let nonneg = |v: i64| u64::try_from(v).unwrap_or(0);
+    MemoryEstimate {
+        device_permanent: nonneg(mem[0]),
+        device_peak: nonneg(mem[1]),
+        host_permanent: nonneg(mem[2]),
+        host_peak: nonneg(mem[3]),
+        device_buffers,
     }
 }
