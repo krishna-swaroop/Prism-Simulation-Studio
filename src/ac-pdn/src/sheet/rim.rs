@@ -14,7 +14,7 @@
 //! With `s` and `σ` at their places the exact field solves the equations of the
 //! two planes. Both are one some thicknesses away.
 
-use super::plan::to_segment;
+use super::{field::Cell, plan::to_segment};
 use crate::kernel::curve::{Pt, cross, sub};
 use sim_numerics::Complex64;
 use std::f64::consts::PI;
@@ -187,7 +187,11 @@ const SAMPLES: usize = 3 * CUTS * CUTS;
 /// Flux that is not even over a triangle has an electric field that edge
 /// functions do not: along the edge, and what flux there is from the edge on.
 /// This is how much more, at points of equal weight, for one of flux.
-pub(super) struct Bent([[f32; 2]; SAMPLES]);
+pub(super) struct Bent {
+    all: [[f32; 2]; SAMPLES],
+    /// And at the points of [`Cell::points`].
+    pub at: [Pt; 3],
+}
 
 /// How straight an edge has to be: one corner has another field.
 const STRAIGHT: f64 = 0.95;
@@ -239,24 +243,35 @@ impl Bent {
             let d = sub(p[(i + 2) % 3], p[(i + 1) % 3]);
             [-d[1] / two, d[0] / two]
         });
-        let mut at = [[0.0; 2]; SAMPLES];
-        for (w, to) in samples().zip(&mut at) {
-            let x = [0, 1].map(|k| (0..3).map(|i| w[i] * p[i][k]).sum());
+        let more = |x: Pt| -> Option<Pt> {
+            let w = [0, 1, 2].map(|i: usize| {
+                let (a, b) = (p[(i + 1) % 3], p[(i + 2) % 3]);
+                cross(sub(b, a), sub(x, a)) / two
+            });
             let v = field(x)?;
-            *to = [0, 1].map(|k| {
+            Some([0, 1].map(|k| {
                 let even = |e: usize| {
                     let (i, j) = (e, (e + 1) % 3);
                     on[e] * (w[i] * grad[j][k] - w[j] * grad[i][k])
                 };
-                ((v[k] - (0..3).map(even).sum::<f64>()) / whole) as f32
-            });
+                (v[k] - (0..3).map(even).sum::<f64>()) / whole
+            }))
+        };
+        let mut all = [[0.0; 2]; SAMPLES];
+        for (w, to) in samples().zip(&mut all) {
+            let x = [0, 1].map(|k| (0..3).map(|i| w[i] * p[i][k]).sum());
+            *to = more(x)?.map(|v| v as f32);
         }
-        Some(Self(at))
+        let mut at = [[0.0; 2]; 3];
+        for (x, to) in Cell::new(p).points().iter().zip(&mut at) {
+            *to = more(*x)?;
+        }
+        Some(Self { all, at })
     }
 
     /// `∫` of this times another, over the triangle's `area`.
     pub(super) fn with(&self, other: &Self, area: f64) -> f64 {
-        let all = self.0.iter().zip(&other.0);
+        let all = self.all.iter().zip(&other.all);
         let sum: f64 = all
             .map(|(a, b)| f64::from(a[0]) * f64::from(b[0]) + f64::from(a[1]) * f64::from(b[1]))
             .sum();
@@ -277,7 +292,7 @@ impl Bent {
                 let f = |k: usize| (w[i] * grad[j][k] - w[j] * grad[i][k]) * f64::from(v[k]);
                 f(0) + f(1)
             };
-            scale * samples().zip(&self.0).map(one).sum::<f64>()
+            scale * samples().zip(&self.all).map(one).sum::<f64>()
         })
     }
 }

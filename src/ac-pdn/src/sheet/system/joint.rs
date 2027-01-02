@@ -316,10 +316,10 @@ impl System<'_> {
                         let w = self.plan.area[t] / 3.0;
                         let even = self
                             .beside(l, t, below)
-                            .map(|c| self.even(c, t, shapes, name));
-                        if even.as_ref().is_some_and(|e| !e.1.is_empty()) {
-                            let at = |x: &Pt| (w, even.as_ref().map(|e| at_point(e, &here, *x)));
-                            taken.extend(here.points().iter().map(at));
+                            .map(|c| (self.even(c, t, shapes, name), self.bends_at(c, t)));
+                        if let Some((e, b)) = even.filter(|e| !e.0.1.is_empty()) {
+                            let all = here.points().iter().zip(b);
+                            taken.extend(all.map(|(x, b)| (w, Some(at_point(&e, &here, (*x, b))))));
                         }
                     }
                     part.missing(&taken);
@@ -351,9 +351,13 @@ impl System<'_> {
             let w = self.plan.area[*t] / 3.0;
             for (k, rows) in rows.iter_mut().enumerate() {
                 let even = next[k].and_then(|_| self.beside(l, *t, k == 1));
-                let even = even.map(|c| self.even(c, *t, shapes, name));
-                let at = |x: &_| (w, even.as_ref().map(|e| super::at_point(e, here, *x)));
-                rows.extend(here.points().iter().map(at));
+                // copper here, over or under an edge of the cavity's other side
+                let even = even.map(|c| (self.even(c, *t, shapes, name), self.bends_at(c, *t)));
+                let at = |i: usize| {
+                    let x = here.points()[i];
+                    (w, even.as_ref().map(|(e, b)| at_point(e, here, (x, b[i]))))
+                };
+                rows.extend((0..3).map(at));
             }
         }
         let mut has_hit = [false; 2];

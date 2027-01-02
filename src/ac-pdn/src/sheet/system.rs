@@ -688,6 +688,12 @@ impl<'a> System<'a> {
         self.turns(c, t).chain(both.into_iter().flat_map(of))
     }
 
+    /// Functions 3 and 4 at the points of a triangle's rule.
+    fn bends_at(&self, c: Cavity, t: usize) -> [[Pt; 2]; 3] {
+        let own = [c.upper, c.lower].map(|l| self.bent(l, t));
+        [0, 1, 2].map(|i| own.map(|b| b.map_or([0.0; 2], |b| b.at[i])))
+    }
+
     fn bent(&self, l: usize, t: usize) -> Option<&rim::Bent> {
         self.rims.get(&(l, t as u32))?.bent.as_ref()
     }
@@ -1506,9 +1512,9 @@ impl<'a> System<'a> {
             volts.entry(f).or_default()[k] -= s / c.h;
         }
         let mut own = Vec::new();
-        for (k, e, s) in self.turns(c, t) {
+        for (k, e, s) in self.bends(c, t) {
             if let Some(&row) = name.get(&e) {
-                own.resize(shapes.ncols(), [0.0; 3]);
+                own.resize(shapes.ncols(), [0.0; 5]);
                 for (i, o) in own.iter_mut().enumerate() {
                     o[k] -= s / c.h * shapes[(row, i)];
                 }
@@ -1538,16 +1544,17 @@ const SQUARE: f64 = 2e-3;
 /// How far the current on an outer face is followed (m).
 const OUTER: f64 = 4e-3;
 
-/// Along a triangle's edges: per voltage unknown, per shape.
-type Even = (Vec<(u32, [f64; 3])>, Vec<[f64; 3]>);
+/// By the functions of [`System::bends`]: per voltage unknown, per shape.
+type Even = (Vec<(u32, [f64; 3])>, Vec<[f64; 5]>);
 
 /// The same at a point, as vectors.
-fn at_point(e: &Even, t: &Cell, x: Pt) -> (Vec<(u32, Pt)>, Vec<Pt>) {
-    let n = t.edge_functions(x);
-    let at = |v: &[f64; 3]| [0, 1].map(|k| (0..3).map(|i| v[i] * n[i][k]).sum());
+fn at_point(e: &Even, t: &Cell, (x, bent): (Pt, [Pt; 2])) -> (Vec<(u32, Pt)>, Vec<Pt>) {
+    let [a, b, c] = t.edge_functions(x);
+    let n = [a, b, c, bent[0], bent[1]];
+    let at = |v: &[f64]| [0, 1].map(|k| v.iter().zip(&n).map(|(v, n)| v * n[k]).sum());
     (
         e.0.iter().map(|(f, v)| (*f, at(v))).collect(),
-        e.1.iter().map(at).collect(),
+        e.1.iter().map(|v| at(v)).collect(),
     )
 }
 

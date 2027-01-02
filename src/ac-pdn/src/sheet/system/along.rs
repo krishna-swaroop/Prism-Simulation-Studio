@@ -152,9 +152,12 @@ impl System<'_> {
             let mut rows: Vec<Row> = Vec::new();
             for (t, c) in &here {
                 let even = self.beside(l, *t, k == 1);
-                let even = even.map(|v| self.even(v, *t, shapes, name));
+                let even = even.map(|v| (self.even(v, *t, shapes, name), self.bends_at(v, *t)));
                 for (i, x) in c.points().iter().enumerate() {
-                    rows.push((weight(*t, i), even.as_ref().map(|e| at_point(e, c, *x))));
+                    rows.push((
+                        weight(*t, i),
+                        even.as_ref().map(|(e, b)| at_point(e, c, (*x, b[i]))),
+                    ));
                 }
             }
             all.push((Some((l.min(other), l.max(other))), rows));
