@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use rslab::{
-    CscMatrix, GeneralCsc, LdltSolver, LdltSymbolic, LuSolver, OrderingMethod, Settings, rspool,
+    CscMatrix, GeneralCsc, LdltSolver, LdltSymbolic, LuSolver, OrderingMethod, ScalingStrategy,
+    Settings, rspool,
 };
 
 use super::pattern::check_len;
@@ -146,10 +147,6 @@ impl SymbolicAnalysis {
     }
 }
 
-/// Stricter Bunch–Kaufman pivot threshold used only as a rare fallback when the
-/// default fast threshold trips `SparseError::NumericallyBroken`.
-const STRICT_PIVOT_THRESHOLD: f64 = 0.5;
-
 /// Expands symmetric lower-triangle `a` to a full `GeneralCsc` for rare-case
 /// unsymmetric threshold-pivoting fallback when supernode-bounded Bunch–Kaufman
 /// trips `NumericallyBroken`.
@@ -206,6 +203,8 @@ fn to_general_csc(a: &SymMatrix) -> GeneralCsc<Complex64> {
 
 /// Factors `a` with full threshold-pivoting LU as a rare fallback after LDLT
 /// trips `NumericallyBroken`, enforcing the exact same `check::verify` gate.
+/// Retains default `OnePassInfNorm` scaling so row and column scales stay
+/// identical on the expanded symmetric matrix.
 fn factor_lu_fallback(a: &SymMatrix, base: &Settings) -> Result<LuSolver<Complex64>, SparseError> {
     let full = to_general_csc(a);
     let opts = base
@@ -245,18 +244,19 @@ impl Factorization {
         }
     }
 
-    /// Rare-case recovery on `NumericallyBroken`: try stricter Bunch–Kaufman
-    /// threshold first, then unsymmetric threshold-pivoting LU with delayed
-    /// pivots, always enforcing the exact same `check::verify` gate.
+    /// Rare-case recovery on `NumericallyBroken`: retry `LdltSolver` with
+    /// stronger symmetric equilibration (iterated Knight–Ruiz `InfNorm`, then
+    /// `Mc64Symmetric`), and finally fall back to unsymmetric threshold-pivoting
+    /// LU (`pivot_threshold = 1.0` + `delayed_pivots`), always enforcing the
+    /// exact same `check::verify` gate.
     fn recover(symbolic: &SymbolicAnalysis, a: &SymMatrix) -> Result<Self, SparseError> {
-        let strict = symbolic
-            .settings
-            .clone()
-            .with_pivot_threshold(STRICT_PIVOT_THRESHOLD);
-        if let Ok(ldlt) = symbolic.ldlt.factor(a.csc(), &strict) {
-            let f = Self(FactorInner::Ldlt(Box::new(ldlt)));
-            if check::verify(a, |b| f.solve(b, 1)).is_ok() {
-                return Ok(f);
+        for strategy in [ScalingStrategy::InfNorm, ScalingStrategy::Mc64Symmetric] {
+            let opts = symbolic.settings.clone().with_scaling(strategy);
+            if let Ok(ldlt) = symbolic.ldlt.factor(a.csc(), &opts) {
+                let f = Self(FactorInner::Ldlt(Box::new(ldlt)));
+                if check::verify(a, |b| f.solve(b, 1)).is_ok() {
+                    return Ok(f);
+                }
             }
         }
         Ok(Self(FactorInner::Lu(Box::new(factor_lu_fallback(

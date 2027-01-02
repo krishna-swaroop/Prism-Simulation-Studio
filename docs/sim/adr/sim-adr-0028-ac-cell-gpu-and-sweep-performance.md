@@ -53,10 +53,13 @@ GPU and vendor-library backend evaluated.
    - Enable `rslab`'s parallel supernodal kernels and broaden nested-dissection
      thresholds (`OrderingMethod::Auto` with ND ensemble) for large fronts, plus
      faster `check::verify` scaling (`fast_norm`).
-   - Add rare-case `NumericallyBroken` recovery (stricter Bunch–Kaufman threshold
-     `0.5`, then threshold-pivoting `LuSolver` with delayed pivots) under the
-     exact same `check::verify` gate (never loosened). This recovers
-     `pifinder/z-5vp` without loosening backward-error limits.
+   - Add rare-case `NumericallyBroken` recovery: retry `LdltSolver` with
+     stronger symmetric equilibration (`ScalingStrategy::InfNorm` iterated
+     Knight–Ruiz, then `ScalingStrategy::Mc64Symmetric`), and finally fall back
+     to threshold-pivoting `LuSolver` (`pivot_threshold = 1.0`,
+     `delayed_pivots = true`), always enforcing the exact same `check::verify`
+     gate (never loosened). This recovers `pifinder/z-5vp` without loosening
+     backward-error limits.
 
 4. **Optional native CUDA `cuDSS` backend behind an isolated FFI crate (`src/gpu-cuda`)**
    - Isolate all `unsafe` FFI in leaf crate `src/gpu-cuda` (`unsafe_code = "deny"`,
