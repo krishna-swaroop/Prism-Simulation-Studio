@@ -1,0 +1,84 @@
+{
+ "schema": "prism.sim.result",
+ "version": "a0",
+ "job_id": "job-tol-1",
+ "status": "succeeded",
+ "engine": {
+  "id": "ac-cell",
+  "engine_version": "0.5.1",
+  "runner": "process"
+ },
+ "summary": {
+  "kind": "pi-ac",
+  "band": {
+   "f_min_hz": 1000.0,
+   "f_max_hz": 2000000000.0
+  },
+  "validity_limit_hz": 4000000000.0,
+  "extraction": {
+   "key": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+   "cached": true,
+   "ports": 4
+  },
+  "loads": [
+   {
+    "id": "mcu",
+    "part": "U1",
+    "rail": "3v3",
+    "worst_margin_db": 2.4,
+    "worst_f_hz": 12000000.0,
+    "verdict": "pass"
+   }
+  ],
+  "parts": [],
+  "modes": [],
+  "couplings": [],
+  "findings": [],
+  "tolerances": {
+   "loads": [
+    {
+     "load": "mcu",
+     "nominal_margin_db": 2.4,
+     "worst_margin_db": -0.8,
+     "worst_f_hz": 13500000.0,
+     "worst_z_ohm": 0.11,
+     "verdict": "fail",
+     "drivers": [
+      {
+       "part": "C4",
+       "margin_impact": 2.1,
+       "unit": "dB"
+      }
+     ],
+     "corner": [
+      {
+       "part": "C4",
+       "parameter": "capacitance",
+       "end": "low",
+       "pct": -20.0
+      },
+      {
+       "part": "C4",
+       "parameter": "esr",
+       "end": "low",
+       "pct": -25.0
+      }
+     ]
+    }
+   ],
+   "unvaried_parts": [
+    "C9"
+   ],
+   "evaluations": 18
+  }
+ },
+ "artifacts": [],
+ "bundle": {
+  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "board_id": "main"
+ },
+ "setup": {
+  "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "analysis_id": "z"
+ }
+}

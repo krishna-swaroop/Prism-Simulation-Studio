@@ -1,0 +1,94 @@
+{
+ "schema": "prism.sim.result",
+ "version": "a0",
+ "job_id": "job-field-multi",
+ "status": "succeeded",
+ "engine": {
+  "id": "ac-cell",
+  "engine_version": "0.5.1",
+  "runner": "process"
+ },
+ "summary": {
+  "kind": "pi-ac",
+  "band": {
+   "f_min_hz": 10000000.0,
+   "f_max_hz": 120000000.0
+  },
+  "validity_limit_hz": 4000000000.0,
+  "extraction": {
+   "key": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+   "cached": true,
+   "ports": 4
+  },
+  "loads": [],
+  "parts": [],
+  "modes": [],
+  "couplings": [],
+  "findings": [],
+  "field": {
+   "f_hz": 10000000.0,
+   "drive": "mcu",
+   "ports": [
+    {
+     "port": "U1",
+     "v_re": 0.04,
+     "v_im": -0.02,
+     "i_re": 2.0,
+     "i_im": 0.0,
+     "v_bound_abs": 0.06
+    }
+   ],
+   "drives": [
+    {
+     "drive": "mcu",
+     "port": "U1",
+     "amplitude_a": 2.0,
+     "phase_deg": 0.0
+    },
+    {
+     "drive": "fpga",
+     "port": "U2",
+     "amplitude_a": 1.5,
+     "phase_deg": 90.0
+    }
+   ],
+   "maps": [
+    {
+     "f_hz": 10000000.0,
+     "source": "requested",
+     "max_v_abs": 0.045,
+     "max_v_bound_abs": 0.06,
+     "artifacts": [
+      "out/pi-ac/field/f0-copper-front.meshpack"
+     ],
+     "ports": [
+      {
+       "port": "U1",
+       "v_re": 0.04,
+       "v_im": -0.02,
+       "i_re": 2.0,
+       "i_im": 0.0,
+       "v_bound_abs": 0.06
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "artifacts": [
+  {
+   "kind": "mesh-pack",
+   "path": "out/pi-ac/field/f0-copper-front.meshpack",
+   "media_type": "application/octet-stream",
+   "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }
+ ],
+ "bundle": {
+  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "board_id": "main"
+ },
+ "setup": {
+  "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "analysis_id": "z"
+ }
+}

@@ -267,6 +267,8 @@ model PiAcSettings {
   @minValue(0) peak_prominence_db?: float64;
   @doc("A part is redundant when removing it keeps the margin and costs less than this, dB. Default 0.5.")
   @minValue(0) redundant_db?: float64;
+  @doc("Evaluate worst-case impedance margin over stated part tolerances. Off when absent or false.")
+  tolerances?: boolean;
 }
 
 union PiNetworkBoard {
@@ -412,6 +414,8 @@ model PdnTransientSettings {
   @minValueExclusive(0) t_stop_s?: float64;
   @doc("Also find the worst load pattern within each load's step size and rise time. Default true.")
   worst_case?: boolean;
+  @doc("Evaluate worst-case droop over stated part tolerances, combined with the worst load pattern. Off when absent or false.")
+  tolerances?: boolean;
 }
 
 @doc("Droop at the loads of the impedance check it names, for the steps on the power tree.")

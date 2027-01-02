@@ -224,6 +224,36 @@ union AcDeviceModel {
   `vrm-avp`: AvpRegulatorModel,
 }
 
+@doc("Manufacturing tolerance band as percent of nominal: low_pct in (-100, 0], high_pct >= 0.")
+model ToleranceRange {
+  @minValueExclusive(-100) @maxValue(0) low_pct: float64;
+  @minValue(0) high_pct: float64;
+}
+
+@doc("Stated manufacturing tolerances on a part's AC model parameters. Only stated fields are varied; absent fields stay nominal.")
+model PartTolerance {
+  @doc("Capacitor (rlc) capacitance tolerance.")
+  capacitance?: ToleranceRange;
+  @doc("Capacitor (rlc) ESR tolerance.")
+  esr?: ToleranceRange;
+  @doc("Capacitor (rlc) ESL tolerance.")
+  esl?: ToleranceRange;
+  @doc("Regulator (vrm, vrm-avp) or series part resistance tolerance.")
+  resistance?: ToleranceRange;
+  @doc("Regulator (vrm, vrm-avp) or series part inductance tolerance.")
+  inductance?: ToleranceRange;
+  @doc("Overall impedance magnitude scale tolerance (for touchstone, spice or measured models).")
+  impedance?: ToleranceRange;
+}
+
+@doc("Stated manufacturing tolerances on a switching step-down converter's averaged model.")
+model ConverterTolerance {
+  @doc("Output inductor tolerance (affects inductor current slew limits).")
+  output_inductance?: ToleranceRange;
+  @doc("Control-loop gain / crossover bandwidth tolerance.")
+  control_bandwidth?: ToleranceRange;
+}
+
 @doc("A snapshot of the model values a setup uses, so jobs stay reproducible after the Component Database changes.")
 model DeviceModelSnapshot {
   kind: DeviceModelKind;
@@ -236,6 +266,8 @@ model DeviceModelSnapshot {
   ac?: AcDeviceModel;
   @doc("A capacitor's capacitance against DC bias and temperature, from the vendor or the user. Absent means the part is not derated; there are no built-in curves.")
   derating?: CapacitorDerating;
+  @doc("Manufacturing tolerances on the part's parameters. Only stated fields are varied; absent means held nominal.")
+  tolerance?: PartTolerance;
 }
 
 @doc("C/C0 at one DC bias.")
@@ -405,6 +437,8 @@ model Converter {
   @minValueExclusive(0) control_bandwidth_hz?: float64;
   @doc("Fast change of the input current when the output load steps; how fast is set by the converter's control loop. Absent: the input is not judged for impedance or droop unless it has an explicit target or stimulus.")
   input_step?: LoadStep;
+  @doc("Manufacturing tolerances on the converter's averaged model. Only stated fields are varied; absent means held nominal.")
+  tolerance?: ConverterTolerance;
 }
 
 @doc("The box round a part's body as it sits on the board, centred on its pads.")

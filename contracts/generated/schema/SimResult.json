@@ -440,6 +440,10 @@
                 "network": {
                     "$ref": "#/$defs/PiNetworkFile",
                     "description": "Present when the analysis asks for its network."
+                },
+                "tolerances": {
+                    "$ref": "#/$defs/PiToleranceSummary",
+                    "description": "Present when settings.tolerances is true."
                 }
             },
             "required": [
@@ -456,7 +460,7 @@
             "unevaluatedProperties": {
                 "not": {}
             },
-            "description": "pi-ac result. Curves are series fields: z-<load> (with parts), z-<load>-bare,\nz-<load>-nominal (parts without derating, when any part derates) and\nzt-<a>-<b> (transfer between observed ports)."
+            "description": "pi-ac result. Curves are series fields: z-<load> (with parts), z-<load>-bare,\nz-<load>-nominal (parts without derating, when any part derates),\nz-<load>-worst (worst-case tolerance corner, when settings.tolerances is true)\nand zt-<a>-<b> (transfer between observed ports)."
         },
         "DecouplingSummary": {
             "type": "object",
@@ -554,6 +558,10 @@
                     "items": {
                         "$ref": "#/$defs/Finding"
                     }
+                },
+                "tolerances": {
+                    "$ref": "#/$defs/DroopToleranceSummary",
+                    "description": "Present when settings.tolerances is true."
                 }
             },
             "required": [
@@ -1501,7 +1509,7 @@
                 },
                 "kind": {
                     "type": "string",
-                    "description": "over_target, anti_resonance, vrm_peak, redundant_part, above_validity, unmodelled_part, unmodelled_regulator, regulator_oscillates, sense_ignored, mode_at_load, coupling."
+                    "description": "over_target, anti_resonance, vrm_peak, redundant_part, above_validity, unmodelled_part, unmodelled_regulator, regulator_oscillates, sense_ignored, mode_at_load, coupling, tolerance_over_target, tolerance_coarse_grid, no_part_tolerance."
                 },
                 "severity": {
                     "$ref": "#/$defs/PiSeverity"
@@ -1567,6 +1575,18 @@
                     "items": {
                         "$ref": "#/$defs/PiFieldPort"
                     }
+                },
+                "drives": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PiFieldDrive"
+                    }
+                },
+                "maps": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PiFieldMap"
+                    }
                 }
             },
             "required": [
@@ -1577,7 +1597,7 @@
             "unevaluatedProperties": {
                 "not": {}
             },
-            "description": "A field job's ports: voltages at the pins per ampere at the drive, and currents."
+            "description": "A field job's plane noise maps. Legacy single-frequency jobs read f_hz, drive and ports; multi-frequency or multi-drive jobs also populate drives and maps."
         },
         "PiNetworkFile": {
             "type": "object",
@@ -1636,6 +1656,39 @@
                 "not": {}
             },
             "description": "The Touchstone file a pi-ac analysis was asked for."
+        },
+        "PiToleranceSummary": {
+            "type": "object",
+            "properties": {
+                "loads": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PiLoadTolerance"
+                    }
+                },
+                "unvaried_parts": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Modelled parts on the rails that had no stated tolerance and stayed nominal."
+                },
+                "evaluations": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647,
+                    "description": "Corner evaluations the search performed."
+                }
+            },
+            "required": [
+                "loads",
+                "unvaried_parts",
+                "evaluations"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Worst-case impedance summary over stated part tolerances."
         },
         "DecouplingScore": {
             "type": "object",
@@ -2053,6 +2106,45 @@
             "unevaluatedProperties": {
                 "not": {}
             }
+        },
+        "DroopToleranceSummary": {
+            "type": "object",
+            "properties": {
+                "loads": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/DroopLoadTolerance"
+                    }
+                },
+                "unvaried_parts": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Modelled parts on the rails that had no stated tolerance and stayed nominal."
+                },
+                "evaluations": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647,
+                    "description": "Corner evaluations the search performed."
+                },
+                "unfitted_corners": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Evaluated tolerance corners whose rational fit failed and were skipped; omitted when zero."
+                }
+            },
+            "required": [
+                "loads",
+                "unvaried_parts",
+                "evaluations"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Worst-case droop summary over stated part tolerances."
         },
         "PiVerdict": {
             "anyOf": [
@@ -3085,6 +3177,10 @@
                     "type": "number",
                     "minimum": 0,
                     "description": "A part is redundant when removing it keeps the margin and costs less than this, dB. Default 0.5."
+                },
+                "tolerances": {
+                    "type": "boolean",
+                    "description": "Evaluate worst-case impedance margin over stated part tolerances. Off when absent or false."
                 }
             },
             "unevaluatedProperties": {
@@ -3159,6 +3255,10 @@
                 "worst_case": {
                     "type": "boolean",
                     "description": "Also find the worst load pattern within each load's step size and rise time. Default true."
+                },
+                "tolerances": {
+                    "type": "boolean",
+                    "description": "Evaluate worst-case droop over stated part tolerances, combined with the worst load pattern. Off when absent or false."
                 }
             },
             "unevaluatedProperties": {
@@ -3585,16 +3685,22 @@
                     "type": "string"
                 },
                 "v_re": {
-                    "type": "number"
+                    "type": "number",
+                    "description": "Coherent (phased) port voltage, V."
                 },
                 "v_im": {
                     "type": "number"
                 },
                 "i_re": {
-                    "type": "number"
+                    "type": "number",
+                    "description": "Coherent (phased) port current, A."
                 },
                 "i_im": {
                     "type": "number"
+                },
+                "v_bound_abs": {
+                    "type": "number",
+                    "description": "Unknown-phase upper bound on |V| (sum of single-drive |V|), V."
                 }
             },
             "required": [
@@ -3607,6 +3713,79 @@
             "unevaluatedProperties": {
                 "not": {}
             }
+        },
+        "PiFieldDrive": {
+            "type": "object",
+            "properties": {
+                "drive": {
+                    "type": "string"
+                },
+                "port": {
+                    "type": "string"
+                },
+                "amplitude_a": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "phase_deg": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "drive",
+                "port",
+                "amplitude_a",
+                "phase_deg"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A resolved current drive applied to a plane-noise map."
+        },
+        "PiFieldMap": {
+            "type": "object",
+            "properties": {
+                "f_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "source": {
+                    "$ref": "#/$defs/PiFieldFrequencySource"
+                },
+                "max_v_abs": {
+                    "type": "number",
+                    "description": "Peak coherent (phased) plane voltage magnitude across all rail slices, V."
+                },
+                "max_v_bound_abs": {
+                    "type": "number",
+                    "description": "Peak unknown-phase upper bound (sum of single-drive magnitudes) across all rail slices, V."
+                },
+                "artifacts": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Workspace-relative paths of the mesh-pack artifacts for this frequency."
+                },
+                "ports": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PiFieldPort"
+                    }
+                }
+            },
+            "required": [
+                "f_hz",
+                "source",
+                "max_v_abs",
+                "max_v_bound_abs",
+                "artifacts",
+                "ports"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One frequency of a plane-noise map. `ports` and mesh-pack frames `v_abs` and\n`v_phase_deg` give the coherent (phased / in-phase) superposition; `v_bound_abs`\nand `max_v_bound_abs` give the unknown-phase upper bound (sum of single-drive\nmagnitudes)."
         },
         "PiNetworkBoard": {
             "anyOf": [
@@ -3666,6 +3845,54 @@
                 "not": {}
             },
             "description": "A port of a written network: from the part's pads on the rail to its pads on the reference."
+        },
+        "PiLoadTolerance": {
+            "type": "object",
+            "properties": {
+                "load": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "nominal_margin_db": {
+                    "type": "number"
+                },
+                "worst_margin_db": {
+                    "type": "number"
+                },
+                "worst_f_hz": {
+                    "type": "number"
+                },
+                "worst_z_ohm": {
+                    "type": "number"
+                },
+                "verdict": {
+                    "$ref": "#/$defs/PiVerdict"
+                },
+                "drivers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ToleranceDriver"
+                    },
+                    "description": "Parts that moved the worst margin most, largest impact first."
+                },
+                "corner": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ToleranceCornerParam"
+                    },
+                    "description": "The corner that produced the worst margin."
+                }
+            },
+            "required": [
+                "load",
+                "worst_z_ohm",
+                "verdict",
+                "drivers",
+                "corner"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Worst-case impedance over part tolerances for one load."
         },
         "ComponentRefString": {
             "type": "string",
@@ -3853,6 +4080,48 @@
                 "not": {}
             },
             "description": "Approximate share of one conjugate pole pair in the integral of |h|."
+        },
+        "DroopLoadTolerance": {
+            "type": "object",
+            "properties": {
+                "load": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "nominal_margin_v": {
+                    "type": "number"
+                },
+                "worst_case": {
+                    "$ref": "#/$defs/DroopExtreme"
+                },
+                "verdict": {
+                    "$ref": "#/$defs/PiVerdict"
+                },
+                "drivers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ToleranceDriver"
+                    },
+                    "description": "Parts that moved the worst margin (or peak swing when unjudged) most, largest impact first."
+                },
+                "corner": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ToleranceCornerParam"
+                    },
+                    "description": "The corner that produced the worst droop."
+                }
+            },
+            "required": [
+                "load",
+                "worst_case",
+                "verdict",
+                "drivers",
+                "corner"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Worst-case droop over part tolerances (combined with the worst load pattern) for one load."
         },
         "ComponentThermalModelUsed": {
             "anyOf": [
@@ -4881,6 +5150,26 @@
             },
             "description": "One element's part of a rail's drop."
         },
+        "PiFieldFrequencySource": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "requested"
+                },
+                {
+                    "type": "string",
+                    "const": "impedance_peak"
+                },
+                {
+                    "type": "string",
+                    "const": "cavity_mode"
+                },
+                {
+                    "type": "string",
+                    "const": "max_impedance"
+                }
+            ]
+        },
         "PiPortRole": {
             "anyOf": [
                 {
@@ -4906,6 +5195,71 @@
                     "description": "A two-pin footprint between the rail and the reference, fitted or not."
                 }
             ]
+        },
+        "ToleranceDriver": {
+            "type": "object",
+            "properties": {
+                "part": {
+                    "type": "string"
+                },
+                "margin_impact": {
+                    "type": "number",
+                    "description": "How much the worst margin (or peak swing when unjudged) improves when this part alone returns to nominal."
+                },
+                "unit": {
+                    "type": "string",
+                    "description": "Unit of margin_impact: dB, ohm or V."
+                }
+            },
+            "required": [
+                "part",
+                "margin_impact",
+                "unit"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One part's share in the worst-case loss."
+        },
+        "ToleranceCornerParam": {
+            "type": "object",
+            "properties": {
+                "part": {
+                    "type": "string",
+                    "description": "Part reference designator or converter id."
+                },
+                "parameter": {
+                    "type": "string",
+                    "description": "Parameter name: capacitance, esr, esl, resistance, inductance, impedance, output_inductance or control_bandwidth."
+                },
+                "end": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "const": "low"
+                        },
+                        {
+                            "type": "string",
+                            "const": "high"
+                        }
+                    ],
+                    "description": "Which end of the tolerance: low or high."
+                },
+                "pct": {
+                    "type": "number",
+                    "description": "Deviation applied, percent (e.g. -20 or 10)."
+                }
+            },
+            "required": [
+                "part",
+                "parameter",
+                "end",
+                "pct"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A part parameter held at one end of its tolerance in a worst-case corner."
         },
         "LoopPartRole": {
             "anyOf": [

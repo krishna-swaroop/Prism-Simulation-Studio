@@ -1638,6 +1638,10 @@
           "input_step": {
             "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.LoadStep",
             "description": "Fast change of the input current when the output load steps; how fast is set by the converter's control loop. Absent: the input is not judged for impedance or droop unless it has an explicit target or stimulus."
+          },
+          "tolerance": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.ConverterTolerance",
+            "description": "Manufacturing tolerances on the converter's averaged model. Only stated fields are varied; absent means held nominal."
           }
         },
         "description": "A converter: its output is a source; its input draws at a terminal on the input rail what its output delivers, by its kind."
@@ -1833,6 +1837,20 @@
           }
         },
         "description": "A converter's solved operating point; its input current follows its output power."
+      },
+      "Prism.Sim.Contracts.A0.ConverterTolerance": {
+        "type": "object",
+        "properties": {
+          "output_inductance": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.ToleranceRange",
+            "description": "Output inductor tolerance (affects inductor current slew limits)."
+          },
+          "control_bandwidth": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.ToleranceRange",
+            "description": "Control-loop gain / crossover bandwidth tolerance."
+          }
+        },
+        "description": "Stated manufacturing tolerances on a switching step-down converter's averaged model."
       },
       "Prism.Sim.Contracts.A0.CostTerm": {
         "type": "string",
@@ -2929,6 +2947,10 @@
           "derating": {
             "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.CapacitorDerating",
             "description": "A capacitor's capacitance against DC bias and temperature, from the vendor or the user. Absent means the part is not derated; there are no built-in curves."
+          },
+          "tolerance": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PartTolerance",
+            "description": "Manufacturing tolerances on the part's parameters. Only stated fields are varied; absent means held nominal."
           }
         },
         "description": "A snapshot of the model values a setup uses, so jobs stay reproducible after the Component Database changes."
@@ -3138,6 +3160,82 @@
             }
           }
         }
+      },
+      "Prism.Sim.Contracts.A0.DroopLoadTolerance": {
+        "type": "object",
+        "required": [
+          "load",
+          "worst_case",
+          "verdict",
+          "drivers",
+          "corner"
+        ],
+        "properties": {
+          "load": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.Slug"
+          },
+          "nominal_margin_v": {
+            "type": "number",
+            "format": "double"
+          },
+          "worst_case": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.DroopExtreme"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiVerdict"
+          },
+          "drivers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.ToleranceDriver"
+            },
+            "description": "Parts that moved the worst margin (or peak swing when unjudged) most, largest impact first."
+          },
+          "corner": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.ToleranceCornerParam"
+            },
+            "description": "The corner that produced the worst droop."
+          }
+        },
+        "description": "Worst-case droop over part tolerances (combined with the worst load pattern) for one load."
+      },
+      "Prism.Sim.Contracts.A0.DroopToleranceSummary": {
+        "type": "object",
+        "required": [
+          "loads",
+          "unvaried_parts",
+          "evaluations"
+        ],
+        "properties": {
+          "loads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.DroopLoadTolerance"
+            }
+          },
+          "unvaried_parts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Modelled parts on the rails that had no stated tolerance and stayed nominal."
+          },
+          "evaluations": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0,
+            "description": "Corner evaluations the search performed."
+          },
+          "unfitted_corners": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "description": "Evaluated tolerance corners whose rational fit failed and were skipped; omitted when zero."
+          }
+        },
+        "description": "Worst-case droop summary over stated part tolerances."
       },
       "Prism.Sim.Contracts.A0.DropBudget": {
         "type": "object",
@@ -5126,6 +5224,36 @@
         },
         "description": "How much one part's heat warms another place."
       },
+      "Prism.Sim.Contracts.A0.PartTolerance": {
+        "type": "object",
+        "properties": {
+          "capacitance": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.ToleranceRange",
+            "description": "Capacitor (rlc) capacitance tolerance."
+          },
+          "esr": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.ToleranceRange",
+            "description": "Capacitor (rlc) ESR tolerance."
+          },
+          "esl": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.ToleranceRange",
+            "description": "Capacitor (rlc) ESL tolerance."
+          },
+          "resistance": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.ToleranceRange",
+            "description": "Regulator (vrm, vrm-avp) or series part resistance tolerance."
+          },
+          "inductance": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.ToleranceRange",
+            "description": "Regulator (vrm, vrm-avp) or series part inductance tolerance."
+          },
+          "impedance": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.ToleranceRange",
+            "description": "Overall impedance magnitude scale tolerance (for touchstone, spice or measured models)."
+          }
+        },
+        "description": "Stated manufacturing tolerances on a part's AC model parameters. Only stated fields are varied; absent fields stay nominal."
+      },
       "Prism.Sim.Contracts.A0.PdnTransientAnalysis": {
         "type": "object",
         "required": [
@@ -5216,6 +5344,10 @@
           "worst_case": {
             "type": "boolean",
             "description": "Also find the worst load pattern within each load's step size and rise time. Default true."
+          },
+          "tolerances": {
+            "type": "boolean",
+            "description": "Evaluate worst-case droop over stated part tolerances, combined with the worst load pattern. Off when absent or false."
           }
         },
         "description": "Every field has the default it names."
@@ -5267,6 +5399,10 @@
             "items": {
               "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.Finding"
             }
+          },
+          "tolerances": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.DroopToleranceSummary",
+            "description": "Present when settings.tolerances is true."
           }
         },
         "description": "pdn-transient result. Waveforms are series fields: v-<load> and i-<load> for\nthe step, with -release after them for the loads falling back and -worst for\nthe worst case. l-<load> with the same endings is the current of the output\ninductors that feed the load's rail, without their ripple and without loads\nthat do not step."
@@ -5545,6 +5681,10 @@
             "format": "double",
             "minimum": 0,
             "description": "A part is redundant when removing it keeps the margin and costs less than this, dB. Default 0.5."
+          },
+          "tolerances": {
+            "type": "boolean",
+            "description": "Evaluate worst-case impedance margin over stated part tolerances. Off when absent or false."
           }
         },
         "description": "pi-ac settings. Every field has the default it names."
@@ -5615,9 +5755,13 @@
           "network": {
             "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiNetworkFile",
             "description": "Present when the analysis asks for its network."
+          },
+          "tolerances": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiToleranceSummary",
+            "description": "Present when settings.tolerances is true."
           }
         },
-        "description": "pi-ac result. Curves are series fields: z-<load> (with parts), z-<load>-bare,\nz-<load>-nominal (parts without derating, when any part derates) and\nzt-<a>-<b> (transfer between observed ports)."
+        "description": "pi-ac result. Curves are series fields: z-<load> (with parts), z-<load>-bare,\nz-<load>-nominal (parts without derating, when any part derates),\nz-<load>-worst (worst-case tolerance corner, when settings.tolerances is true)\nand zt-<a>-<b> (transfer between observed ports)."
       },
       "Prism.Sim.Contracts.A0.PiCoupling": {
         "type": "object",
@@ -5698,9 +5842,102 @@
             "items": {
               "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiFieldPort"
             }
+          },
+          "drives": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiFieldDrive"
+            }
+          },
+          "maps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiFieldMap"
+            }
           }
         },
-        "description": "A field job's ports: voltages at the pins per ampere at the drive, and currents."
+        "description": "A field job's plane noise maps. Legacy single-frequency jobs read f_hz, drive and ports; multi-frequency or multi-drive jobs also populate drives and maps."
+      },
+      "Prism.Sim.Contracts.A0.PiFieldDrive": {
+        "type": "object",
+        "required": [
+          "drive",
+          "port",
+          "amplitude_a",
+          "phase_deg"
+        ],
+        "properties": {
+          "drive": {
+            "type": "string"
+          },
+          "port": {
+            "type": "string"
+          },
+          "amplitude_a": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
+          "phase_deg": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "description": "A resolved current drive applied to a plane-noise map."
+      },
+      "Prism.Sim.Contracts.A0.PiFieldFrequencySource": {
+        "type": "string",
+        "enum": [
+          "requested",
+          "impedance_peak",
+          "cavity_mode",
+          "max_impedance"
+        ]
+      },
+      "Prism.Sim.Contracts.A0.PiFieldMap": {
+        "type": "object",
+        "required": [
+          "f_hz",
+          "source",
+          "max_v_abs",
+          "max_v_bound_abs",
+          "artifacts",
+          "ports"
+        ],
+        "properties": {
+          "f_hz": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
+          "source": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiFieldFrequencySource"
+          },
+          "max_v_abs": {
+            "type": "number",
+            "format": "double",
+            "description": "Peak coherent (phased) plane voltage magnitude across all rail slices, V."
+          },
+          "max_v_bound_abs": {
+            "type": "number",
+            "format": "double",
+            "description": "Peak unknown-phase upper bound (sum of single-drive magnitudes) across all rail slices, V."
+          },
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Workspace-relative paths of the mesh-pack artifacts for this frequency."
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiFieldPort"
+            }
+          }
+        },
+        "description": "One frequency of a plane-noise map. `ports` and mesh-pack frames `v_abs` and\n`v_phase_deg` give the coherent (phased / in-phase) superposition; `v_bound_abs`\nand `max_v_bound_abs` give the unknown-phase upper bound (sum of single-drive\nmagnitudes)."
       },
       "Prism.Sim.Contracts.A0.PiFieldPort": {
         "type": "object",
@@ -5717,7 +5954,8 @@
           },
           "v_re": {
             "type": "number",
-            "format": "double"
+            "format": "double",
+            "description": "Coherent (phased) port voltage, V."
           },
           "v_im": {
             "type": "number",
@@ -5725,11 +5963,17 @@
           },
           "i_re": {
             "type": "number",
-            "format": "double"
+            "format": "double",
+            "description": "Coherent (phased) port current, A."
           },
           "i_im": {
             "type": "number",
             "format": "double"
+          },
+          "v_bound_abs": {
+            "type": "number",
+            "format": "double",
+            "description": "Unknown-phase upper bound on |V| (sum of single-drive |V|), V."
           }
         }
       },
@@ -5749,7 +5993,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "over_target, anti_resonance, vrm_peak, redundant_part, above_validity, unmodelled_part, unmodelled_regulator, regulator_oscillates, sense_ignored, mode_at_load, coupling."
+            "description": "over_target, anti_resonance, vrm_peak, redundant_part, above_validity, unmodelled_part, unmodelled_regulator, regulator_oscillates, sense_ignored, mode_at_load, coupling, tolerance_over_target, tolerance_coarse_grid, no_part_tolerance."
           },
           "severity": {
             "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiSeverity"
@@ -5853,6 +6097,55 @@
             "description": "A rail whose regulator has no model is judged from 100 kHz up, where the capacitors hold it. unjudged: no target there."
           }
         }
+      },
+      "Prism.Sim.Contracts.A0.PiLoadTolerance": {
+        "type": "object",
+        "required": [
+          "load",
+          "worst_z_ohm",
+          "verdict",
+          "drivers",
+          "corner"
+        ],
+        "properties": {
+          "load": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.Slug"
+          },
+          "nominal_margin_db": {
+            "type": "number",
+            "format": "double"
+          },
+          "worst_margin_db": {
+            "type": "number",
+            "format": "double"
+          },
+          "worst_f_hz": {
+            "type": "number",
+            "format": "double"
+          },
+          "worst_z_ohm": {
+            "type": "number",
+            "format": "double"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiVerdict"
+          },
+          "drivers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.ToleranceDriver"
+            },
+            "description": "Parts that moved the worst margin most, largest impact first."
+          },
+          "corner": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.ToleranceCornerParam"
+            },
+            "description": "The corner that produced the worst margin."
+          }
+        },
+        "description": "Worst-case impedance over part tolerances for one load."
       },
       "Prism.Sim.Contracts.A0.PiMode": {
         "type": "object",
@@ -6053,6 +6346,36 @@
           "warn",
           "info"
         ]
+      },
+      "Prism.Sim.Contracts.A0.PiToleranceSummary": {
+        "type": "object",
+        "required": [
+          "loads",
+          "unvaried_parts",
+          "evaluations"
+        ],
+        "properties": {
+          "loads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiLoadTolerance"
+            }
+          },
+          "unvaried_parts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Modelled parts on the rails that had no stated tolerance and stayed nominal."
+          },
+          "evaluations": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0,
+            "description": "Corner evaluations the search performed."
+          }
+        },
+        "description": "Worst-case impedance summary over stated part tolerances."
       },
       "Prism.Sim.Contracts.A0.PiTreeTarget": {
         "type": "object",
@@ -8505,6 +8828,83 @@
             }
           }
         }
+      },
+      "Prism.Sim.Contracts.A0.ToleranceCornerParam": {
+        "type": "object",
+        "required": [
+          "part",
+          "parameter",
+          "end",
+          "pct"
+        ],
+        "properties": {
+          "part": {
+            "type": "string",
+            "description": "Part reference designator or converter id."
+          },
+          "parameter": {
+            "type": "string",
+            "description": "Parameter name: capacitance, esr, esl, resistance, inductance, impedance, output_inductance or control_bandwidth."
+          },
+          "end": {
+            "type": "string",
+            "enum": [
+              "low",
+              "high"
+            ],
+            "description": "Which end of the tolerance: low or high."
+          },
+          "pct": {
+            "type": "number",
+            "format": "double",
+            "description": "Deviation applied, percent (e.g. -20 or 10)."
+          }
+        },
+        "description": "A part parameter held at one end of its tolerance in a worst-case corner."
+      },
+      "Prism.Sim.Contracts.A0.ToleranceDriver": {
+        "type": "object",
+        "required": [
+          "part",
+          "margin_impact",
+          "unit"
+        ],
+        "properties": {
+          "part": {
+            "type": "string"
+          },
+          "margin_impact": {
+            "type": "number",
+            "format": "double",
+            "description": "How much the worst margin (or peak swing when unjudged) improves when this part alone returns to nominal."
+          },
+          "unit": {
+            "type": "string",
+            "description": "Unit of margin_impact: dB, ohm or V."
+          }
+        },
+        "description": "One part's share in the worst-case loss."
+      },
+      "Prism.Sim.Contracts.A0.ToleranceRange": {
+        "type": "object",
+        "required": [
+          "low_pct",
+          "high_pct"
+        ],
+        "properties": {
+          "low_pct": {
+            "type": "number",
+            "format": "double",
+            "maximum": 0,
+            "exclusiveMinimum": -100
+          },
+          "high_pct": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0
+          }
+        },
+        "description": "Manufacturing tolerance band as percent of nominal: low_pct in (-100, 0], high_pct >= 0."
       },
       "Prism.Sim.Contracts.A0.TouchstoneAcModel": {
         "type": "object",

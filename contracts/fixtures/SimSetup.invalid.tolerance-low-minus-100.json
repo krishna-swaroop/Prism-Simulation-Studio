@@ -1,0 +1,53 @@
+{
+ "schema": "prism.sim.setup",
+ "version": "a0",
+ "name": "invalid tolerance",
+ "bundle": {
+  "board_id": "main"
+ },
+ "materials": {
+  "slices": {}
+ },
+ "components": {
+  "main:C4": {
+   "source": "override",
+   "model": {
+    "kind": "capacitor",
+    "ac": {
+     "kind": "rlc",
+     "capacitance_f": 1e-07,
+     "esr_ohm": 0.01,
+     "esl_h": 4e-10
+    },
+    "tolerance": {
+     "capacitance": {
+      "low_pct": -100.0,
+      "high_pct": 10.0
+     }
+    }
+   }
+  }
+ },
+ "rails": [],
+ "terminals": [],
+ "sources": [],
+ "loads": [],
+ "converters": [],
+ "probes": [],
+ "analyses": [
+  {
+   "id": "z",
+   "kind": "pi-ac",
+   "rails": [
+    "3v3"
+   ],
+   "loads": [
+    {
+     "id": "mcu",
+     "part": "U1",
+     "rail": "3v3"
+    }
+   ]
+  }
+ ]
+}

@@ -32,6 +32,8 @@ pub struct PiAcSettings {
     pub peak_prominence_db: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redundant_db: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerances: Option<bool>,
 }
 
 /// [`PiAcSettings`] with the contract's defaults filled in.
@@ -44,6 +46,7 @@ pub struct PiAcResolved {
     pub board_temperature_c: f64,
     pub peak_prominence_db: f64,
     pub redundant_db: f64,
+    pub tolerances: bool,
 }
 
 impl PiAcSettings {
@@ -61,6 +64,7 @@ impl PiAcSettings {
             ),
             peak_prominence_db: d.fill("/peak_prominence_db", &mut self.peak_prominence_db, 3.0),
             redundant_db: d.fill("/redundant_db", &mut self.redundant_db, 0.5),
+            tolerances: self.tolerances.unwrap_or(false),
         }
     }
 }
@@ -125,11 +129,27 @@ pub struct PiAcAnalysis {
     pub settings: Option<PiAcSettings>,
 }
 
-/// `FieldRequest` (a job's `field`).
+/// `FieldDrive`: one simultaneous current drive.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-pub struct FieldRequest {
-    pub f_hz: f64,
+pub struct FieldDrive {
     pub drive: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amplitude_a: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_deg: Option<f64>,
+}
+
+/// `FieldRequest` (a job's `field`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct FieldRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub f_hz: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequencies_hz: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drives: Option<Vec<FieldDrive>>,
 }
 
 /// `PiExtraction`.
@@ -238,6 +258,15 @@ pub struct PiFinding {
     pub fixes: Vec<PiFix>,
 }
 
+/// `PiFieldDrive`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct PiFieldDrive {
+    pub drive: String,
+    pub port: String,
+    pub amplitude_a: f64,
+    pub phase_deg: f64,
+}
+
 /// `PiFieldPort`.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct PiFieldPort {
@@ -246,6 +275,19 @@ pub struct PiFieldPort {
     pub v_im: f64,
     pub i_re: f64,
     pub i_im: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v_bound_abs: Option<f64>,
+}
+
+/// `PiFieldMap`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct PiFieldMap {
+    pub f_hz: f64,
+    pub source: String,
+    pub max_v_abs: f64,
+    pub max_v_bound_abs: f64,
+    pub artifacts: Vec<String>,
+    pub ports: Vec<PiFieldPort>,
 }
 
 /// `PiField`.
@@ -254,6 +296,10 @@ pub struct PiField {
     pub f_hz: f64,
     pub drive: String,
     pub ports: Vec<PiFieldPort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drives: Option<Vec<PiFieldDrive>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maps: Option<Vec<PiFieldMap>>,
 }
 
 /// `PiNetworkPort`; `role` is a `PiPortRole`.
@@ -279,6 +325,47 @@ pub struct PiNetworkFile {
     pub asymmetry: f64,
 }
 
+/// `ToleranceCornerParam`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct ToleranceCornerParam {
+    pub part: String,
+    pub parameter: String,
+    pub end: String,
+    pub pct: f64,
+}
+
+/// `ToleranceDriver`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct ToleranceDriver {
+    pub part: String,
+    pub margin_impact: f64,
+    pub unit: String,
+}
+
+/// `PiLoadTolerance`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct PiLoadTolerance {
+    pub load: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nominal_margin_db: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worst_margin_db: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worst_f_hz: Option<f64>,
+    pub worst_z_ohm: f64,
+    pub verdict: String,
+    pub drivers: Vec<ToleranceDriver>,
+    pub corner: Vec<ToleranceCornerParam>,
+}
+
+/// `PiToleranceSummary`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct PiToleranceSummary {
+    pub loads: Vec<PiLoadTolerance>,
+    pub unvaried_parts: Vec<String>,
+    pub evaluations: u32,
+}
+
 /// `PiAcSummary`.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct PiAcSummary {
@@ -295,4 +382,6 @@ pub struct PiAcSummary {
     pub field: Option<PiField>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<PiNetworkFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerances: Option<PiToleranceSummary>,
 }

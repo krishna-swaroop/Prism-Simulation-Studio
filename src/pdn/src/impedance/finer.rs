@@ -63,8 +63,31 @@ impl Extraction {
     /// their frequency, wherever the board is smooth between the solved ones.
     #[must_use]
     pub fn finer(&self, step: f64) -> Self {
+        self.finer_with_gaps(step).0
+    }
+
+    /// Like [`Self::finer`], and also returns merged `[f_lo, f_hi]` frequency
+    /// intervals where `step` asked for intermediate points that were not added
+    /// because the bare board was not smooth (or had fewer than six points).
+    #[must_use]
+    pub fn finer_with_gaps(&self, step: f64) -> (Self, Vec<[f64; 2]>) {
+        let mut gaps: Vec<[f64; 2]> = Vec::new();
+        let mut push_gap = |lo: f64, hi: f64| {
+            if let Some(last) = gaps.last_mut()
+                && last[1] == lo
+            {
+                last[1] = hi;
+            } else {
+                gaps.push([lo, hi]);
+            }
+        };
         if self.freqs.len() < 6 {
-            return self.clone();
+            for w in self.freqs.windows(2) {
+                if ((w[1] / w[0]).ln() / step).ceil() > 1.0 {
+                    push_gap(w[0], w[1]);
+                }
+            }
+            return (self.clone(), gaps);
         }
         let mut out = Self {
             names: self.names.clone(),
@@ -74,11 +97,15 @@ impl Extraction {
         for (k, (&f, z)) in self.freqs.iter().zip(&self.z).enumerate() {
             out.freqs.push(f);
             out.z.push(z.clone());
-            let Some(next) = self.freqs.get(k + 1) else {
+            let Some(&next) = self.freqs.get(k + 1) else {
                 continue;
             };
             let parts = ((next / f).ln() / step).ceil();
-            if parts <= 1.0 || !self.smooth(k) {
+            if parts <= 1.0 {
+                continue;
+            }
+            if !self.smooth(k) {
+                push_gap(f, next);
                 continue;
             }
             for part in 1..parts as usize {
@@ -87,7 +114,7 @@ impl Extraction {
                 out.z.push(self.between(k, 6, at));
             }
         }
-        out
+        (out, gaps)
     }
 }
 
@@ -130,7 +157,8 @@ mod tests {
     #[test]
     fn a_fitted_peak_between_two_points_is_found() {
         let x = sweep(100, None);
-        let fine = x.finer(0.01);
+        let (fine, gaps) = x.finer_with_gaps(0.01);
+        assert!(gaps.is_empty(), "{gaps:?}");
         assert!(fine.freqs.windows(2).all(|w| w[1] / w[0] < 1.0101));
         for (&f, z) in fine.freqs.iter().zip(&fine.z) {
             let (a, b) = (fitted(z, f), fitted(&board(f, None), f));
@@ -149,9 +177,13 @@ mod tests {
     #[test]
     fn nothing_is_added_beside_a_plane_resonance() {
         let at = 3e7;
-        let fine = sweep(100, Some(at)).finer(0.01);
+        let (fine, gaps) = sweep(100, Some(at)).finer_with_gaps(0.01);
         let beside = fine.freqs.iter().filter(|&&f| (f / at).ln().abs() < 0.1);
         assert!(beside.count() <= 3);
         assert!(fine.freqs.len() > 500);
+        assert!(
+            gaps.iter().any(|&[lo, hi]| lo <= at && hi >= at),
+            "expected unrefined gap around {at:e}, got {gaps:?}"
+        );
     }
 }

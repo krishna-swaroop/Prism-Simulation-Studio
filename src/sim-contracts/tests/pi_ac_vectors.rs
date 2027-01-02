@@ -69,7 +69,9 @@ fn pi_ac_results_and_the_field_job_round_trip() {
     for name in [
         "SimResult.valid.pi-ac.json",
         "SimResult.valid.pi-ac-field.json",
+        "SimResult.valid.pi-ac-field-multi.json",
         "SimResult.valid.pi-ac-network.json",
+        "SimResult.valid.pi-ac-tolerances.json",
     ] {
         let r: SimResult = round_trip(name);
         assert!(
@@ -77,8 +79,17 @@ fn pi_ac_results_and_the_field_job_round_trip() {
             "{name}"
         );
     }
+    let tol_setup: SimSetup = round_trip("SimSetup.valid.pi-tolerances.json");
+    assert_eq!(tol_setup.analyses.len(), 2);
+    let tol_droop: SimResult = round_trip("SimResult.valid.pdn-transient-tolerances.json");
+    assert!(matches!(
+        tol_droop.summary,
+        Some(AnalysisSummary::PdnTransient(s)) if s.tolerances.is_some()
+    ));
     let j: SimJob = round_trip("SimJob.valid.field.json");
-    assert_eq!(j.field.map(|f| f.drive), Some("mcu".to_owned()));
+    assert_eq!(j.field.and_then(|f| f.drive), Some("mcu".to_owned()));
+    let jm: SimJob = round_trip("SimJob.valid.field-multi.json");
+    assert_eq!(jm.field.and_then(|f| f.drives).map(|d| d.len()), Some(2));
 }
 
 #[test]

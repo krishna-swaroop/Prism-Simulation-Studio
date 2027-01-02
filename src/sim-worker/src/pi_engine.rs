@@ -348,28 +348,8 @@ pub fn run(
         )
     };
     progress.stage("extract");
-    // one board model: the bare board and the parts without derating are
-    // variants of the loaded run, solved at each frequency on its matrix
-    let derates = pl.s.derate && models.iter().flatten().any(Part::derates);
-    let mut setup = stamped(staged, &pl, &models, &freqs, pl.s.derate);
-    let fitted = !setup.tables.is_empty();
-    if fitted {
-        let of = |name: &str, tables| Variant {
-            name: name.to_owned(),
-            components: Vec::new(),
-            tables,
-        };
-        setup.variants.push(of(BARE, Vec::new()));
-        if derates {
-            let nominal = stamped(staged, &pl, &models, &freqs, false);
-            setup.variants.push(of(NOMINAL, nominal.tables));
-        }
-    }
+    let (setup, fitted, derates) = build_stamped_setup(staged, &pl, &models, &freqs);
     let loaded = extract(&setup, progress)?;
-    // a field job follows its check, whose extraction is in the cache
-    if let Some(req) = &staged.job.field {
-        return crate::pi_field::run(staged, (&pl, &loaded, &models), req, progress);
-    }
     let variant = |name: &str| {
         loaded
             .variant(name)
@@ -381,6 +361,10 @@ pub fn run(
     } else {
         loaded.variant_free()
     };
+    // a field job follows its check, whose extraction is in the cache
+    if let Some(req) = &staged.job.field {
+        return crate::pi_field::run(staged, (&pl, &loaded, &bare, &models), req, progress);
+    }
     let nominal = (fitted && derates).then(|| variant(NOMINAL)).transpose()?;
     progress.stage("evaluate");
     let mut out = judge(staged, &pl, (&loaded, &bare, nominal.as_ref()), &models)?;
@@ -388,7 +372,58 @@ pub fn run(
         let run = (&loaded, models.as_slice());
         crate::pi_export::add(staged, &pl, &wanted, run, (&mut out, progress))?;
     }
+    if pl.s.tolerances {
+        append_tolerances(staged, &pl, &models, &mut out, progress)?;
+    }
     Ok(out)
+}
+
+/// Builds the stamped board setup with its bare and (when applicable) nominal
+/// variants on the same board model.
+fn build_stamped_setup(
+    staged: &Staged,
+    pl: &Plan,
+    models: &[Option<Part>],
+    freqs: &[f64],
+) -> (Setup, bool, bool) {
+    let derates = pl.s.derate && models.iter().flatten().any(Part::derates);
+    let mut setup = stamped(staged, pl, models, freqs, pl.s.derate);
+    let fitted = !setup.tables.is_empty();
+    if fitted {
+        let of = |name: &str, tables| Variant {
+            name: name.to_owned(),
+            components: Vec::new(),
+            tables,
+        };
+        setup.variants.push(of(BARE, Vec::new()));
+        if derates {
+            let nominal = stamped(staged, pl, models, freqs, false);
+            setup.variants.push(of(NOMINAL, nominal.tables));
+        }
+    }
+    (setup, fitted, derates)
+}
+
+/// Computes worst-case part tolerances on the bare every-site extraction
+/// (`pi_network::solve`, sim-adr-0024) and appends them to the normal check's
+/// result without altering its curves, margins, findings, or exported network.
+fn append_tolerances(
+    staged: &Staged,
+    pl: &Plan,
+    models: &[Option<Part>],
+    produced: &mut Produced,
+    progress: &mut Progress,
+) -> Result<(), Failure> {
+    let ex = crate::pi_network::solve(staged, pl, progress)?;
+    progress.stage("tolerances");
+    let (tol_summary, tol_fields, tol_findings) =
+        crate::pi_tolerance::run_pi_ac(staged, pl, &ex, models)?;
+    produced.fields.extend(tol_fields);
+    if let sim_contracts::AnalysisSummary::PiAc(ref mut s) = produced.summary {
+        s.findings.extend(tol_findings);
+        s.tolerances = Some(tol_summary);
+    }
+    Ok(())
 }
 
 /// The check's variant without parts, and with them not derated.
@@ -503,7 +538,7 @@ fn unstable(
 
 /// The observed ports: every load, then the probes the extraction holds,
 /// as `(name, port)`.
-fn observed(pl: &Plan, x: &Extraction) -> Result<Vec<(String, usize)>, Failure> {
+pub(crate) fn observed(pl: &Plan, x: &Extraction) -> Result<Vec<(String, usize)>, Failure> {
     let mut out =
         pl.a.loads
             .iter()
@@ -569,8 +604,50 @@ fn judge(
     let bare = on(bare_ex, &[])?.1;
     let nominal = nominal_ex.map(|x| on(x, &sites));
     let nominal = nominal.transpose()?.map(|x| x.1);
-    // the other parts are in the runs
-    let site_names: Vec<String> = Vec::new();
+    let extra = unstable(pl, models, &ex.x, &sites);
+    judge_evals(
+        staged,
+        pl,
+        ex,
+        models,
+        JudgedInput {
+            obs: &obs,
+            loaded: &loaded,
+            bare: &bare,
+            nominal: nominal.as_ref(),
+            site_names: &[],
+            vrm_site: None,
+            extra_findings: &extra,
+        },
+    )
+}
+
+struct JudgedInput<'a> {
+    obs: &'a [(String, usize)],
+    loaded: &'a Evaluation,
+    bare: &'a Evaluation,
+    nominal: Option<&'a Evaluation>,
+    site_names: &'a [String],
+    vrm_site: Option<usize>,
+    extra_findings: &'a [findings::Finding],
+}
+
+fn judge_evals(
+    staged: &Staged,
+    pl: &Plan,
+    ex: &Extracted,
+    models: &[Option<Part>],
+    input: JudgedInput<'_>,
+) -> Result<Produced, Failure> {
+    let JudgedInput {
+        obs,
+        loaded,
+        bare,
+        nominal,
+        site_names,
+        vrm_site,
+        extra_findings,
+    } = input;
     let loads: Vec<Load> =
         pl.a.loads
             .iter()
@@ -593,9 +670,9 @@ fn judge(
     let band = [pl.s.f_min_hz, pl.s.f_max_hz];
     let check = Check {
         loads: &loads,
-        sites: &site_names,
-        vrm_site: None,
-        loaded: &loaded,
+        sites: site_names,
+        vrm_site,
+        loaded,
         band,
         validity_hz: ex.validity_hz,
         unheld_hz: pl.judged_from(models),
@@ -610,23 +687,23 @@ fn judge(
             .enumerate()
             .map(|(k, l)| (l.id.as_str(), k, l.rail.as_str()))
             .collect();
-    found.extend(findings::isolated_ports(&bare, &rail_loads));
+    found.extend(findings::isolated_ports(bare, &rail_loads));
     found.extend(pl.unregulated(models).into_iter().map(|part| {
         let warn = findings::Severity::Warn;
         let mut f = findings::Finding::new("impedance", "unmodelled_regulator", warn);
         f.objects = vec![part];
         f
     }));
-    found.extend(unstable(pl, models, &ex.x, &sites));
+    found.extend(extra_findings.iter().cloned());
     if !pl.senses.ignored.is_empty() {
         let warn = findings::Severity::Warn;
         let mut f = findings::Finding::new("impedance", "sense_ignored", warn);
         f.objects.clone_from(&pl.senses.ignored);
         found.push(f);
     }
-    let modes = pdn::impedance::modes::modes(&bare, pl.s.peak_prominence_db);
+    let modes = pdn::impedance::modes::modes(bare, pl.s.peak_prominence_db);
     let couplings =
-        pdn::impedance::modes::couplings(&loaded, [band[0], band[1].min(ex.validity_hz)]);
+        pdn::impedance::modes::couplings(loaded, [band[0], band[1].min(ex.validity_hz)]);
     let names: Vec<String> = obs.iter().map(|o| o.0.clone()).collect();
     let load_idx: Vec<usize> = (0..pl.a.loads.len()).collect();
     found.extend(findings::plane_noise(&modes, &couplings, &names, &load_idx));
@@ -635,13 +712,13 @@ fn judge(
         ex,
         names: &names,
         loads: &loads,
-        site_names: &site_names,
+        site_names,
         models,
         setup: &staged.setup,
     };
     Ok(crate::pi_summary::output(
         &ctx,
-        (&loaded, &bare, nominal.as_ref()),
+        (loaded, bare, nominal),
         (&modes, &couplings, found),
     ))
 }

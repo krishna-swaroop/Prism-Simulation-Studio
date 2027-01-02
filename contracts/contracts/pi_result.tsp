@@ -100,7 +100,7 @@ model PiFix {
 model PiFinding {
   @doc("impedance or plane_noise.")
   check: string;
-  @doc("over_target, anti_resonance, vrm_peak, redundant_part, above_validity, unmodelled_part, unmodelled_regulator, regulator_oscillates, sense_ignored, mode_at_load, coupling.")
+  @doc("over_target, anti_resonance, vrm_peak, redundant_part, above_validity, unmodelled_part, unmodelled_regulator, regulator_oscillates, sense_ignored, mode_at_load, coupling, tolerance_over_target, tolerance_coarse_grid, no_part_tolerance.")
   kind: string;
   severity: PiSeverity;
   load?: string;
@@ -113,19 +113,58 @@ model PiFinding {
   fixes: PiFix[];
 }
 
-model PiFieldPort {
+@doc("A resolved current drive applied to a plane-noise map.")
+model PiFieldDrive {
+  drive: string;
   port: string;
-  v_re: float64;
-  v_im: float64;
-  i_re: float64;
-  i_im: float64;
+  @minValueExclusive(0) amplitude_a: float64;
+  phase_deg: float64;
 }
 
-@doc("A field job's ports: voltages at the pins per ampere at the drive, and currents.")
+model PiFieldPort {
+  port: string;
+  @doc("Coherent (phased) port voltage, V.")
+  v_re: float64;
+  v_im: float64;
+  @doc("Coherent (phased) port current, A.")
+  i_re: float64;
+  i_im: float64;
+  @doc("Unknown-phase upper bound on |V| (sum of single-drive |V|), V.")
+  v_bound_abs?: float64;
+}
+
+union PiFieldFrequencySource {
+  "requested",
+  "impedance_peak",
+  "cavity_mode",
+  "max_impedance",
+}
+
+@doc("""
+  One frequency of a plane-noise map. `ports` and mesh-pack frames `v_abs` and
+  `v_phase_deg` give the coherent (phased / in-phase) superposition; `v_bound_abs`
+  and `max_v_bound_abs` give the unknown-phase upper bound (sum of single-drive
+  magnitudes).
+  """)
+model PiFieldMap {
+  @minValueExclusive(0) f_hz: float64;
+  source: PiFieldFrequencySource;
+  @doc("Peak coherent (phased) plane voltage magnitude across all rail slices, V.")
+  max_v_abs: float64;
+  @doc("Peak unknown-phase upper bound (sum of single-drive magnitudes) across all rail slices, V.")
+  max_v_bound_abs: float64;
+  @doc("Workspace-relative paths of the mesh-pack artifacts for this frequency.")
+  artifacts: string[];
+  ports: PiFieldPort[];
+}
+
+@doc("A field job's plane noise maps. Legacy single-frequency jobs read f_hz, drive and ports; multi-frequency or multi-drive jobs also populate drives and maps.")
 model PiField {
   @minValueExclusive(0) f_hz: float64;
   drive: string;
   ports: PiFieldPort[];
+  drives?: PiFieldDrive[];
+  maps?: PiFieldMap[];
 }
 
 union PiPortRole {
@@ -166,10 +205,55 @@ model PiNetworkFile {
   asymmetry: float64;
 }
 
+@doc("A part parameter held at one end of its tolerance in a worst-case corner.")
+model ToleranceCornerParam {
+  @doc("Part reference designator or converter id.")
+  part: string;
+  @doc("Parameter name: capacitance, esr, esl, resistance, inductance, impedance, output_inductance or control_bandwidth.")
+  parameter: string;
+  @doc("Which end of the tolerance: low or high.")
+  end: "low" | "high";
+  @doc("Deviation applied, percent (e.g. -20 or 10).")
+  pct: float64;
+}
+
+@doc("One part's share in the worst-case loss.")
+model ToleranceDriver {
+  part: string;
+  @doc("How much the worst margin (or peak swing when unjudged) improves when this part alone returns to nominal.")
+  margin_impact: float64;
+  @doc("Unit of margin_impact: dB, ohm or V.")
+  unit: string;
+}
+
+@doc("Worst-case impedance over part tolerances for one load.")
+model PiLoadTolerance {
+  load: Slug;
+  nominal_margin_db?: float64;
+  worst_margin_db?: float64;
+  worst_f_hz?: float64;
+  worst_z_ohm: float64;
+  verdict: PiVerdict;
+  @doc("Parts that moved the worst margin most, largest impact first.")
+  drivers: ToleranceDriver[];
+  @doc("The corner that produced the worst margin.")
+  corner: ToleranceCornerParam[];
+}
+
+@doc("Worst-case impedance summary over stated part tolerances.")
+model PiToleranceSummary {
+  loads: PiLoadTolerance[];
+  @doc("Modelled parts on the rails that had no stated tolerance and stayed nominal.")
+  unvaried_parts: string[];
+  @doc("Corner evaluations the search performed.")
+  @minValue(0) evaluations: int32;
+}
+
 @doc("""
   pi-ac result. Curves are series fields: z-<load> (with parts), z-<load>-bare,
-  z-<load>-nominal (parts without derating, when any part derates) and
-  zt-<a>-<b> (transfer between observed ports).
+  z-<load>-nominal (parts without derating, when any part derates),
+  z-<load>-worst (worst-case tolerance corner, when settings.tolerances is true)
+  and zt-<a>-<b> (transfer between observed ports).
   """)
 model PiAcSummary {
   kind: "pi-ac";
@@ -184,6 +268,8 @@ model PiAcSummary {
   field?: PiField;
   @doc("Present when the analysis asks for its network.")
   network?: PiNetworkFile;
+  @doc("Present when settings.tolerances is true.")
+  tolerances?: PiToleranceSummary;
 }
 
 @doc("A change and the outcome predicted for it, exact when the stored solve covers it, else a first-order estimate.")
@@ -381,6 +467,29 @@ model DroopConverter {
   phase_margin_deg?: float64;
 }
 
+@doc("Worst-case droop over part tolerances (combined with the worst load pattern) for one load.")
+model DroopLoadTolerance {
+  load: Slug;
+  nominal_margin_v?: float64;
+  worst_case: DroopExtreme;
+  verdict: PiVerdict;
+  @doc("Parts that moved the worst margin (or peak swing when unjudged) most, largest impact first.")
+  drivers: ToleranceDriver[];
+  @doc("The corner that produced the worst droop.")
+  corner: ToleranceCornerParam[];
+}
+
+@doc("Worst-case droop summary over stated part tolerances.")
+model DroopToleranceSummary {
+  loads: DroopLoadTolerance[];
+  @doc("Modelled parts on the rails that had no stated tolerance and stayed nominal.")
+  unvaried_parts: string[];
+  @doc("Corner evaluations the search performed.")
+  @minValue(0) evaluations: int32;
+  @doc("Evaluated tolerance corners whose rational fit failed and were skipped; omitted when zero.")
+  @minValue(1) unfitted_corners?: int32;
+}
+
 @doc("""
   pdn-transient result. Waveforms are series fields: v-<load> and i-<load> for
   the step, with -release after them for the loads falling back and -worst for
@@ -396,6 +505,8 @@ model PdnTransientSummary {
   capacitors: CapacitorRipple[];
   fit: DroopFit;
   findings: Finding[];
+  @doc("Present when settings.tolerances is true.")
+  tolerances?: DroopToleranceSummary;
 }
 
 model EnergyBalance {

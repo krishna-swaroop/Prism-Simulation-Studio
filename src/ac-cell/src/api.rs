@@ -250,3 +250,18 @@ pub fn field(
 ) -> Result<crate::field::FieldOutcome, RunError> {
     crate::pipeline::field(setup, bundle, spec, (opts, obs))
 }
+
+/// Plane noise maps at one or more frequencies with one or more simultaneous
+/// drives, building the board model once.
+///
+/// # Errors
+/// A [`RunError`] naming the stage that failed (or was cancelled).
+pub fn field_maps(
+    bundle: &[u8],
+    setup: &Setup,
+    specs: &[crate::field::FieldPointSpec],
+    opts: &Options,
+    obs: &dyn Observer,
+) -> Result<Vec<crate::field::FieldMapOutcome>, RunError> {
+    crate::pipeline::field_maps(setup, bundle, specs, (opts, obs))
+}

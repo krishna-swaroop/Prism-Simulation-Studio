@@ -61,3 +61,11 @@ name = "Network Export"
 description = "The Touchstone file of a check, read without the engine: the bare board with the parts put on is the check's own curve, and a check that does not ask is unchanged"
 concerns = ["behavior"]
 test_case_type = "integration"
+
+[[subtests]]
+id = "L2_007"
+file = "test_L2_007_tolerances_and_noise.py"
+name = "Part Tolerances And Plane Noise"
+description = "Worst-case part tolerances preserve normal pi-ac, fitted network export, and droop answers; multi-drive multi-frequency plane noise maps report coherent and unknown-phase bounds"
+concerns = ["behavior"]
+test_case_type = "integration"

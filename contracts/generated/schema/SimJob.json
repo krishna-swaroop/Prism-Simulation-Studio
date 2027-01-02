@@ -37,7 +37,7 @@
         },
         "field": {
             "$ref": "#/$defs/FieldRequest",
-            "description": "A pi-ac job that writes the plane voltage at one frequency instead of the sweep's results."
+            "description": "A pi-ac job that writes plane noise maps for one or more drives and frequencies instead of the sweep's results."
         }
     },
     "required": [
@@ -121,25 +121,64 @@
             "properties": {
                 "f_hz": {
                     "type": "number",
-                    "exclusiveMinimum": 0
+                    "exclusiveMinimum": 0,
+                    "description": "Single frequency, Hz. Omit with `frequencies_hz` to choose from modes and peaks."
+                },
+                "frequencies_hz": {
+                    "type": "array",
+                    "items": {
+                        "type": "number"
+                    },
+                    "minItems": 1,
+                    "description": "Chosen frequencies, Hz."
                 },
                 "drive": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "Single drive (load id or part) at 1 A, 0 deg."
+                },
+                "drives": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/FieldDrive"
+                    },
+                    "minItems": 1,
+                    "description": "Simultaneous drives, each with amplitude and phase."
                 }
             },
-            "required": [
-                "f_hz",
-                "drive"
-            ],
             "unevaluatedProperties": {
                 "not": {}
             },
-            "description": "The plane voltage at one frequency: `drive` (a load id or a part) driven with 1 A, the parts ended in their models."
+            "description": "Plane noise maps across the rail layers: one or more simultaneous drives, at\none or more frequencies. Give `drive` (1 A, 0 deg) or `drives` (at least one).\nGive `f_hz`, `frequencies_hz`, or omit both to choose default frequencies from\nthe check's cavity modes and impedance peaks. Non-driven modelled parts are\nended in their models; driven ports are excited as ideal current sources\nwithout their own shunt model."
         },
         "Sha256": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
             "description": "Lowercase hex SHA-256 digest."
+        },
+        "FieldDrive": {
+            "type": "object",
+            "properties": {
+                "drive": {
+                    "type": "string",
+                    "description": "A load id of the pi-ac analysis, or a part reference designator."
+                },
+                "amplitude_a": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Current amplitude, A. Default 1."
+                },
+                "phase_deg": {
+                    "type": "number",
+                    "description": "Phase, degrees. Default 0 (in phase)."
+                }
+            },
+            "required": [
+                "drive"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One current drive for a plane-noise field job: a load id or a part, with amplitude (A) and phase (degrees)."
         }
     }
 }

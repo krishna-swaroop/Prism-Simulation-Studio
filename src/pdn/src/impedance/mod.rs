@@ -16,5 +16,6 @@ mod finer;
 pub mod modes;
 pub mod peaks;
 pub mod target;
+pub mod tolerance;
 
 pub use sim_numerics::Complex64;

@@ -31,7 +31,18 @@ pub(crate) struct Ctl<'a> {
     pub(crate) warnings: RefCell<Vec<String>>,
 }
 
-impl Ctl<'_> {
+impl<'a> Ctl<'a> {
+    #[cfg(test)]
+    pub(crate) fn for_test(obs: &'a dyn Observer) -> Self {
+        Self {
+            obs,
+            threads: 2,
+            budget: crate::api::default_memory_budget(),
+            stage: Cell::new(Stage::Board),
+            warnings: RefCell::new(Vec::new()),
+        }
+    }
+
     /// Starts `stage`, unless the host cancelled the run.
     pub(crate) fn begin(&self, stage: Stage) -> Result<(), String> {
         self.stage.set(stage);
@@ -96,6 +107,32 @@ pub(crate) fn field(
     spec: &crate::field::FieldSpec,
     (opts, obs): (&Options, &dyn Observer),
 ) -> Result<crate::field::FieldOutcome, RunError> {
+    let point = crate::field::FieldPointSpec::from(spec);
+    let mut maps = field_maps(setup, bytes, &[point], (opts, obs))?;
+    let m = maps.pop().ok_or_else(|| RunError {
+        stage: Stage::Output,
+        cancelled: false,
+        message: "field: no output map".into(),
+    })?;
+    Ok(crate::field::FieldOutcome {
+        ports: m.ports,
+        from_field: m.from_field,
+        nodal: m.nodal,
+        packs: m.packs,
+    })
+}
+
+/// Plane noise maps at one or more frequencies with one or more simultaneous
+/// drives, reusing one board model build.
+///
+/// # Errors
+/// A [`RunError`] naming the stage that failed (or was cancelled).
+pub(crate) fn field_maps(
+    setup: &Setup,
+    bytes: &[u8],
+    specs: &[crate::field::FieldPointSpec],
+    (opts, obs): (&Options, &dyn Observer),
+) -> Result<Vec<crate::field::FieldMapOutcome>, RunError> {
     with_run(opts, obs, &|ctl| {
         if !(setup.components.is_empty() && setup.tables.is_empty()) {
             return Err("field: parts are given as terminations, not components or tables".into());
@@ -104,7 +141,7 @@ pub(crate) fn field(
         let bundle = EngineBundle::open(bytes).map_err(|e| e.to_string())?;
         let board = Board::of(&bundle)?;
         let built = build(setup, &board, ctl)?;
-        crate::field_run::finish(setup, bytes, built, (spec, ctl))
+        crate::field_run::finish_maps(setup, bytes, built, (specs, ctl))
     })
 }
 
@@ -139,7 +176,7 @@ fn with_run<T>(
 
 /// The board model, copper, cells, ports at the
 /// pads and the parts.
-fn build(setup: &Setup, board: &Board<'_>, ctl: &Ctl<'_>) -> Result<Built, String> {
+pub(crate) fn build(setup: &Setup, board: &Board<'_>, ctl: &Ctl<'_>) -> Result<Built, String> {
     let m = crate::stages::model(setup, board)?;
     ctl.begin(Stage::Layout)?;
     let (layers, stacks, mut barrels): Layout =

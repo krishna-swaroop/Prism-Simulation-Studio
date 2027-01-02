@@ -7,6 +7,7 @@
 mod converters;
 mod drawn;
 mod limits;
+mod tolerance;
 
 use crate::Produced;
 use crate::output::Failure;
@@ -47,12 +48,14 @@ const HELD_BACK: f64 = 1.1;
 const SMALL_SHARE: f64 = 0.01;
 
 /// The analysis' settings with the contract's defaults.
+#[derive(Clone)]
 struct Settings {
     /// Tried in turn until one fits.
     fits: Vec<FitOptions>,
     max_points: usize,
     t_stop: Option<f64>,
     worst_case: bool,
+    tolerances: bool,
 }
 
 fn settings(s: &mut PdnTransientSettings, d: &mut Defaults) -> Settings {
@@ -71,6 +74,7 @@ fn settings(s: &mut PdnTransientSettings, d: &mut Defaults) -> Settings {
         max_points: d.fill("/max_points", &mut s.max_points, 2000) as usize,
         t_stop: s.t_stop_s,
         worst_case: d.fill("/worst_case", &mut s.worst_case, true),
+        tolerances: s.tolerances.unwrap_or(false),
     }
 }
 
@@ -796,7 +800,8 @@ pub fn run(
     }
     progress.stage("evaluate");
     let fitted = net.fitted(staged);
-    let ports = Ports::new(net.load_ports()?, &fitted);
+    let load_ports = net.load_ports()?;
+    let ports = Ports::new(load_ports.clone(), &fitted);
     let sites: Vec<Site> = fitted.iter().map(|f| f.site.clone()).collect();
     let e =
         evaluate(&net.ex.x, &ports.at, &sites).map_err(|e| Failure::new("evaluate-failed", e))?;
@@ -804,7 +809,8 @@ pub fn run(
     let mut given = a.settings.take().unwrap_or_default();
     let settings = settings(&mut given, &mut defaults);
     let converters = ports.judged(&staged.setup, (&e, &fitted))?;
-    let fit = Fit::new(&ports, &e, top_hz(&drawn, &net), &settings.fits)?;
+    let top = top_hz(&drawn, &net);
+    let fit = Fit::new(&ports, &e, top, &settings.fits)?;
     defaults.fill("/fit_tolerance", &mut given.fit_tolerance, fit.tolerance);
     let capacitors = ripples(
         staged,
@@ -831,6 +837,20 @@ pub fn run(
     }
     findings.extend(capacitors.iter().filter_map(ripple_finding));
     findings.extend(gaps(staged, &net, &run.fit.report));
+    let tolerances = if run.settings.tolerances {
+        progress.stage("tolerances");
+        let (tol_sum, tol_findings) = tolerance::run(
+            staged,
+            &net,
+            &fitted,
+            (&load_ports, &e, &out),
+            (&run.drawn, top, &run.settings),
+        )?;
+        findings.extend(tol_findings);
+        Some(tol_sum)
+    } else {
+        None
+    };
     Ok(Produced {
         summary: AnalysisSummary::PdnTransient(PdnTransientSummary {
             kind: "pdn-transient".into(),
@@ -840,6 +860,7 @@ pub fn run(
             capacitors,
             fit: run.fit.summary(),
             findings,
+            tolerances,
         }),
         realization: Some(AnalysisRealization::PdnTransient(net.ex.realization(
             "pdn-transient",

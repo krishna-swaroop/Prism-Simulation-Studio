@@ -119,6 +119,111 @@ pub fn couplings(e: &Evaluation, band: [f64; 2]) -> Vec<Coupling> {
     out
 }
 
+/// Why a default plane-noise map frequency was selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldFreqSource {
+    ImpedancePeak,
+    CavityMode,
+    MaxImpedance,
+}
+
+impl FieldFreqSource {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ImpedancePeak => "impedance_peak",
+            Self::CavityMode => "cavity_mode",
+            Self::MaxImpedance => "max_impedance",
+        }
+    }
+}
+
+/// Chooses up to `limit` default frequencies for plane-noise maps from the
+/// loaded impedance peaks of `driven_ports` and the bare-board cavity modes,
+/// within `band`, deduplicating within [`MERGE`] (2 %).
+#[must_use]
+pub fn default_field_frequencies(
+    loaded: &Evaluation,
+    bare_modes: &[Mode],
+    driven_ports: &[usize],
+    (band, prominence_db, limit): ([f64; 2], f64, usize),
+) -> Vec<(f64, FieldFreqSource)> {
+    let limit = limit.max(1);
+    let ports: Vec<usize> = if driven_ports.is_empty() {
+        (0..loaded.observed.len()).collect()
+    } else {
+        driven_ports.to_vec()
+    };
+    let peak_cands = peak_candidates(loaded, &ports, band, prominence_db);
+    let mode_cands = mode_candidates(bare_modes, band);
+    let mut chosen = merge_field_candidates(&peak_cands, &mode_cands, limit);
+    if chosen.is_empty()
+        && let Some((f, _)) = max_in_band(loaded, &ports, band)
+    {
+        chosen.push((f, FieldFreqSource::MaxImpedance));
+    }
+    chosen.sort_by(|a, b| a.0.total_cmp(&b.0));
+    chosen
+}
+
+fn peak_candidates(
+    loaded: &Evaluation,
+    ports: &[usize],
+    band: [f64; 2],
+    prominence_db: f64,
+) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = ports
+        .iter()
+        .flat_map(|&p| peaks(&mags(&loaded.curve(p, p)), prominence_db))
+        .filter(|pk| pk.f_hz >= band[0] && pk.f_hz <= band[1])
+        .map(|pk| (pk.f_hz, pk.z_ohm))
+        .collect();
+    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    out
+}
+
+fn mode_candidates(bare_modes: &[Mode], band: [f64; 2]) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = bare_modes
+        .iter()
+        .filter(|m| m.f_hz >= band[0] && m.f_hz <= band[1])
+        .map(|m| (m.f_hz, m.z_ohm))
+        .collect();
+    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    out
+}
+
+fn merge_field_candidates(
+    peak_cands: &[(f64, f64)],
+    mode_cands: &[(f64, f64)],
+    limit: usize,
+) -> Vec<(f64, FieldFreqSource)> {
+    const MERGE: f64 = 0.02;
+    let mut chosen: Vec<(f64, FieldFreqSource)> = Vec::new();
+    let mut add = |cands: &[(f64, f64)], src: FieldFreqSource, cap: usize| {
+        for &(f, _) in cands {
+            if chosen.len() >= cap {
+                break;
+            }
+            if !chosen.iter().any(|&(g, _)| (f / g - 1.0).abs() <= MERGE) {
+                chosen.push((f, src));
+            }
+        }
+    };
+    let peak_quota = (limit * 3).div_ceil(5).min(limit);
+    add(peak_cands, FieldFreqSource::ImpedancePeak, peak_quota);
+    add(mode_cands, FieldFreqSource::CavityMode, limit);
+    add(peak_cands, FieldFreqSource::ImpedancePeak, limit);
+    chosen
+}
+
+fn max_in_band(loaded: &Evaluation, ports: &[usize], band: [f64; 2]) -> Option<(f64, f64)> {
+    ports
+        .iter()
+        .flat_map(|&p| mags(&loaded.curve(p, p)))
+        .filter(|(f, _)| *f >= band[0] && *f <= band[1])
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,5 +268,39 @@ mod tests {
         let c = couplings(&bare, [1e7, 1e9]);
         assert_eq!((c[0].a, c[0].b), (0, 1));
         assert!((c[0].f_hz / 1e8 - 1.0).abs() < 0.02);
+        // Default field frequencies merge overlapping peak & mode at 100 MHz
+        let picked = default_field_frequencies(&bare, &m, &[0], ([1e7, 1e9], 3.0, 5));
+        assert_eq!(picked.len(), 1);
+        assert!((picked[0].0 / 1e8 - 1.0).abs() < 0.02);
+        assert_eq!(picked[0].1, FieldFreqSource::ImpedancePeak);
+    }
+
+    #[test]
+    fn default_field_frequencies_combines_peaks_and_modes_and_handles_flat_curves() {
+        let freqs: Vec<f64> = (0..401)
+            .map(|k| 1e6 * 10f64.powf(k as f64 / 200.0))
+            .collect();
+        // Loaded curve peaks at 10 MHz; bare mode sits at 40 MHz
+        let loaded = evaluate(&tank(&freqs, 1e7, 15.0), &[0, 1], &[]).unwrap();
+        let bare = evaluate(&tank(&freqs, 4e7, 20.0), &[0, 1], &[]).unwrap();
+        let bm = modes(&bare, 3.0);
+        let picked = default_field_frequencies(&loaded, &bm, &[0], ([1e6, 1e8], 3.0, 5));
+        assert_eq!(picked.len(), 2, "{picked:?}");
+        assert!(picked[0].0 < picked[1].0);
+        assert_eq!(picked[0].1, FieldFreqSource::ImpedancePeak);
+        assert_eq!(picked[1].1, FieldFreqSource::CavityMode);
+        // Monotone curve with no interior peaks or modes falls back to MaxImpedance
+        let flat = Extraction {
+            names: vec!["U1".into()],
+            freqs: vec![1e6, 1e7, 1e8],
+            z: vec![
+                vec![Complex64::new(0.01, 0.0)],
+                vec![Complex64::new(0.02, 0.0)],
+                vec![Complex64::new(0.05, 0.0)],
+            ],
+        };
+        let flat_e = evaluate(&flat, &[0], &[]).unwrap();
+        let fb = default_field_frequencies(&flat_e, &[], &[0], ([1e6, 1e8], 3.0, 5));
+        assert_eq!(fb, vec![(1e8, FieldFreqSource::MaxImpedance)]);
     }
 }

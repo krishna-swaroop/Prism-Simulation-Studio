@@ -205,3 +205,131 @@ fn a_field_run_agrees_with_the_sweep_and_reads_back_its_ports() {
     // parts are terminations in a field run, never the setup's own
     assert!(api::field(&bundle(), &parts, &spec, &Options::default(), &()).is_err());
 }
+
+/// Reads `[v_abs, v_phase_deg, v_bound_abs]` for the rail layer from a
+/// compressed mesh pack.
+fn pack_voltages(bytes: &[u8]) -> Result<[Vec<f32>; 3], String> {
+    mesh_pack::check(bytes)?;
+    let raw = mesh_pack::inflate(bytes)?;
+    let len = u32::from_le_bytes(raw[8..12].try_into().map_err(|_| "hdr len")?) as usize;
+    let h: serde_json::Value =
+        serde_json::from_slice(&raw[12..12 + len]).map_err(|e| e.to_string())?;
+    let data = &raw[(12 + len).next_multiple_of(8)..];
+    let count = h["quads"]["count"].as_u64().ok_or("quads.count")? as usize;
+    let read_f32 = |off: usize| -> Vec<f32> {
+        (0..count)
+            .map(|i| {
+                let s = off + 4 * i;
+                f32::from_le_bytes([data[s], data[s + 1], data[s + 2], data[s + 3]])
+            })
+            .collect()
+    };
+    let layer = h["layers"]
+        .as_array()
+        .and_then(|ls| ls.iter().find(|l| l["net_key"] == "VDD"))
+        .ok_or("no VDD layer")?;
+    let field = |name: &str| -> Result<Vec<f32>, String> {
+        let off = layer["element_fields"]
+            .as_array()
+            .and_then(|fs| fs.iter().find(|f| f["name"] == name))
+            .and_then(|f| f["offset"].as_u64())
+            .ok_or_else(|| format!("missing field {name}"))?;
+        Ok(read_f32(off as usize))
+    };
+    Ok([
+        field("v_abs")?,
+        field("v_phase_deg")?,
+        field("v_bound_abs")?,
+    ])
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "the engine is too slow unoptimised: use --release"
+)]
+fn multi_drive_field_maps_obey_superposition_and_phase_bounds() {
+    use ac_cell::field::{Drive, FieldPointSpec};
+    use sim_numerics::Complex64;
+
+    let open: Setup = serde_json::from_str(
+        r#"{"rails": ["VDD"], "reference": "GND", "ports": [{"part": "U1", "rail": "VDD"}, "R1"]}"#,
+    )
+    .unwrap();
+    let freqs = [1e7, 1e8];
+    let i_a = Complex64::from_polar(2.0, 0.0);
+    let i_b = Complex64::from_polar(1.5, std::f64::consts::FRAC_PI_2);
+    let spec_of = |drives: Vec<Drive>| -> Vec<FieldPointSpec> {
+        freqs
+            .iter()
+            .map(|&f_hz| FieldPointSpec {
+                f_hz,
+                drives: drives.clone(),
+                terminations: Vec::new(),
+            })
+            .collect()
+    };
+    let run_one =
+        |drives| api::field_maps(&bundle(), &open, &spec_of(drives), &Options::default(), &());
+    let alone_a = run_one(vec![Drive {
+        port: "U1".into(),
+        current: i_a,
+    }])
+    .unwrap();
+    let alone_b = run_one(vec![Drive {
+        port: "R1".into(),
+        current: i_b,
+    }])
+    .unwrap();
+    let both = run_one(vec![
+        Drive {
+            port: "U1".into(),
+            current: i_a,
+        },
+        Drive {
+            port: "R1".into(),
+            current: i_b,
+        },
+    ])
+    .unwrap();
+    assert_eq!(both.len(), 2);
+    for idx in 0..2 {
+        for p in 0..both[idx].ports.len() {
+            let (v_ab, v_a, v_b) = (
+                both[idx].ports[p].1,
+                alone_a[idx].ports[p].1,
+                alone_b[idx].ports[p].1,
+            );
+            assert!((v_ab - (v_a + v_b)).norm() < 1e-6 * v_ab.norm().max(1e-12));
+            let want_bound = v_a.norm() + v_b.norm();
+            assert!((both[idx].port_bounds[p] - want_bound).abs() < 1e-6 * want_bound.max(1e-12));
+        }
+        for (a, b) in both[idx].from_field.iter().zip(&both[idx].nodal) {
+            assert!((a - b).norm() <= 1e-6 * b.norm().max(1e-12), "{a} {b}");
+        }
+        assert!(both[idx].max_v_bound_abs + 1e-12 >= both[idx].max_v_abs);
+        // Cell-level meshpack superposition: V(A+B) = V(A) + V(B), v_bound_abs = |V(A)| + |V(B)|
+        for ((_, pa), ((_, pb), (_, pab))) in alone_a[idx]
+            .packs
+            .iter()
+            .zip(alone_b[idx].packs.iter().zip(&both[idx].packs))
+        {
+            let Ok([ma, pha, _]) = pack_voltages(pa) else {
+                continue;
+            };
+            let [mb, phb, _] = pack_voltages(pb).unwrap();
+            let [mab, phab, bnd] = pack_voltages(pab).unwrap();
+            for k in 0..mab.len() {
+                if !mab[k].is_finite() {
+                    continue;
+                }
+                let va = Complex64::from_polar(f64::from(ma[k]), f64::from(pha[k]).to_radians());
+                let vb = Complex64::from_polar(f64::from(mb[k]), f64::from(phb[k]).to_radians());
+                let vab = Complex64::from_polar(f64::from(mab[k]), f64::from(phab[k]).to_radians());
+                let scale = (va.norm() + vb.norm()).max(1e-9);
+                assert!((vab - (va + vb)).norm() < 1e-4 * scale);
+                assert!((f64::from(bnd[k]) - (va.norm() + vb.norm())).abs() < 1e-4 * scale);
+            }
+        }
+    }
+}

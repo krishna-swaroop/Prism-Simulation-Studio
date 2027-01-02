@@ -311,6 +311,8 @@ pub struct PdnTransientSettings {
     pub t_stop_s: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worst_case: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerances: Option<bool>,
 }
 
 /// `PdnTransientAnalysis`; `impedance` names a `pi-ac` analysis.
