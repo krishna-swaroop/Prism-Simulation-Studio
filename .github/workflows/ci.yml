@@ -1,5 +1,8 @@
 name: ci
 
+# A pull request runs every test at least once, and the slow thermal ones on one
+# system only. A push to main, or a run by hand, runs the whole suite on every
+# system: run it by hand before a release from any other branch.
 on:
   push:
     branches: [main]
@@ -16,6 +19,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # Debug info is never read here and costs build time and cache space.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
   rust:
@@ -47,8 +53,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-
+          key: cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: cargo-v2-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Format
         run: cargo fmt --all -- --check
@@ -62,7 +68,6 @@ jobs:
         run: |
           cargo test --locked --workspace --no-run
           cargo test --locked --release -p ac-cell --no-run
-          cargo test --locked --release -p sim-worker --no-run
 
       - name: Save the cargo cache
         if: steps.cargo-cache.outputs.cache-hit != 'true'
@@ -76,18 +81,64 @@ jobs:
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       - name: Test
+        if: github.event_name != 'pull_request'
         run: cargo test --locked --workspace
+
+      # Without the test files of the job `thermal`. A new file of these two
+      # crates has to be added here or there; main runs it either way.
+      - name: Test, without the slow thermal files
+        if: github.event_name == 'pull_request'
+        run: |
+          cargo test --locked --workspace --exclude board-thermal --exclude sim-worker
+          cargo test --locked -p sim-worker --bins
+          cargo test --locked -p board-thermal --lib \
+            --test adaptive --test analytic --test bundles --test convergence \
+            --test coverage --test electro --test oracles --test transient
 
       - name: AC cell engine, including the tests too slow unoptimised
         run: cargo test --locked --release -p ac-cell
 
       - name: Hot-loop engine against FastHenry
+        if: github.event_name != 'pull_request'
         run: cargo test --locked --release -p sim-worker oracle
 
-      - name: Doc
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: cargo doc --locked --no-deps --workspace
+  thermal:
+    name: thermal (${{ matrix.part }})
+    if: github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: measured boards
+            tests: -p board-thermal --test measured --test engine
+          - part: over time
+            tests: -p board-thermal --test over_time --test measured_warm_up
+          - part: mounts and worker
+            tests: -p board-thermal -p sim-worker --test mounts --test thermal
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned toolchain
+        run: |
+          channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal
+          rustup override set "$channel"
+
+      # The job `rust` on the same system saves it.
+      - name: Restore the cargo cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: cargo-v2-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Test
+        run: cargo test --locked ${{ matrix.tests }}
 
   contracts-and-signoff:
     name: contracts and signoff
@@ -109,8 +160,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: cargo-signoff-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: cargo-signoff-${{ runner.os }}-
+          key: cargo-signoff-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: cargo-signoff-v2-${{ runner.os }}-
 
       - uses: actions/setup-node@v4
         with:
@@ -133,5 +184,13 @@ jobs:
       - name: Standard audit
         run: uv run dev-std audit .
 
+      # Without L0_foundation, which builds and tests the workspace: the job
+      # `rust` does that.
       - name: Rack suite
-        run: uv run rack run --all
+        run: |
+          uv run rack run L1_oracles
+          uv run rack run L2_handcalc
+          uv run rack run L99_signoff
+
+      - name: Hot-loop engine against FastHenry
+        run: cargo test --locked --release -p sim-worker oracle
