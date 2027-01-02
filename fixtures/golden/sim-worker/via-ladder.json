@@ -1,0 +1,17 @@
+{
+  "jobs": {
+    "dc": {
+      "kind": "dc-drop",
+      "values": {
+        "copper_loss_w": 0.004665527466197043,
+        "max_current_density_a_per_m2": 21260821.25621574,
+        "loads": {
+          "load": {
+            "min_voltage_v": 0.9953334725346576,
+            "max_drop_v": 0.004666527465342352
+          }
+        }
+      }
+    }
+  }
+}

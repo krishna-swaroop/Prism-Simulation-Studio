@@ -114,7 +114,7 @@ jobs:
           - part: over time
             tests: -p board-thermal --test over_time --test measured_warm_up
           - part: mounts and worker
-            tests: -p board-thermal -p sim-worker --test mounts --test thermal
+            tests: -p board-thermal -p sim-worker --test mounts --test thermal --test golden
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
