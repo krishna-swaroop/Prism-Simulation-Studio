@@ -85,8 +85,11 @@ fn plane(layers: &[Layer], (threads, budget): (usize, u64)) -> Result<Option<Reg
             *outer = crate::tidy::simplify(outer, &everywhere, EDGE_TOLERANCE_NM);
         }
     }
-    // each piece grown on its own, in parallel, then all unioned
-    let grown: Region = crate::pool::par_map_items(&lone, threads, &|p| {
+    // each piece grown on its own, bounded to `budget`, then all unioned
+    let grow_verts: usize = lone.iter().flatten().map(Vec::len).max().unwrap_or(1);
+    let grow_each = (grow_verts.max(1) as f64) * LONE_BYTES_PER_VERTEX * 4.0;
+    let grow_workers = ((budget as f64 / grow_each).floor() as usize).clamp(1, threads.max(1));
+    let grown: Region = crate::pool::par_map_items(&lone, grow_workers, &|p| {
         board_model::poly::grow(&vec![p.clone()], EXPANSION_NM, EDGE_TOLERANCE_NM)
     })
     .into_iter()
@@ -95,7 +98,11 @@ fn plane(layers: &[Layer], (threads, budget): (usize, u64)) -> Result<Option<Reg
     .into_iter()
     .flatten()
     .collect();
-    let grown = tree_union(grown.into_iter().map(|p| vec![p]).collect(), threads).map_err(e)?;
+    let total_verts: usize = grown.iter().flatten().map(Vec::len).sum();
+    let union_each = (total_verts.max(1) as f64) * LONE_BYTES_PER_VERTEX;
+    let union_workers = ((budget as f64 / union_each).floor() as usize).clamp(1, threads.max(1));
+    let grown =
+        tree_union(grown.into_iter().map(|p| vec![p]).collect(), union_workers).map_err(e)?;
     Ok((!grown.is_empty()).then_some(grown))
 }
 
@@ -202,7 +209,20 @@ fn lone_pieces(
         return Ok(lone);
     }
     let idx: Vec<usize> = (0..slices.len()).collect();
-    let unions: Vec<SliceUnion<'_>> = crate::pool::par_map_items(&idx, threads, &|&k| {
+    let max_slice_verts = slices
+        .iter()
+        .map(|(_, regs)| {
+            regs.iter()
+                .flat_map(|r| r.iter())
+                .flatten()
+                .map(Vec::len)
+                .sum::<usize>()
+        })
+        .max()
+        .unwrap_or(1);
+    let union_each = (max_slice_verts.max(1) as f64) * LONE_BYTES_PER_VERTEX * 2.0;
+    let union_workers = ((budget as f64 / union_each).floor() as usize).clamp(1, threads.max(1));
+    let unions: Vec<SliceUnion<'_>> = crate::pool::par_map_items(&idx, union_workers, &|&k| {
         let regs = &slices[k].1;
         let region: Cow<'_, Region> = if regs.len() == 1 {
             Cow::Borrowed(regs[0])

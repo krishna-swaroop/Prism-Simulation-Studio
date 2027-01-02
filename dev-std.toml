@@ -10,6 +10,9 @@ signoff_strata = ["L99_signoff"]
 [rust.hygiene]
 config = "rust-hygiene.toml"
 
+[rust.exceptions]
+unsafe = "docs/design/unsafe-boundary.html"
+
 [contracts]
 [[contracts.units]]
 id = "prism-sim"

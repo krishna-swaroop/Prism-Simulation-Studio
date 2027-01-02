@@ -365,8 +365,9 @@ pub fn region_of(c: &Conductor, stubs: &[(Pad, Pad)]) -> Result<Region, PolyErro
 }
 
 /// Bytes a conductor's region booleans hold at most per input vertex
-/// (its solids' rings), measured on the largest boards tried (60–151).
-pub const REGION_BYTES_PER_VERTEX: u64 = 160;
+/// (its solids' rings), including intermediate add/cut/cutout copies while
+/// `Board` and `RailModel` remain resident during `layout`.
+pub const REGION_BYTES_PER_VERTEX: u64 = 320;
 
 /// [`region_of`]'s memory estimate for `c` (bytes), at
 /// [`REGION_BYTES_PER_VERTEX`].

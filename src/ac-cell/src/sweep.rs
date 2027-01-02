@@ -26,14 +26,17 @@ pub(crate) type BySet = Vec<Vec<Vec<Complex64>>>;
 type At = (f64, Vec<bool>);
 
 /// One frequency solved: per part set, the impedance matrix.
+#[derive(Clone)]
 struct Point {
     at: At,
     z: Vec<Vec<Complex64>>,
 }
 
-/// Solves all frequencies `freqs` on one circuit `c`, reusing one `SymMatrix`
-/// and `Factorization` (`refactor`) per worker thread across frequencies.
-/// `resident` is the resident bytes held by all currently live circuits.
+/// Solves all frequencies `freqs` on one circuit `c`, running CPU workers and
+/// (when available and eligible) a concurrent GPU batch worker on the same
+/// work-stealing queue, reusing one `SymMatrix` and `Factorization` (`refactor`)
+/// per CPU worker thread. `resident` is the resident bytes held by all
+/// currently live circuits.
 fn solve_group(
     c: &Circuit<'_>,
     key: &[bool],
@@ -45,12 +48,50 @@ fn solve_group(
         return Ok(Vec::new());
     }
     let plan = c.solve_plan(sets).map_err(|e| e.to_string())?;
+    let use_gpu = c.gpu_eligible(&plan, freqs.len());
     let avail = budget.saturating_sub(resident);
-    let workers = crate::pool::sweep_workers(freqs.len(), (threads, avail), c.point_bytes());
-    let inner = (threads.max(1) / workers).max(1);
+    let open_cols = sets.first().map_or(1, |l| l.open().len());
+    let cpu_threads = threads.max(1);
+    let workers = crate::pool::sweep_workers(
+        freqs.len(),
+        (cpu_threads, avail),
+        c.point_bytes_for(open_cols),
+    );
+    let inner = (cpu_threads / workers).max(1);
+    let (mut done, retry) = run_sweep_workers(
+        (c, key, freqs),
+        (sets, &plan, tick),
+        (workers, inner, use_gpu),
+    )?;
+    if !retry.is_empty() {
+        let (extra, _) = run_sweep_workers(
+            (c, key, &retry),
+            (sets, &plan, tick),
+            (workers.min(retry.len()), inner, false),
+        )?;
+        done.extend(extra);
+    }
+    Ok(done)
+}
+
+/// Shared read-only solve inputs for a sweep worker batch.
+type WorkerPlan<'a> = (
+    &'a [Loads],
+    &'a crate::woodbury::SolvePlan,
+    &'a (dyn Fn(f64, bool) -> Result<(), String> + Sync),
+);
+
+/// `(solved_points, failed_to_retry_on_cpu)` from one sweep worker wave.
+type WorkerWaveOut = (Vec<(usize, Point)>, Vec<(usize, f64)>);
+
+fn run_sweep_workers(
+    (c, key, freqs): (&Circuit<'_>, &[bool], &[(usize, f64)]),
+    (sets, plan, tick): WorkerPlan<'_>,
+    (workers, inner, use_gpu): (usize, usize, bool),
+) -> Result<WorkerWaveOut, String> {
     let lent = sim_numerics::sparse::current_pool();
     let next = AtomicUsize::new(0);
-    let run_worker = || -> Result<Vec<(usize, Point)>, String> {
+    let run_cpu = || -> Result<Vec<(usize, Point)>, String> {
         sim_numerics::sparse::with_lent_threads(&lent, inner, || {
             let mut a: SymMatrix = c.blank_matrix();
             let mut fac: Option<Factorization> = None;
@@ -62,7 +103,7 @@ fn solve_group(
                 };
                 tick(f, false)?;
                 let z = c
-                    .solve_sets_with(f, sets, &plan, &mut a, &mut fac)
+                    .solve_sets_with(f, sets, plan, &mut a, &mut fac)
                     .map_err(|e| format!("{e} at {f:.6e} Hz"))?;
                 tick(f, true)?;
                 mine.push((
@@ -76,18 +117,38 @@ fn solve_group(
             Ok(mine)
         })
     };
-    let parts = if workers <= 1 {
-        vec![run_worker()?]
-    } else {
-        std::thread::scope(|s| {
-            let handles: Vec<_> = (0..workers).map(|_| s.spawn(run_worker)).collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
-                .collect::<Result<Vec<_>, String>>()
-        })?
-    };
-    Ok(parts.into_iter().flatten().collect())
+    if workers <= 1 && !use_gpu {
+        return Ok((run_cpu()?, Vec::new()));
+    }
+    std::thread::scope(|s| {
+        let gpu_handle =
+            use_gpu.then(|| s.spawn(|| c.run_gpu_worker(freqs, &next, sets, plan, tick)));
+        let cpu_handles: Vec<_> = (0..workers).map(|_| s.spawn(run_cpu)).collect();
+        let mut done: Vec<(usize, Point)> = Vec::with_capacity(freqs.len());
+        for h in cpu_handles {
+            done.extend(h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))?);
+        }
+        let mut retry = Vec::new();
+        if let Some(gh) = gpu_handle {
+            let (gpu_pts, gpu_retry) =
+                gh.join().unwrap_or_else(|p| std::panic::resume_unwind(p))?;
+            for (orig_idx, z) in gpu_pts {
+                let f = freqs
+                    .iter()
+                    .find_map(|&(idx, f)| (idx == orig_idx).then_some(f))
+                    .unwrap_or(0.0);
+                done.push((
+                    orig_idx,
+                    Point {
+                        at: (f, key.to_vec()),
+                        z,
+                    },
+                ));
+            }
+            retry = gpu_retry;
+        }
+        Ok((done, retry))
+    })
 }
 
 /// One `short_key` group: the key and its `(original_index, freq_hz)` items.
@@ -188,9 +249,151 @@ fn sweep_resolved<'a>(
         solved.sort_unstable_by_key(|(idx, _)| *idx);
         Ok(solved.into_iter().map(|(_, p)| p).collect())
     };
-    let mut pts = solve(at)?;
-    resolved(&mut pts, &solve, ctx.2.0, warnings)?;
+    let mut pts = solve_coarse_and_resolve(at, &solve, ctx.2.0, warnings)?;
+    let _ = &mut pts;
     Ok(pts)
+}
+
+/// Splits a rising initial sweep `at` into a coarse seed subset (preserving
+/// endpoints and all `short_key` transition boundaries) and skipped frequencies
+/// that will be certified by rational interpolation or solved directly.
+fn coarse_seed_split(at: &[At]) -> (Vec<At>, Vec<At>) {
+    if at.len() < 32 {
+        return (at.to_vec(), Vec::new());
+    }
+    let mut seed = Vec::with_capacity(at.len() / 2 + 4);
+    let mut skipped = Vec::with_capacity(at.len() / 2);
+    let mut last_kept = 0usize;
+    for i in 0..at.len() {
+        let end = i == 0 || i + 1 == at.len();
+        let boundary = (!end) && (at[i].1 != at[i - 1].1 || at[i].1 != at[i + 1].1);
+        if end || boundary || i - last_kept >= 2 {
+            seed.push(at[i].clone());
+            last_kept = i;
+        } else {
+            skipped.push(at[i].clone());
+        }
+    }
+    (seed, skipped)
+}
+
+/// Solves a coarse seed of `at`, adaptively resolves unsettled intervals,
+/// verifies every skipped requested frequency via certified rational
+/// interpolation (solving any uncertified ones directly), and densifies
+/// certified intervals.
+fn solve_coarse_and_resolve(
+    at: &[At],
+    solve: &Solve<'_>,
+    threads: usize,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<Point>, String> {
+    if at.windows(2).any(|p| p[0].0 >= p[1].0) {
+        return Err("setup: freqs must rise to be resolved".into());
+    }
+    let max_points = (at.len() * 10).max(crate::resolve::MAX_RESOLVED_POINTS);
+    let (seed, skipped) = coarse_seed_split(at);
+    let mut pts = solve(&seed)?;
+    let mut fresh = vec![true; pts.len()];
+    let mut unsettled = resolve_exact_loop(&mut pts, &mut fresh, solve, max_points, threads)?;
+    let certified_skipped = fill_skipped_requested(
+        &mut pts,
+        &skipped,
+        solve,
+        (max_points, threads),
+        &mut unsettled,
+    )?;
+    if let Some(template) = pts.first().cloned() {
+        let exact_freqs: Vec<f64> = pts.iter().map(|p| p.at.0).collect();
+        let exact_curves = curves(&pts);
+        let dense_room = max_points.saturating_sub(pts.len() + certified_skipped.len());
+        let dense = crate::resolve::densify(&exact_freqs, &exact_curves, dense_room, threads);
+        pts.extend(certified_skipped);
+        for (f, vals) in &dense {
+            if !has_near_freq(&pts, *f) {
+                pts.push(unflatten_point(*f, vals, &template));
+            }
+        }
+        pts.sort_by(|a, b| a.at.0.total_cmp(&b.at.0));
+    }
+    emit_unsettled_warning(&unsettled, max_points, warnings);
+    Ok(pts)
+}
+
+fn has_near_freq(pts: &[Point], f: f64) -> bool {
+    pts.iter().any(|p| (p.at.0 - f).abs() <= f * 1e-9)
+}
+
+/// Evaluates skipped requested frequencies via certified rational interpolation
+/// when their enclosing exact interval shares the same `short_key` and passes
+/// certification; solves any uncertified ones directly and re-checks nearby
+/// intervals.
+fn fill_skipped_requested(
+    pts: &mut Vec<Point>,
+    skipped: &[At],
+    solve: &Solve<'_>,
+    (max_points, threads): (usize, usize),
+    unsettled: &mut Vec<f64>,
+) -> Result<Vec<Point>, String> {
+    if skipped.is_empty() || pts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (certified, need_exact) = classify_skipped(pts, skipped, threads);
+    if need_exact.is_empty() {
+        return Ok(certified);
+    }
+    let solved_freqs: Vec<f64> = need_exact.iter().map(|(f, _)| *f).collect();
+    pts.extend(solve(&need_exact)?);
+    pts.sort_by(|a, b| a.at.0.total_cmp(&b.at.0));
+    let mut fresh: Vec<bool> = pts
+        .iter()
+        .map(|p| {
+            solved_freqs
+                .binary_search_by(|x| x.total_cmp(&p.at.0))
+                .is_ok()
+        })
+        .collect();
+    *unsettled = resolve_exact_loop(pts, &mut fresh, solve, max_points, threads)?;
+    // Re-evaluate remaining skipped points on the enriched exact grid.
+    let (certified2, still_need) = classify_skipped(pts, skipped, threads);
+    if !still_need.is_empty() {
+        pts.extend(solve(&still_need)?);
+        pts.sort_by(|a, b| a.at.0.total_cmp(&b.at.0));
+    }
+    Ok(certified2)
+}
+
+fn classify_skipped(pts: &[Point], skipped: &[At], threads: usize) -> (Vec<Point>, Vec<At>) {
+    let Some(template) = pts.first() else {
+        return (Vec::new(), Vec::new());
+    };
+    let exact_freqs: Vec<f64> = pts.iter().map(|p| p.at.0).collect();
+    let mut cands: Vec<&At> = Vec::new();
+    let mut need_exact: Vec<At> = Vec::new();
+    for item in skipped {
+        let pos = exact_freqs.partition_point(|&x| x < item.0);
+        if pos < exact_freqs.len() && exact_freqs[pos] == item.0 {
+            continue;
+        }
+        let same_key =
+            pos > 0 && pos < pts.len() && pts[pos - 1].at.1 == item.1 && pts[pos].at.1 == item.1;
+        if same_key {
+            cands.push(item);
+        } else {
+            need_exact.push(item.clone());
+        }
+    }
+    let cand_freqs: Vec<f64> = cands.iter().map(|(f, _)| *f).collect();
+    let exact_curves = curves(pts);
+    let evals =
+        crate::resolve::eval_certified_at(&exact_freqs, &exact_curves, &cand_freqs, threads);
+    let mut certified = Vec::new();
+    for (item, got) in cands.into_iter().zip(evals) {
+        match got {
+            Some(vals) => certified.push(unflatten_point(item.0, &vals, template)),
+            None => need_exact.push(item.clone()),
+        }
+    }
+    (certified, need_exact)
 }
 
 /// The sweep of `c` over `freqs`, the circuit prepared again wherever the
@@ -255,29 +458,44 @@ pub(crate) fn swept<'a>(
 /// Solves frequencies ([`points`]).
 type Solve<'f> = dyn Fn(&[At]) -> Result<Vec<Point>, String> + 'f;
 
-/// Adds to `points` (rising) what [`crate::resolve::wanted`] asks for, by
-/// `solve`, stopping within the point budget and warning when intervals
-/// remain unsettled. An added point takes the circuit of the point above it:
-/// a plate shorted there still lets too little through at the frequency
-/// below to tell.
-///
-/// # Errors
-/// Frequencies that do not rise, or a solve.
-fn resolved(
-    points: &mut Vec<Point>,
-    solve: &Solve<'_>,
-    threads: usize,
-    warnings: &mut Vec<String>,
-) -> Result<(), String> {
-    if points.windows(2).any(|p| p[0].at.0 >= p[1].at.0) {
-        return Err("setup: freqs must rise to be resolved".into());
+/// Reconstructs per-set symmetric `p × p` matrices from the flattened upper
+/// triangle returned by [`crate::resolve::densify`].
+fn unflatten_point(f: f64, vals: &[Complex64], template: &Point) -> Point {
+    let mut z = Vec::with_capacity(template.z.len());
+    let mut cursor = 0usize;
+    for tz in &template.z {
+        let p = tz.len().isqrt();
+        let mut mat = vec![Complex64::default(); p * p];
+        for i in 0..p {
+            for j in i..p {
+                let v = vals[cursor];
+                cursor += 1;
+                mat[i * p + j] = v;
+                mat[j * p + i] = v;
+            }
+        }
+        z.push(mat);
     }
-    let max_points = (points.len() * 10).max(crate::resolve::MAX_RESOLVED_POINTS);
-    let mut fresh = vec![true; points.len()];
+    Point {
+        at: (f, Vec::new()),
+        z,
+    }
+}
+
+/// Runs the exact-solve adaptive refinement loop on `points`, returning any
+/// remaining unsettled frequencies if the point budget is reached.
+fn resolve_exact_loop(
+    points: &mut Vec<Point>,
+    fresh: &mut Vec<bool>,
+    solve: &Solve<'_>,
+    max_points: usize,
+    threads: usize,
+) -> Result<Vec<f64>, String> {
     let mut remaining_unsettled: Vec<f64> = Vec::new();
     for _ in 0..crate::resolve::ROUNDS {
         let freqs: Vec<f64> = points.iter().map(|p| p.at.0).collect();
-        let mut wanted = crate::resolve::wanted((&freqs, &fresh), &curves(points), threads);
+        let mut wanted =
+            crate::resolve::wanted_for_solve((&freqs, fresh), &curves(points), threads);
         if wanted.is_empty() {
             remaining_unsettled.clear();
             break;
@@ -299,7 +517,7 @@ fn resolved(
         let at: Vec<At> = more.iter().map(|&f| (f, above(f))).collect();
         points.extend(solve(&at)?);
         points.sort_by(|a, b| a.at.0.total_cmp(&b.at.0));
-        fresh = points
+        *fresh = points
             .iter()
             .map(|p| more.binary_search_by(|x| x.total_cmp(&p.at.0)).is_ok())
             .collect();
@@ -307,21 +525,50 @@ fn resolved(
             break;
         }
     }
-    if !remaining_unsettled.is_empty() {
-        let lo = remaining_unsettled
-            .iter()
-            .copied()
-            .fold(f64::INFINITY, f64::min);
-        let hi = remaining_unsettled
-            .iter()
-            .copied()
-            .fold(f64::NEG_INFINITY, f64::max);
-        warnings.push(format!(
-            "sweep: adaptive refinement reached its point budget ({max_points} points); {} \
-             intervals remained unsettled between {lo:.3e} Hz and {hi:.3e} Hz",
-            remaining_unsettled.len()
-        ));
+    Ok(remaining_unsettled)
+}
+
+fn emit_unsettled_warning(unsettled: &[f64], max_points: usize, warnings: &mut Vec<String>) {
+    if unsettled.is_empty() {
+        return;
     }
+    let lo = unsettled.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = unsettled.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    warnings.push(format!(
+        "sweep: adaptive refinement reached its point budget ({max_points} points); {} \
+         intervals remained unsettled between {lo:.3e} Hz and {hi:.3e} Hz",
+        unsettled.len()
+    ));
+}
+
+#[cfg(test)]
+fn resolved(
+    points: &mut Vec<Point>,
+    solve: &Solve<'_>,
+    threads: usize,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
+    if points.windows(2).any(|p| p[0].at.0 >= p[1].at.0) {
+        return Err("setup: freqs must rise to be resolved".into());
+    }
+    let max_points = (points.len() * 10).max(crate::resolve::MAX_RESOLVED_POINTS);
+    let mut fresh = vec![true; points.len()];
+    let remaining_unsettled = resolve_exact_loop(points, &mut fresh, solve, max_points, threads)?;
+    if let Some(template) = points.first() {
+        let exact_freqs: Vec<f64> = points.iter().map(|p| p.at.0).collect();
+        let exact_curves = curves(points);
+        let dense_room = max_points.saturating_sub(points.len());
+        let dense = crate::resolve::densify(&exact_freqs, &exact_curves, dense_room, threads);
+        if !dense.is_empty() {
+            let extra: Vec<Point> = dense
+                .iter()
+                .map(|(f, vals)| unflatten_point(*f, vals, template))
+                .collect();
+            points.extend(extra);
+            points.sort_by(|a, b| a.at.0.total_cmp(&b.at.0));
+        }
+    }
+    emit_unsettled_warning(&remaining_unsettled, max_points, warnings);
     Ok(())
 }
 

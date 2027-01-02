@@ -32,6 +32,7 @@ mod distant;
 pub mod field;
 mod field_run;
 mod floating;
+mod gpu_sweep;
 mod grouptie;
 mod material;
 mod memory;

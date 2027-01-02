@@ -16,26 +16,34 @@ fn gamma(k: usize) -> f64 {
     ku / (1.0 - ku)
 }
 
-/// Solves the probe with `solve` and checks its backward error and the
-/// bound it puts on the condition number.
-pub(crate) fn verify(
+/// Returns the fixed pseudo-random complex verification right-hand side of
+/// length `n` (SplitMix64, seed 0).
+#[must_use]
+pub(crate) fn probe_vec(n: usize) -> Vec<Complex64> {
+    probe(n)
+}
+
+/// Checks an already-computed solution `x` to `A x = b` (`b = probe_vec(n)`)
+/// using the exact equilibrated backward-error and reciprocal-condition gate,
+/// invoking `solve` only if one iterative-refinement step is required.
+pub(crate) fn verify_with_x(
     a: &SymMatrix,
-    solve: impl Fn(&[Complex64]) -> Result<Vec<Complex64>, SparseError>,
+    b: &[Complex64],
+    x: &[Complex64],
+    mut solve: impl FnMut(&[Complex64]) -> Result<Vec<Complex64>, SparseError>,
 ) -> Result<(), SparseError> {
     let n = a.n();
     if n == 0 {
         return Ok(());
     }
-    let b = probe(n);
-    let x = solve(&b)?;
     let (d, max_deg) = row_scale_and_degree(a);
-    let (ax, scaled_norm) = verify_pass(a, &x, &d);
-    let rcond = 1.0 / (scaled_norm * growth(&x, &b, &d));
+    let (ax, scaled_norm) = verify_pass(a, x, &d);
+    let rcond = 1.0 / (scaled_norm * growth(x, b, &d));
     if rcond.is_nan() || rcond < (n as f64).sqrt() * UNIT_ROUNDOFF {
         return Err(SparseError::Singular { rcond });
     }
     let bound = gamma(3 * n);
-    let backward_error = scaled_backward_error(&ax, &x, &b, &d, scaled_norm);
+    let backward_error = scaled_backward_error(&ax, x, b, &d, scaled_norm);
     if backward_error <= bound {
         return Ok(());
     }
@@ -46,7 +54,7 @@ pub(crate) fn verify(
     let dx = solve(&residual)?;
     let x_refined: Vec<Complex64> = x.iter().zip(&dx).map(|(xi, dxi)| xi + dxi).collect();
     let ax_refined = matvec(a, &x_refined);
-    let refined_error = scaled_backward_error(&ax_refined, &x_refined, &b, &d, scaled_norm);
+    let refined_error = scaled_backward_error(&ax_refined, &x_refined, b, &d, scaled_norm);
     let refined_bound = gamma(3 * max_deg.max(MIN_REFINED_DEGREE).min(n));
     if refined_error <= refined_bound {
         return Ok(());
@@ -55,6 +63,35 @@ pub(crate) fn verify(
         backward_error: refined_error,
         bound: refined_bound,
     })
+}
+
+/// Solves the probe with `solve` and checks its backward error and the
+/// bound it puts on the condition number.
+pub(crate) fn verify(
+    a: &SymMatrix,
+    mut solve: impl FnMut(&[Complex64]) -> Result<Vec<Complex64>, SparseError>,
+) -> Result<(), SparseError> {
+    let n = a.n();
+    if n == 0 {
+        return Ok(());
+    }
+    let b = probe(n);
+    let x = solve(&b)?;
+    verify_with_x(a, &b, &x, solve)
+}
+
+/// Fast complex modulus avoiding libm `hypot` on normal magnitudes while
+/// falling back to `Complex64::norm` near exponent extremes or non-finite values.
+#[inline]
+fn fast_norm(v: Complex64) -> f64 {
+    let s = v.re * v.re + v.im * v.im;
+    if s > 1e-300 && s < 1e300 {
+        s.sqrt()
+    } else if s == 0.0 {
+        0.0
+    } else {
+        v.norm()
+    }
 }
 
 /// Computes `A x` and `‖D A D‖∞` in one pass over the lower triangle.
@@ -71,7 +108,7 @@ fn verify_pass(a: &SymMatrix, x: &[Complex64], d: &[f64]) -> (Vec<Complex64>, f6
         let mut snj = 0.0f64;
         for slot in cp[j]..cp[j + 1] {
             let (i, v) = (ri[slot], vals[slot]);
-            let sv = v.norm() * d[i] * dj;
+            let sv = fast_norm(v) * d[i] * dj;
             snj += sv;
             if i == j {
                 axj += v * xj;
@@ -114,8 +151,8 @@ fn matvec(a: &SymMatrix, x: &[Complex64]) -> Vec<Complex64> {
 
 /// `‖D⁻¹ x‖₁ / ‖D b‖₁` for `A x = b`: a lower bound on `‖(D A D)⁻¹‖₁`.
 fn growth(x: &[Complex64], b: &[Complex64], d: &[f64]) -> f64 {
-    let num: f64 = x.iter().zip(d).map(|(v, s)| v.norm() / s).sum();
-    let den: f64 = b.iter().zip(d).map(|(v, s)| v.norm() * s).sum();
+    let num: f64 = x.iter().zip(d).map(|(&v, &s)| fast_norm(v) / s).sum();
+    let den: f64 = b.iter().zip(d).map(|(&v, &s)| fast_norm(v) * s).sum();
     num / den
 }
 
@@ -140,10 +177,10 @@ fn scaled_backward_error(
             .iter()
             .zip(b)
             .zip(d)
-            .map(|((axi, bi), di)| (bi - axi).norm() * di),
+            .map(|((&axi, &bi), &di)| fast_norm(bi - axi) * di),
     );
-    let xn = largest(&mut x.iter().zip(d).map(|(v, di)| v.norm() / di));
-    let bn = largest(&mut b.iter().zip(d).map(|(v, di)| v.norm() * di));
+    let xn = largest(&mut x.iter().zip(d).map(|(&v, &di)| fast_norm(v) / di));
+    let bn = largest(&mut b.iter().zip(d).map(|(&v, &di)| fast_norm(v) * di));
     let size = scaled_norm * xn + bn;
     let error = if size > 0.0 { r / size } else { r };
     if error.is_finite() {
@@ -171,6 +208,20 @@ fn probe(n: usize) -> Vec<Complex64> {
     (0..n).map(|_| Complex64::new(unit(), unit())).collect()
 }
 
+#[inline]
+fn is_extreme_sq(m2: f64, v: Complex64) -> bool {
+    m2 >= 1e300 || !m2.is_finite() || (m2 == 0.0 && (v.re != 0.0 || v.im != 0.0))
+}
+
+#[inline]
+fn inv_fourth_root(m2: f64) -> f64 {
+    if m2 > 0.0 && m2.is_finite() {
+        1.0 / m2.sqrt().sqrt()
+    } else {
+        1.0
+    }
+}
+
 /// Symmetric one-pass infinity-norm equilibration `dᵢ = (maxⱼ |aᵢⱼ|)^{-1/2}`
 /// (1 where the row is zero or non-finite), and the maximum number of nonzeros
 /// in any row of the full symmetric matrix.
@@ -178,25 +229,52 @@ fn row_scale_and_degree(a: &SymMatrix) -> (Vec<f64>, usize) {
     let n = a.n();
     let p = a.pattern();
     let (cp, ri, vals) = (p.col_ptr(), p.row_idx(), a.values());
-    let mut rmax = vec![0.0f64; n];
+    let mut rmax_sq = vec![0.0f64; n];
     let mut deg = vec![0usize; n];
+    let mut extreme = false;
+    for j in 0..n {
+        let mut rj = rmax_sq[j];
+        let mut dj = deg[j];
+        for slot in cp[j]..cp[j + 1] {
+            let (i, v) = (ri[slot], vals[slot]);
+            let m2 = v.re * v.re + v.im * v.im;
+            extreme |= is_extreme_sq(m2, v);
+            rj = rj.max(m2);
+            dj += 1;
+            if i != j {
+                rmax_sq[i] = rmax_sq[i].max(m2);
+                deg[i] += 1;
+            }
+        }
+        rmax_sq[j] = rj;
+        deg[j] = dj;
+    }
+    let max_deg = deg.into_iter().max().unwrap_or(1);
+    if extreme {
+        return (row_scale_exact(a), max_deg);
+    }
+    let scale = rmax_sq.into_iter().map(inv_fourth_root).collect();
+    (scale, max_deg)
+}
+
+/// Exact fallback for matrices containing entries near `f64` overflow/underflow.
+fn row_scale_exact(a: &SymMatrix) -> Vec<f64> {
+    let n = a.n();
+    let p = a.pattern();
+    let (cp, ri, vals) = (p.col_ptr(), p.row_idx(), a.values());
+    let mut rmax = vec![0.0f64; n];
     for j in 0..n {
         for slot in cp[j]..cp[j + 1] {
             let (i, m) = (ri[slot], vals[slot].norm());
             if m > rmax[i] {
                 rmax[i] = m;
             }
-            deg[i] += 1;
-            if i != j {
-                if m > rmax[j] {
-                    rmax[j] = m;
-                }
-                deg[j] += 1;
+            if i != j && m > rmax[j] {
+                rmax[j] = m;
             }
         }
     }
-    let scale = rmax
-        .into_iter()
+    rmax.into_iter()
         .map(|m| {
             if m > 0.0 && m.is_finite() {
                 1.0 / m.sqrt()
@@ -204,9 +282,7 @@ fn row_scale_and_degree(a: &SymMatrix) -> (Vec<f64>, usize) {
                 1.0
             }
         })
-        .collect();
-    let max_deg = deg.into_iter().max().unwrap_or(1);
-    (scale, max_deg)
+        .collect()
 }
 
 #[cfg(test)]

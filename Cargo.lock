@@ -506,6 +506,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpu-cuda"
+version = "0.5.1"
+
+[[package]]
 name = "half"
 version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1175,6 +1179,7 @@ name = "sim-numerics"
 version = "0.5.1"
 dependencies = [
  "faer",
+ "gpu-cuda",
  "num-complex",
  "rayon",
  "rslab",
