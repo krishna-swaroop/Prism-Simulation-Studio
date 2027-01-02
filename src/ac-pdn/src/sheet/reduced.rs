@@ -28,6 +28,10 @@ const CHECKS: usize = 2;
 /// A direction this small beside its field is noise.
 const NOISE: f64 = 1e-7;
 
+/// A solution's real or imaginary part this small beside the other is left
+/// out: the impedance feels the square of it.
+const SMALL: f64 = 1e-3;
+
 /// The space: per kind of unknown its first row and a basis.
 struct Space {
     kinds: Vec<(usize, Mat<f64>)>,
@@ -54,7 +58,14 @@ impl Space {
                 let v = of(j / 2, *first + i);
                 if j % 2 == 0 { v.re } else { v.im }
             });
-            let size: Vec<f64> = (0..2 * columns).map(|j| new.col(j).norm_l2()).collect();
+            let mut size: Vec<f64> = (0..2 * columns).map(|j| new.col(j).norm_l2()).collect();
+            // without copper's loss one of the two is next to nothing
+            for s in size.as_chunks_mut::<2>().0 {
+                let most = s[0].max(s[1]);
+                s.iter_mut()
+                    .filter(|s| **s < SMALL * most)
+                    .for_each(|s| *s = 0.0);
+            }
             for (j, s) in size.iter().enumerate().filter(|s| *s.1 > 0.0) {
                 new.col_mut(j).iter_mut().for_each(|v| *v /= s);
             }
@@ -180,12 +191,12 @@ impl Weights {
             let w = |f: f64| std::f64::consts::TAU * f;
             let size: Vec<f64> = freqs
                 .iter()
-                .map(|&f| op.theta(family[0], w(f), false).norm())
+                .map(|&f| op.theta(family[0], w(f)).norm())
                 .collect();
             let row = |&t: &usize| -> Vec<f64> {
                 let v = freqs.iter().zip(&size);
                 v.flat_map(|(&f, s)| {
-                    let v = op.theta(t, w(f), false) / s;
+                    let v = op.theta(t, w(f)) / s;
                     [v.re, v.im]
                 })
                 .collect()
@@ -638,7 +649,12 @@ impl Small {
             for (t, (functions, shares)) in weights.of.iter().enumerate() {
                 for (q, share) in functions.clone().zip(shares) {
                     for (k, &f) in f.iter().enumerate() {
-                        let parts = op.split(t, std::f64::consts::TAU * freqs[f]);
+                        let w = std::f64::consts::TAU * freqs[f];
+                        let zero = Complex64::new(0.0, 0.0);
+                        let parts = match op.is_field(t) {
+                            true => [op.theta(t, w), op.walls(t, w), zero],
+                            false => [zero, zero, op.theta(t, w)],
+                        };
                         for (p, v) in parts.into_iter().enumerate() {
                             theta[(q, 6 * k + 2 * p)] += v.re / share;
                             theta[(q, 6 * k + 2 * p + 1)] += v.im / share;
@@ -759,10 +775,6 @@ pub fn sweep(
             .filter(|k: &(usize, Mat<f64>)| k.1.nrows() > 0)
             .collect(),
     };
-    // the currents that loss is counted on
-    for r in solver.fields(&freqs[..1], true) {
-        space.add(&r?.1, n, op.threads());
-    }
     let last = freqs.len() - 1;
     let mut done: Vec<Option<CMatrix>> = vec![None; freqs.len()];
     let mut next: Vec<usize> = (0..batch.max(3))
@@ -779,7 +791,7 @@ pub fn sweep(
         let mut joined = 0.0;
         for (&k, r) in next
             .iter()
-            .zip(solver.fields(&next.iter().map(|&k| freqs[k]).collect::<Vec<_>>(), false))
+            .zip(solver.fields(&next.iter().map(|&k| freqs[k]).collect::<Vec<_>>()))
         {
             let (z, x) = r?;
             if let Some(g) = &guess {
@@ -838,12 +850,16 @@ pub fn sweep(
         }
         if left.is_empty() || (still && checks >= CHECKS) {
             // the loss that is not in the operator, on the space alone
+            let t3 = std::time::Instant::now();
             let rows = space.rows(op);
             let row = |i: usize| {
                 let (_, from, r) = rows.of(i);
                 (from, r)
             };
             let more = op.crowded((space.width(), freqs), &row);
+            if show {
+                eprintln!("         loss {:.2} s", t3.elapsed().as_secs_f64());
+            }
             let small = small.ok_or("no space")?;
             return Ok(small.with_loss((op, &weights, &more), freqs));
         }

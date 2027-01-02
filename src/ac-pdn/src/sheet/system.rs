@@ -1,6 +1,7 @@
 //! The unknowns, their equations and the sweep.
 
 mod along;
+mod boxes;
 mod fast;
 mod joint;
 
@@ -37,7 +38,7 @@ const ALONE: usize = 3000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Weight {
-    /// `1 / Z_ser` of all cavities between two layers.
+    /// `1 / jωμ₀h` of all cavities between two layers.
     Series(usize, usize),
     /// `jωε / h` between two layers that have copper, none between.
     Shunt(usize, usize),
@@ -1539,9 +1540,6 @@ fn taper(d: f64) -> f64 {
     left.powi(4) * (4.0 * d + 1.0)
 }
 
-/// Side of the squares by which triangles are put in order (m).
-const PATCH: f64 = 1e-3;
-
 /// Side of [`System::squares`] (m).
 const SQUARE: f64 = 2e-3;
 
@@ -1847,7 +1845,7 @@ impl Operator<'_> {
     fn weight(&self, k: Weight, w: f64) -> Complex64 {
         let free = Complex64::new(0.0, w * MU0).inv();
         match k {
-            Weight::Series(a, b) => self.layers.series(a, b, w).inv(),
+            Weight::Series(a, b) => free / self.layers.height(a, b),
             Weight::Shunt(u, l) => (u..l)
                 .map(|c| self.layers.cavities[c].shunt(w).inv())
                 .sum::<Complex64>()
@@ -1870,20 +1868,20 @@ impl Operator<'_> {
         }
     }
 
-    /// Of term `k`, in this order: what it is of the magnetic energy without
-    /// loss, its loss to first order, and what is neither.
-    pub(super) fn split(&self, k: usize, w: f64) -> [Complex64; 3] {
-        let zero = Complex64::new(0.0, 0.0);
-        let all = self.weight(self.terms[k].0, w);
-        match self.terms[k].0 {
-            Weight::Series(a, b) => {
-                let field = Complex64::new(0.0, w * MU0 * self.layers.height(a, b));
-                let walls = self.layers.series(a, b, w) - field;
-                [field.inv(), -walls / (field * field), zero]
-            }
-            Weight::Flux => [all, zero, zero],
-            _ => [zero, zero, all],
-        }
+    /// Whether term `k` is magnetic energy, which copper's loss changes.
+    pub(super) fn is_field(&self, k: usize) -> bool {
+        matches!(self.terms[k].0, Weight::Series(..) | Weight::Flux)
+    }
+
+    /// What the loss of the walls of term `k`'s cavities changes its weight by,
+    /// to first order.
+    pub(super) fn walls(&self, k: usize, w: f64) -> Complex64 {
+        let Weight::Series(a, b) = self.terms[k].0 else {
+            return Complex64::new(0.0, 0.0);
+        };
+        let field = Complex64::new(0.0, w * MU0 * self.layers.height(a, b));
+        let walls = self.layers.series(a, b, w) - field;
+        -walls / (field * field)
     }
 
     /// [`System::crowded`] on a space of `m` patterns, with its weight at each
@@ -1936,13 +1934,9 @@ impl Operator<'_> {
         self.threads
     }
 
-    /// Term `k`'s weight, if `ideal` without the loss of the copper's faces.
-    pub(super) fn theta(&self, k: usize, w: f64, ideal: bool) -> Complex64 {
-        let [field, _, other] = self.split(k, w);
-        match ideal {
-            true => field + other,
-            false => self.weight(self.terms[k].0, w),
-        }
+    /// Term `k`'s weight.
+    pub(super) fn theta(&self, k: usize, w: f64) -> Complex64 {
+        self.weight(self.terms[k].0, w)
     }
 
     pub(super) fn solver(&self) -> Result<Solver<'_>, String> {
@@ -2039,12 +2033,8 @@ impl Solver<'_> {
     }
 
     /// The port matrix and the unknowns (a column per port) at each of
-    /// `freqs`, of copper without loss if `ideal`.
-    pub(super) fn fields(
-        &self,
-        freqs: &[f64],
-        ideal: bool,
-    ) -> Vec<Result<(CMatrix, Vec<Complex64>), String>> {
+    /// `freqs`, of copper without loss.
+    pub(super) fn fields(&self, freqs: &[f64]) -> Vec<Result<(CMatrix, Vec<Complex64>), String>> {
         let (n, ports) = (self.op.n(), self.ports.len());
         let mut b = vec![Complex64::new(0.0, 0.0); n * ports];
         for (p, c) in self.ports.iter().enumerate() {
@@ -2062,7 +2052,7 @@ impl Solver<'_> {
             let mut a = SymMatrix::zeros(Arc::clone(&self.op.pattern));
             let values = a.values_mut();
             for (q, (k, t)) in self.op.terms[..self.op.main].iter().enumerate() {
-                let theta = self.op.theta(q, w, ideal) * held(*k, w);
+                let theta = self.op.theta(q, w) * held(*k, w);
                 for (slot, _, _, v) in t.entries() {
                     values[slot] += theta * v;
                 }
@@ -2101,7 +2091,7 @@ impl Solver<'_> {
             // conjugate gradients on the symmetric system, the factor before
             // it: what the factor does not have, a foil's two faces, is not
             // small at the lowest frequencies
-            let besides = fast::Besides::new(self.op, w, ideal);
+            let besides = fast::Besides::new(self.op, w);
             let mut x = factor.solve(&left, ports).map_err(text)?;
             tell("solve");
             let mut of_x = besides.apply(&x, ports, self.inside);

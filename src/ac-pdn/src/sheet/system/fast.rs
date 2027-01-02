@@ -31,13 +31,13 @@ pub(super) struct Besides<'a> {
 }
 
 impl<'a> Besides<'a> {
-    pub(super) fn new(op: &'a Operator<'a>, w: f64, ideal: bool) -> Self {
+    pub(super) fn new(op: &'a Operator<'a>, w: f64) -> Self {
         let n = op.n();
         let whole = n + op.told.iter().map(|t| t.of.nrows()).sum::<usize>();
         let all = op.terms.iter().enumerate().map(|(q, (k, t))| {
             // what the factor has of it
             let had = if q < op.main { held(*k, w) } else { 0.0 };
-            (t, op.theta(q, w, ideal) * (1.0 - had))
+            (t, op.theta(q, w) * (1.0 - had))
         });
         let terms: Vec<(&Term, Complex64)> = all.filter(|t| t.1.norm() > 0.0).collect();
         let total_entries = terms.iter().map(|(t, _)| t.len()).sum();

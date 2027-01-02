@@ -7,10 +7,12 @@
 //! even currents, this the rest: without it a track thinner than a skin depth
 //! loses less than it would at direct current.
 
+use super::boxes::{ALL, Boxes, heaps};
 use super::{
-    Cell, Group, Loss, Mat, OUTER, On, PATCH, Pt, Row, Rows, Side, State, System, at_point, box_of,
+    Cell, Group, Loss, Mat, OUTER, On, Pt, Row, Rows, Side, State, System, at_point, box_of,
     by_shape, par_map_items, through,
 };
+use crate::sheet::field::NEAR;
 use std::collections::{BTreeMap, HashMap};
 
 /// On one layer's copper between the same neighbours; above, then below.
@@ -118,6 +120,8 @@ pub(super) struct Felt {
     cells: Vec<(usize, bool, f64)>,
     flux: Mat<f64>,
     grid: CellGrid,
+    /// Those on an open side, where they are felt far.
+    boxes: Option<Boxes>,
 }
 
 impl System<'_> {
@@ -164,13 +168,13 @@ impl System<'_> {
                 .map(|t| (t, Cell::new(self.plan.corners(t))))
                 .filter(|(_, c)| felt.iter().any(|f| f.any_near(c, cells)))
                 .collect();
-            around.sort_by_key(|(_, c)| c.centre.map(|x| (x / PATCH).floor() as i64));
+            let heaps = heaps(&mut around, &|x| x.1.centre);
             let one = |some: &&[(usize, Cell)]| {
                 self.some_both((l, next), some, &felt, (cells, shapes, name))
             };
             let mut sum_j: Option<([Mat<f64>; 3], [Rows; 2])> = None;
             let mut sum_f = [Loss::new(r), Loss::new(r)];
-            let chunks: Vec<&[(usize, Cell)]> = around.chunks(64).collect();
+            let chunks: Vec<&[(usize, Cell)]> = heaps.iter().map(|&(a, b)| &around[a..b]).collect();
             // a part is as large as the sum: few at a time
             for few in chunks.chunks(2 * threads.max(1)) {
                 for ((all, rows), [f0, f1]) in par_map_items(few, threads, &one) {
@@ -406,7 +410,13 @@ impl Felt {
         cells: &[Cell],
     ) -> Self {
         let grid = CellGrid::new(side.reach(), &felt_cells, cells);
+        let open = matches!(side, Side::Open { .. });
+        let boxes = open.then(|| {
+            let which: Vec<usize> = felt_cells.iter().map(|c| c.0).collect();
+            Boxes::new(&which, cells, &flux)
+        });
         Self {
+            boxes,
             side,
             cells: felt_cells,
             flux,
@@ -418,16 +428,28 @@ impl Felt {
     /// `y` below each other; `None`: none is felt.
     pub(super) fn own(&self, some: &[(usize, Cell)], cells: &[Cell]) -> Option<Mat<f64>> {
         let f = self;
-        let near = f.near_chunk(some, cells);
+        let (near, far) = f.near_chunk(some, cells);
         let mut own = Mat::<f64>::zeros(6 * some.len(), f.flux.ncols());
-        if near.is_empty() {
+        if near.is_empty() && far.is_empty() {
             return None;
         }
         let n = near.len();
         let reach = f.side.reach();
-        let mut turned = Mat::<f64>::zeros(own.nrows(), n);
+        let mut turned = Mat::<f64>::zeros(own.nrows(), n + ALL * far.len());
+        // boxes, as points, by all
+        for (column, x) in far.iter().flat_map(|b| b.0).enumerate() {
+            let to = turned.col_mut(n + column).try_as_col_major_mut();
+            let Some(to) = to else { continue };
+            let points = some.iter().flat_map(|(_, c)| c.points());
+            for (p, to) in points.zip(to.as_slice_mut().as_chunks_mut::<2>().0) {
+                let r = [p[0] - x[0], p[1] - x[1]];
+                let d2 = r[0] * r[0] + r[1] * r[1];
+                let pull = -1.0 / (d2 * d2.sqrt());
+                (to[0], to[1]) = (pull * r[1], -pull * r[0]);
+            }
+        }
         let mut hits = Vec::new();
-        let mut any_hit = false;
+        let mut any_hit = !far.is_empty();
         for (t_idx, (_, c)) in some.iter().enumerate() {
             hits.clear();
             for (pos, &m_idx) in near.iter().enumerate() {
@@ -456,7 +478,12 @@ impl Felt {
         if !any_hit {
             return None;
         }
-        let flux = Mat::from_fn(n, f.flux.ncols(), |m, i| f.flux[(near[m], i)]);
+        let flux = Mat::from_fn(turned.ncols(), f.flux.ncols(), |m, i| {
+            match (m.checked_sub(n), &f.boxes) {
+                (Some(k), Some(b)) => b.flux()[(far[k / ALL].1 + k % ALL, i)],
+                _ => f.flux[(near[m], i)],
+            }
+        });
         super::add_product(&mut own, &turned, &flux);
         Some(own)
     }
@@ -465,17 +492,27 @@ impl Felt {
         self.grid.any_near(here.centre, &self.cells, cells)
     }
 
-    fn near_chunk(&self, some: &[(usize, Cell)], cells: &[Cell]) -> Vec<usize> {
+    /// The cells some triangles feel one by one, and boxes of others: their
+    /// points and the first one's row of flux.
+    fn near_chunk(
+        &self,
+        some: &[(usize, Cell)],
+        cells: &[Cell],
+    ) -> (Vec<usize>, Vec<(&[Pt; ALL], usize)>) {
         if self.cells.is_empty() || some.is_empty() {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-        for (_, c) in some {
+        for x in some.iter().flat_map(|(_, c)| c.points()) {
             for k in 0..2 {
-                lo[k] = lo[k].min(c.centre[k]);
-                hi[k] = hi[k].max(c.centre[k]);
+                lo[k] = lo[k].min(x[k]);
+                hi[k] = hi[k].max(x[k]);
             }
         }
-        self.grid.near_box(lo, hi, &self.cells, cells)
+        if let Some(boxes) = &self.boxes {
+            let (near, far) = boxes.seen((lo, hi), (self.side.reach(), NEAR));
+            return (near, far.into_iter().map(|k| boxes.points(k)).collect());
+        }
+        (self.grid.near_box(lo, hi, &self.cells, cells), Vec::new())
     }
 }

@@ -367,7 +367,7 @@ impl Cell {
 /// Distances, in the larger triangle, from which one point stands for a
 /// triangle and from which three do.
 const FAR: f64 = 4.0;
-const NEAR: f64 = 1.5;
+pub(super) const NEAR: f64 = 1.5;
 
 fn between(a: &Cell, b: &Cell, f: &dyn Fn(f64) -> f64) -> f64 {
     // what the mean of `ln r` over a triangle with itself asks of a point

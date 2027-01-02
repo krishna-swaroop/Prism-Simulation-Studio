@@ -7,6 +7,7 @@
 //! opening had half of `jωμ₀ T` on each face, where copper has its wall
 //! impedance. The change of the system's matrix is `−jωμ₀ ∫ σ T H²`.
 
+use super::boxes::heaps;
 use super::joint::Felt;
 use super::{
     Cell, Group, Loss, Mat, On, Rim, Row, Rows, State, System, Weight, add, at_point, by_shape,
@@ -101,11 +102,12 @@ impl System<'_> {
             places.entry(key).or_insert((next, Vec::new())).1.push(m);
         }
         let mut out: BTreeMap<Key, Form> = BTreeMap::new();
-        for ((l, _), (next, places)) in places {
+        for ((l, _), (next, mut places)) in places {
+            let heaps = heaps(&mut places, &|&m| cells[m].centre);
             let felt = self.felt(g, (cells, flux, shapes.ncols()), (l, next));
             let one =
                 |some: &&[usize]| self.along_some((l, next), some, &felt, (g, cells, shapes, name));
-            let chunks: Vec<&[usize]> = places.chunks(64).collect();
+            let chunks: Vec<&[usize]> = heaps.iter().map(|&(a, b)| &places[a..b]).collect();
             for few in chunks.chunks(2 * threads.max(1)) {
                 for part in par_map_items(few, threads, &one) {
                     for (k, form) in part {
