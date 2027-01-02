@@ -50,11 +50,12 @@ impl SymbolicAnalysis {
     /// # Errors
     /// [`SparseError::Backend`].
     pub fn new(pattern: Arc<SymPattern>, weak: &[usize]) -> Result<Self, SparseError> {
-        Self::build(pattern, weak, true)
+        Self::build(pattern, weak, OrderingMethod::Amf, true)
     }
 
-    /// Like [`Self::new`], running the ordering race in parallel on `pool` with
-    /// at most `threads` workers.
+    /// Like [`Self::new`] with the cheapest of several orderings by its count of
+    /// operations, found on at most `threads` of `pool`. Nested dissection wins
+    /// on large patterns and lets the tree's branches run side by side.
     ///
     /// # Errors
     /// [`SparseError::Backend`].
@@ -65,13 +66,20 @@ impl SymbolicAnalysis {
         threads: usize,
     ) -> Result<Self, SparseError> {
         if threads <= 1 {
-            return Self::build(pattern, weak, true);
+            return Self::build(pattern, weak, OrderingMethod::Auto, true);
         }
-        pool.lend(threads, || Self::build(pattern, weak, false))
+        pool.lend(threads, || {
+            Self::build(pattern, weak, OrderingMethod::Auto, false)
+        })
     }
 
-    fn build(pattern: Arc<SymPattern>, weak: &[usize], serial: bool) -> Result<Self, SparseError> {
-        let mut settings = Settings::default().with_ordering(OrderingMethod::Auto);
+    fn build(
+        pattern: Arc<SymPattern>,
+        weak: &[usize],
+        ordering: OrderingMethod,
+        serial: bool,
+    ) -> Result<Self, SparseError> {
+        let mut settings = Settings::default().with_ordering(ordering);
         settings.serial = serial;
         let mut template = CscMatrix {
             n: pattern.n(),

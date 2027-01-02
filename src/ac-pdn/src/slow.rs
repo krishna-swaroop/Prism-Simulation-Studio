@@ -9,7 +9,7 @@
 //! as the port's impedance is stationary about the true flow an error in a
 //! flow is squared in it.
 
-use crate::flux::Flux;
+use crate::flux::{Flux, gpu_failed};
 use crate::kernel::cut::par_map_items;
 use crate::steady::{Circuit, Inner, Link};
 use sim_numerics::Complex64;
@@ -133,6 +133,15 @@ impl Slow {
     /// A pair of branches the kernel cannot take, or a matrix that does not
     /// factor.
     pub fn new(circuit: &Circuit, top: f64, threads: usize) -> Result<Self, String> {
+        let before = gpu_failed();
+        match Self::once(circuit, top, threads) {
+            // a GPU that fails on the way leaves the CPU
+            Err(_) if !before && gpu_failed() => Self::once(circuit, top, threads),
+            done => done,
+        }
+    }
+
+    fn once(circuit: &Circuit, top: f64, threads: usize) -> Result<Self, String> {
         let t0 = std::time::Instant::now();
         let tell = |what: &str| {
             if std::env::var_os("TIMES").is_some() {
@@ -172,7 +181,7 @@ impl Slow {
         let steady: Vec<f64> = steady.iter().map(|v| v.re).collect();
         tell("steady");
         let own = flux.own();
-        let steady_flux = flux.times(&steady, p);
+        let steady_flux = flux.times(&steady, p)?;
         let with = Loaded {
             circuit,
             flux: &flux,
@@ -204,7 +213,7 @@ impl Slow {
                     fresh.push(x.iter().map(|v| v.im).collect());
                 }
             }
-            known.extend(circuit, fresh, &flux, threads);
+            known.extend(circuit, fresh, &flux, threads)?;
         }
         let m = circuit.links.len();
         let (resistance, inductance, width) =
@@ -300,9 +309,9 @@ struct Loaded<'a> {
 
 impl Loaded<'_> {
     /// `(R + jωL) x` for `q` patterns.
-    fn times(&self, w: f64, x: &[Complex64], q: usize) -> Vec<Complex64> {
+    fn times(&self, w: f64, x: &[Complex64], q: usize) -> Result<Vec<Complex64>, String> {
         let two: Vec<f64> = x.iter().flat_map(|v| [v.re, v.im]).collect();
-        let flux = self.flux.nearly(&two, 2 * q);
+        let flux = self.flux.nearly(&two, 2 * q)?;
         let mut out = Vec::with_capacity(x.len());
         for (l, link) in self.circuit.links.iter().enumerate() {
             let z = alone(link, w);
@@ -311,7 +320,7 @@ impl Loaded<'_> {
                 out.push(x[k] * z + Complex64::new(0.0, w) * v);
             }
         }
-        out
+        Ok(out)
     }
 
     /// What the flow at `w` has besides the steady one, for the parts `some`:
@@ -355,7 +364,7 @@ impl Loaded<'_> {
                     x[l * q + k] = v;
                 }
             }
-            let next = fixed.least(&self.times(w, &x, q), q)?;
+            let next = fixed.least(&self.times(w, &x, q)?, q)?;
             add_all(&mut each, &next, self.threads);
             done += 1;
         }
@@ -444,11 +453,17 @@ impl Known {
 
     /// Adds the parts of `fresh` not already spanned, computes their flux once,
     /// and updates the Gram blocks.
-    fn extend(&mut self, circuit: &Circuit, fresh: Vec<Vec<f64>>, flux: &Flux, threads: usize) {
+    fn extend(
+        &mut self,
+        circuit: &Circuit,
+        fresh: Vec<Vec<f64>>,
+        flux: &Flux,
+        threads: usize,
+    ) -> Result<(), String> {
         let added = apart_against(&self.flows, fresh);
         let k_new = added.len();
         if k_new == 0 {
-            return;
+            return Ok(());
         }
         let m = circuit.links.len();
         let mut packed = vec![0.0; m * k_new];
@@ -457,7 +472,7 @@ impl Known {
                 packed[l * k_new + c] = v;
             }
         }
-        let driven_packed = flux.times(&packed, k_new);
+        let driven_packed = flux.times(&packed, k_new)?;
         let mut added_driven = vec![vec![0.0; m]; k_new];
         for (l, row) in driven_packed.chunks_exact(k_new).enumerate() {
             for (dst, &v) in added_driven.iter_mut().zip(row) {
@@ -468,6 +483,7 @@ impl Known {
         self.flows.extend(added);
         self.driven.extend(added_driven);
         self.grow_blocks(circuit, old, threads);
+        Ok(())
     }
 
     /// Fills the newly added rows and columns (`>= old`) of `r_blocks` and

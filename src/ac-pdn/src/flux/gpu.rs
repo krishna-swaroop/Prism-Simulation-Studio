@@ -8,7 +8,8 @@
 use super::Source;
 use super::fmm::{NearFlat, Node};
 use bytemuck::{Pod, Zeroable};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use wgpu::util::DeviceExt;
 
 /// Default total GPU memory budget per [`super::Flux`] instance (bytes).
@@ -62,12 +63,20 @@ pub(super) struct GpuContext {
 }
 
 static GPU_CTX: OnceLock<Option<GpuContext>> = OnceLock::new();
+/// Set when the GPU refuses memory or stops answering; from then on this
+/// process uses the CPU.
+static FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the GPU has failed in this process.
+pub(super) fn failed() -> bool {
+    FAILED.load(Ordering::SeqCst)
+}
 
 impl GpuContext {
     /// Returns the shared hardware GPU context, or `None` if disabled or
     /// unavailable.
     pub(super) fn get() -> Option<&'static Self> {
-        if gpu_disabled() {
+        if gpu_disabled() || failed() {
             return None;
         }
         GPU_CTX.get_or_init(Self::init).as_ref()
@@ -104,6 +113,9 @@ impl GpuContext {
             ..Default::default()
         }))
         .ok()?;
+        // without these a full or lost GPU ends the process
+        device.on_uncaptured_error(Arc::new(|_| FAILED.store(true, Ordering::SeqCst)));
+        device.set_device_lost_callback(|_, _| FAILED.store(true, Ordering::SeqCst));
 
         let near_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("flux-near"),
@@ -181,6 +193,9 @@ impl GpuContext {
         let m2l_q4 = make_pipeline(&device, &m2l_pl, &m2l_shader, "m2l_q4");
         let m2l_q8 = make_pipeline(&device, &m2l_pl, &m2l_shader, "m2l_q8");
 
+        if failed() {
+            return None;
+        }
         let max_binding = limits.max_storage_buffer_binding_size.min(MAX_CHUNK_BYTES);
         let max_wg_x = limits.max_compute_workgroups_per_dimension.min(65_535);
         Some(Self {
@@ -394,6 +409,9 @@ impl GpuAxis {
         let (chunks, stream) = build_near_chunks(ctx, n, near, &own_buf, &out_buf, budget)?;
         // Flush buffer creation before the caller may trim host copies.
         ctx.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        if failed() {
+            return None;
+        }
         Some(Self {
             ctx,
             n,
@@ -716,6 +734,9 @@ impl GpuAxis {
         } else {
             None
         };
+        if failed() {
+            return None;
+        }
         Some(GpuEvalOut {
             targets,
             m2l_locals,

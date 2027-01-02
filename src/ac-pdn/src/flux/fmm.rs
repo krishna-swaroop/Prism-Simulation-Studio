@@ -7,7 +7,7 @@
 //! are packed into flat contiguous arrays for cache locality and GPU upload.
 
 use super::gpu::{GpuAxis, GpuContext};
-use super::{APART, POINTS, STEP, Source, away, pair};
+use super::{APART, BESIDE, POINTS, STEP, Source, away, pair};
 use crate::kernel::cut::par_map_items;
 use crate::policy::MU0;
 use peec_loop::kernel::Element;
@@ -206,15 +206,30 @@ struct P2mWeights {
 }
 
 impl P2mWeights {
-    fn new(at: [f64; 3], grid: &Grid) -> Self {
-        let mut wx = [0.0f32; 4];
-        let mut wy = [0.0f32; 4];
-        let mut wz = [0.0f32; 3];
-        let mut dwz = [0.0f32; 3];
-        fill_1d(at[0], &grid.ways[0], &mut wx);
-        fill_1d(at[1], &grid.ways[1], &mut wy);
-        fill_1d_and_deriv(at[2], &grid.ways[2], &mut wz, &mut dwz);
-        Self { wx, wy, wz, dwz }
+    /// The mean over the source's Gauss points: as they lie in a rectangle
+    /// along the axes, that of a product is the product of each axis's.
+    fn new(source: &Source, grid: &Grid) -> Self {
+        let mut all = Self {
+            wx: [0.0; 4],
+            wy: [0.0; 4],
+            wz: [0.0; 3],
+            dwz: [0.0; 3],
+        };
+        for side in [-1.0, 1.0] {
+            let at = |k: usize| source.at[k] + side * source.off[k];
+            let (mut x, mut y, mut z, mut dz) = ([0.0; 4], [0.0; 4], [0.0; 3], [0.0; 3]);
+            fill_1d(at(0), &grid.ways[0], &mut x);
+            fill_1d(at(1), &grid.ways[1], &mut y);
+            fill_1d_and_deriv(at(2), &grid.ways[2], &mut z, &mut dz);
+            let add = |to: &mut [f32], v: &[f32]| {
+                to.iter_mut().zip(v).for_each(|(t, v)| *t += 0.5 * v);
+            };
+            add(&mut all.wx, &x);
+            add(&mut all.wy, &y);
+            add(&mut all.wz, &z);
+            add(&mut all.dwz, &dz);
+        }
+        all
     }
 }
 
@@ -358,7 +373,7 @@ impl Along {
             for i in node.range.0..node.range.1 {
                 leaf_of[i] = tl as u32;
                 longs[i] = sources[i].long as f32;
-                p2m[i] = P2mWeights::new(sources[i].at, &node.grids[0]);
+                p2m[i] = P2mWeights::new(&sources[i], &node.grids[0]);
             }
         }
         let mut m2l = vec![Vec::new(); nodes.len()];
@@ -554,14 +569,17 @@ impl Along {
         least: u8,
         threads: usize,
         use_gpu: bool,
-    ) -> Vec<[[f32; Q]; 2]> {
+    ) -> Result<Vec<[[f32; Q]; 2]>, String> {
         let moments = self.upward(own, least, threads);
         let unit = (MU0 / (4.0 * std::f64::consts::PI)) as f32;
         if use_gpu
             && (Q == 4 || Q == 8)
             && let Some(gpu) = &self.gpu
-            && let Some(mut gpu_out) = gpu.eval(own, &moments, &self.nodes, &self.near, least)
         {
+            // what it holds may be gone from here, so the caller starts anew
+            let mut gpu_out = gpu
+                .eval(own, &moments, &self.nodes, &self.near, least)
+                .ok_or("the GPU stopped answering")?;
             let locals = if gpu.has_m2l()
                 && let (Some(raw), Some(offsets)) = (&gpu_out.m2l_locals, gpu.m2l_offsets())
             {
@@ -574,7 +592,7 @@ impl Along {
                 (&moments, &locals),
                 (least, unit, !gpu.has_m2p(), threads),
             );
-            return gpu_out.targets;
+            return Ok(gpu_out.targets);
         }
         let locals = self.m2l_and_downward(&moments, least, threads);
         let every: Vec<usize> = (0..self.sources.len()).collect();
@@ -584,7 +602,7 @@ impl Along {
                 .map(|&i| self.eval_target(i, own, &moments, &locals, least, unit))
                 .collect::<Vec<_>>()
         });
-        parts.into_iter().flatten().collect()
+        Ok(parts.into_iter().flatten().collect())
     }
 
     /// Refines GPU-computed M2L grids onto each node's grid 0 and runs
@@ -1032,8 +1050,8 @@ fn split(
     for s in mine.iter() {
         max_size = max_size.max(s.size);
         for k in 0..3 {
-            lo[k] = lo[k].min(s.at[k]);
-            hi[k] = hi[k].max(s.at[k]);
+            lo[k] = lo[k].min(s.at[k] - s.off[k]);
+            hi[k] = hi[k].max(s.at[k] + s.off[k]);
         }
     }
     let centre = [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k]));
@@ -1085,13 +1103,15 @@ fn dual_walk(
 ) {
     let (tn, sn) = (&nodes[t], &nodes[s]);
     let d = away(tn.centre, sn.centre);
+    // both sides' pieces are a few points each, as in `pair`
+    let apart = BESIDE * tn.max_size.max(sn.max_size);
     let off_s = if sn.radius > 0.0 {
-        (d - tn.radius - APART * tn.max_size) / sn.radius
+        (d - tn.radius - apart) / sn.radius
     } else {
         f64::INFINITY
     };
     let off_t = if tn.radius > 0.0 {
-        (d - sn.radius - APART * tn.max_size) / tn.radius
+        (d - sn.radius - apart) / tn.radius
     } else {
         f64::INFINITY
     };
@@ -1147,7 +1167,9 @@ fn plan_cands(
     let mut stack = cands.to_vec();
     while let Some(k) = stack.pop() {
         let node = &nodes[k];
-        let off = (away(s.at, node.centre) - APART * s.size) / node.radius;
+        // the target is one point here, what the box holds a few each
+        let apart = (APART * s.size).max(BESIDE * node.max_size);
+        let off = (away(s.at, node.centre) - apart) / node.radius;
         let grid = COARSE.iter().filter(|c| off > **c).count();
         let small = node.parts.is_none() && grid < COARSE.len();
         if off > FAR && !small {

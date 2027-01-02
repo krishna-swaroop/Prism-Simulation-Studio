@@ -21,7 +21,7 @@ pub(super) const POINTS: [[usize; 3]; 3] = [[4, 4, 3], [3, 3, 3], [2, 2, 2]];
 /// Two elements are points to each other past this many of their sizes.
 pub(super) const APART: f64 = 5.0;
 /// Two elements are a few points each past this many; nearer, the closed form.
-const BESIDE: f64 = 1.5;
+pub(super) const BESIDE: f64 = 1.5;
 /// Targets one thread takes at a time.
 const RUN: usize = 256;
 
@@ -35,6 +35,14 @@ pub(super) struct Source {
     pub long: f64,
     /// Gauss points, two along the current and two across.
     pub few: [[f64; 3]; 4],
+    /// How far those lie from its middle along each axis.
+    pub off: [f64; 3],
+}
+
+/// Whether the GPU has failed in this process, which then does without.
+#[must_use]
+pub fn gpu_failed() -> bool {
+    gpu::failed()
 }
 
 /// The flux through every element from the currents in all.
@@ -170,19 +178,23 @@ impl Flux {
     }
 
     /// `L x` for `q` patterns of current, `x` with an element's side by side.
-    #[must_use]
-    pub fn times(&self, x: &[f64], q: usize) -> Vec<f64> {
+    ///
+    /// # Errors
+    /// The GPU failed; a [`Flux`] built anew does without.
+    pub fn times(&self, x: &[f64], q: usize) -> Result<Vec<f64>, String> {
         self.as_told(x, q, 0, true)
     }
 
     /// The same within a few percent, for much less work.
-    #[must_use]
-    pub fn nearly(&self, x: &[f64], q: usize) -> Vec<f64> {
+    ///
+    /// # Errors
+    /// As [`Self::times`].
+    pub fn nearly(&self, x: &[f64], q: usize) -> Result<Vec<f64>, String> {
         self.as_told(x, q, 2, true)
     }
 
     /// With far boxes' grid no finer than the one of this number.
-    fn as_told(&self, x: &[f64], q: usize, grid: u8, use_gpu: bool) -> Vec<f64> {
+    fn as_told(&self, x: &[f64], q: usize, grid: u8, use_gpu: bool) -> Result<Vec<f64>, String> {
         let nf = self.foils.count;
         let threads = self.foils.threads;
         // per foil its current, and that times its height over the middle
@@ -209,7 +221,7 @@ impl Flux {
         for chunk in sum_chunks {
             sums.extend_from_slice(&chunk);
         }
-        let all = self.foils.times(&sums, q, grid, use_gpu);
+        let all = self.foils.times(&sums, q, grid, use_gpu)?;
         let ne = self.of.len();
         let elem_ranges: Vec<(usize, usize)> = (0..ne)
             .step_by(4096)
@@ -236,7 +248,7 @@ impl Flux {
         for chunk in out_chunks {
             out.extend_from_slice(&chunk);
         }
-        out
+        Ok(out)
     }
 
     /// Pairs told one by one, and boxes told as points.
@@ -314,19 +326,19 @@ impl Foils {
 
     /// Per foil, for `q` patterns, the flux and then its slope as the foil
     /// rises, from the currents and then the currents times their height.
-    fn times(&self, x: &[f64], q: usize, grid: u8, use_gpu: bool) -> Vec<f64> {
+    fn times(&self, x: &[f64], q: usize, grid: u8, use_gpu: bool) -> Result<Vec<f64>, String> {
         let mut out = vec![0.0; self.count * 2 * q];
         let mut from = 0;
         while from < q {
             let to = (from + 8).min(q);
             if to - from > 4 {
-                self.some::<8>(x, (from..to, q, grid, use_gpu), &mut out);
+                self.some::<8>(x, (from..to, q, grid, use_gpu), &mut out)?;
             } else {
-                self.some::<4>(x, (from..to, q, grid, use_gpu), &mut out);
+                self.some::<4>(x, (from..to, q, grid, use_gpu), &mut out)?;
             }
             from = to;
         }
-        out
+        Ok(out)
     }
 
     /// [`Self::times`] for the patterns `which` of `q`, no more than `Q`.
@@ -335,7 +347,7 @@ impl Foils {
         x: &[f64],
         (which, q, grid, use_gpu): (std::ops::Range<usize>, usize, u8, bool),
         out: &mut [f64],
-    ) {
+    ) -> Result<(), String> {
         for axis in &self.axes {
             let one = |s: &Source| {
                 let from = &x[s.name as usize * 2 * q..(s.name as usize + 1) * 2 * q];
@@ -346,7 +358,7 @@ impl Foils {
                 to
             };
             let own: Vec<[[f32; Q]; 2]> = axis.sources.iter().map(one).collect();
-            let parts = axis.eval(&own, grid, self.threads, use_gpu);
+            let parts = axis.eval(&own, grid, self.threads, use_gpu)?;
             for (s, [flux, slope]) in axis.sources.iter().zip(parts) {
                 let to = &mut out[s.name as usize * 2 * q..(s.name as usize + 1) * 2 * q];
                 for (n, k) in which.clone().enumerate() {
@@ -354,6 +366,7 @@ impl Foils {
                 }
             }
         }
+        Ok(())
     }
 
     /// Pairs told one by one, and boxes told as points.
@@ -413,7 +426,13 @@ fn source(name: usize, element: &Element, axis: Axis) -> Option<Source> {
         }
         p
     });
+    let mut from_middle = [0.0; 3];
+    from_middle[axis.index()] = off * long;
+    if let Some(k) = flat {
+        from_middle[k] = off * wide;
+    }
     Some(Source {
+        off: from_middle,
         name: u32::try_from(name).ok()?,
         at,
         size: long.hypot(wide),
@@ -500,7 +519,7 @@ mod tests {
                 x.extend([more * sign, more * sign * (j - 11.5)]);
             }
         }
-        let fast = Flux::new(&all, 2)?.times(&x, 2);
+        let fast = Flux::new(&all, 2)?.times(&x, 2)?;
         for n in 0..2 {
             let mut top: f64 = 0.0;
             let mut off: f64 = 0.0;
@@ -517,6 +536,43 @@ mod tests {
             }
             assert!(off < 2e-3 * top, "{off:e} of {top:e}");
         }
+        Ok(())
+    }
+
+    /// Fine cells beside long ones, as tracks meet planes: what a long piece
+    /// drives through a small one is no more a point's than the other way.
+    #[test]
+    fn long_pieces_far_off_are_no_points_to_small_ones() -> Result<(), String> {
+        let mut all = Vec::new();
+        let mut add = |lo: [f64; 3], hi: [f64; 3]| -> Result<(), String> {
+            let bar = Bar::new(lo, hi, Axis::X).map_err(|e| e.to_string())?;
+            all.push(Some(bar.into()));
+            Ok(())
+        };
+        // 40 x 40 cells of 0.1 mm beside 12 x 24 pieces of 4 mm x 0.5 mm
+        for (i, j) in (0..1600).map(|k| (f64::from(k % 40), f64::from(k / 40))) {
+            let d = 0.1e-3;
+            add([i * d, j * d, 0.0], [(i + 1.0) * d, (j + 1.0) * d, 0.0])?;
+        }
+        for (i, j) in (0..288).map(|k| (f64::from(k % 12), f64::from(k / 12))) {
+            let (x, y) = (5e-3 + 4e-3 * i, -4e-3 + 0.5e-3 * j);
+            add([x, y, 0.0], [x + 4e-3, y + 0.5e-3, 0.0])?;
+        }
+        let x: Vec<f64> = (0..all.len())
+            .map(|k| if k < 1600 { 0.0 } else { 1.0 })
+            .collect();
+        let fast = Flux::new(&all, 2)?.times(&x, 1)?;
+        let mut worst: f64 = 0.0;
+        for (k, a) in all.iter().enumerate().take(1600).step_by(37) {
+            let mut sum = 0.0;
+            for b in &all[1600..] {
+                if let (Some(a), Some(b)) = (a, b) {
+                    sum += evaluate(a, b).map_err(|e| e.to_string())?.value;
+                }
+            }
+            worst = worst.max((fast[k] / sum - 1.0).abs());
+        }
+        assert!(worst < 2e-3, "{worst:e}");
         Ok(())
     }
 
@@ -566,8 +622,8 @@ mod tests {
             let x: Vec<f64> = (0..all.len() * q)
                 .map(|idx| ((idx * 37 + 13) % 97) as f64 / 48.0 - 1.0)
                 .collect();
-            let cpu = flux.as_told(&x, q, grid, false);
-            let gpu = flux.as_told(&x, q, grid, true);
+            let cpu = flux.as_told(&x, q, grid, false)?;
+            let gpu = flux.as_told(&x, q, grid, true)?;
             let top = cpu.iter().map(|v| v.abs()).fold(0.0, f64::max);
             let off = cpu
                 .iter()
@@ -584,7 +640,7 @@ mod tests {
         flux.foils.upload_gpu(ctx, gpu::budget_bytes(), true);
         assert!(flux.foils.axes.iter().all(|a| a.near.pairs.is_empty()));
         for (q, grid, x, cpu, top) in cpus {
-            let gpu = flux.as_told(&x, q, grid, true);
+            let gpu = flux.as_told(&x, q, grid, true)?;
             let off = cpu
                 .iter()
                 .zip(&gpu)
