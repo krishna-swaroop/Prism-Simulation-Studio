@@ -438,9 +438,9 @@ pub fn model(bundle: &[u8], nets: (&str, &str), parts: &[String]) -> Result<Mode
 /// # Errors
 /// As [`model`].
 pub fn plain(bundle: &[u8], nets: (&str, &str), parts: &[String]) -> Result<Model, String> {
-    // a part whose barrels cross no cavity stands across a gap of its layer,
-    // which then needs all the copper there
-    let mut flat = BTreeSet::new();
+    // a part stands across a gap of its layer, which then needs all the copper
+    // there
+    let mut flat: BTreeSet<usize> = (0..parts.len()).collect();
     loop {
         let (m, more) = build(bundle, nets, (parts, Some(&flat)))?;
         if more.is_subset(&flat) {

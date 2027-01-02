@@ -189,10 +189,17 @@ impl Cell {
         }
     }
 
-    /// The same with its flux shared among parts of it.
+    /// The same with its flux shared among parts of it. Seen from some way off
+    /// it is the triangle with even flux, moved to where the middle of the flux is.
     #[must_use]
     pub fn of_parts(mut self, parts: impl Iterator<Item = ([Pt; 3], f64)>) -> Self {
         self.parts = parts.map(|(p, share)| (share, Self::new(p))).collect();
+        let middle = [0, 1].map(|k| self.parts.iter().map(|(s, c)| s * c.centre[k]).sum());
+        let by = sub(middle, self.centre);
+        for p in self.p.iter_mut().chain(&mut self.at) {
+            *p = [p[0] + by[0], p[1] + by[1]];
+        }
+        self.centre = middle;
         self
     }
 
@@ -206,7 +213,7 @@ impl Cell {
     /// `f` between two triangles, by their parts if they are close.
     fn by_parts(a: &Self, b: &Self, f: &dyn Fn(&Self, &Self) -> f64) -> Option<f64> {
         let none = a.parts.is_empty() && b.parts.is_empty();
-        if none || dist(a.centre, b.centre) > FAR * a.size.max(b.size) {
+        if none || dist(a.centre, b.centre) > NEAR * a.size.max(b.size) {
             return None;
         }
         let all = a.each().flat_map(|x| b.each().map(move |y| (x, y)));
@@ -250,8 +257,12 @@ impl Cell {
         -4.0 / 3.0 * l.iter().map(one).sum::<f64>()
     }
 
-    /// The mean over `self` of [`Self::mean`] of `other`, `z` apart.
+    /// The mean between the two, `z` apart: over the points of the smaller of
+    /// the other's own mean.
     fn with(&self, other: &Self, z: f64) -> f64 {
+        if self.area > other.area {
+            return other.with(self, z);
+        }
         // exact to the fifth order (Radon 1948)
         const RULE: [(f64, f64); 2] = [
             (0.470_142_064_105_115, 0.132_394_152_788_506),
@@ -308,7 +319,7 @@ impl Cell {
             }
             return [rx * scale, ry * scale];
         }
-        if !self.parts.is_empty() {
+        if !self.parts.is_empty() && d2 < (NEAR * self.size).powi(2) {
             let all = self.parts.iter();
             return all.fold([0.0; 2], |s, (share, c)| {
                 let g = c.slope(x, side, over);
@@ -391,7 +402,7 @@ pub fn same(a: &Cell, b: &Cell, sides: &[Side; 2]) -> f64 {
         let own = if d < 1e-9 * size {
             2.0 * a.with_itself()
         } else {
-            a.with(b, 0.0) + b.with(a, 0.0)
+            2.0 * a.with(b, 0.0)
         };
         0.5 * met.count() as f64 * own + between(a, b, &smooth)
     };
@@ -413,7 +424,7 @@ pub fn across(a: &Cell, b: &Cell, h: f64) -> f64 {
         between(a, b, &all)
     } else {
         // the two nearest images over the triangles as they are
-        a.with(b, h) + b.with(a, h) + between(a, b, &|r| all(r) - 2.0 / r.hypot(h))
+        2.0 * a.with(b, h) + between(a, b, &|r| all(r) - 2.0 / r.hypot(h))
     };
     v / TAU
 }

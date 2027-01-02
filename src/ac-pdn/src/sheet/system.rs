@@ -1028,9 +1028,7 @@ impl<'a> System<'a> {
             let (k, s) = g.cells[n];
             for (m, to) in to.iter_mut().enumerate().skip(n) {
                 let (l, t) = g.cells[m];
-                let there = self.pair((l, t, &cells[m]), (k, s, &cells[n]), 1.0);
-                let back = self.pair((k, s, &cells[n]), (l, t, &cells[m]), 1.0);
-                *to = 0.5 * (there + back);
+                *to = self.pair((l, t, &cells[m]), (k, s, &cells[n]), 1.0);
             }
         });
         mirror(&mut potential);

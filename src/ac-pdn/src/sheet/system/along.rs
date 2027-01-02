@@ -134,7 +134,8 @@ impl System<'_> {
         let r = shapes.ncols();
         let here: Vec<(usize, Cell)> = some
             .iter()
-            .map(|&m| (g.cells[m].1 as usize, cells[m].clone()))
+            .map(|&m| g.cells[m].1 as usize)
+            .map(|t| (t, Cell::new(self.plan.corners(t))))
             .collect();
         let thick = self.layers.thickness[l];
         // half of each side's field, squared
