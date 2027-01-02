@@ -19,6 +19,8 @@ union ArtifactKind {
   "quantity-pack",
   @doc("A prism mesh pack: one slice's cells with per-cell values per frame (a pi-ac field job's plane voltage, frames v_abs and v_phase_deg; a thermal run's temperature on each conductor slice).")
   "mesh-pack",
+  @doc("A Touchstone version 1 file (.sNp) of the ports' network over frequency, which other simulators read.")
+  "touchstone",
 }
 
 model ResultArtifact {

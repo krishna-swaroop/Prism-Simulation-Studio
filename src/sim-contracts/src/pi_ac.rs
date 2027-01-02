@@ -65,6 +65,43 @@ impl PiAcSettings {
     }
 }
 
+/// `PiAcNetwork`; every member but `parts` has its default in
+/// [`PiAcNetwork::resolve`].
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct PiAcNetwork {
+    /// `bare` or `fitted`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<String>,
+    /// `s`, `z` or `y`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_ohm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<Vec<String>>,
+}
+
+/// [`PiAcNetwork`] with the contract's defaults filled in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PiAcNetworkResolved {
+    pub board: String,
+    pub parameter: String,
+    pub reference_ohm: f64,
+    pub parts: Option<Vec<String>>,
+}
+
+impl PiAcNetwork {
+    /// Fills in the contract's defaults, recording each.
+    pub fn resolve(&mut self, d: &mut Defaults) -> PiAcNetworkResolved {
+        PiAcNetworkResolved {
+            board: d.fill("/network/board", &mut self.board, "bare".to_owned()),
+            parameter: d.fill("/network/parameter", &mut self.parameter, "s".to_owned()),
+            reference_ohm: d.fill("/network/reference_ohm", &mut self.reference_ohm, 50.0),
+            parts: self.parts.clone(),
+        }
+    }
+}
+
 /// `PiAcAnalysis`.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct PiAcAnalysis {
@@ -82,6 +119,8 @@ pub struct PiAcAnalysis {
     pub vrm_terminal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<PiAcNetwork>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<PiAcSettings>,
 }
@@ -217,6 +256,29 @@ pub struct PiField {
     pub ports: Vec<PiFieldPort>,
 }
 
+/// `PiNetworkPort`; `role` is a `PiPortRole`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct PiNetworkPort {
+    pub name: String,
+    pub part: String,
+    pub rail: String,
+    pub role: String,
+}
+
+/// `PiNetworkFile`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct PiNetworkFile {
+    pub path: String,
+    pub board: String,
+    pub parameter: String,
+    pub reference_ohm: f64,
+    pub points: u32,
+    pub ports: Vec<PiNetworkPort>,
+    pub largest_gain: f64,
+    pub largest_gain_hz: f64,
+    pub asymmetry: f64,
+}
+
 /// `PiAcSummary`.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct PiAcSummary {
@@ -231,4 +293,6 @@ pub struct PiAcSummary {
     pub findings: Vec<PiFinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<PiField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<PiNetworkFile>,
 }

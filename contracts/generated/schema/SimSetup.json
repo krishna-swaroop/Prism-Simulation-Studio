@@ -1265,6 +1265,10 @@
                     },
                     "description": "Extra observed parts, for transfer impedance and mode shapes."
                 },
+                "network": {
+                    "$ref": "#/$defs/PiAcNetwork",
+                    "description": "Present: also write the rails' network as a Touchstone file."
+                },
                 "settings": {
                     "$ref": "#/$defs/PiAcSettings"
                 }
@@ -1871,6 +1875,36 @@
                 "not": {}
             },
             "description": "pi-ac: a load the impedance check judges."
+        },
+        "PiAcNetwork": {
+            "type": "object",
+            "properties": {
+                "board": {
+                    "$ref": "#/$defs/PiNetworkBoard",
+                    "description": "Default bare. It takes a solve with more ports than the check's, which the droop and decoupling of this check then re-use."
+                },
+                "parameter": {
+                    "$ref": "#/$defs/PiNetworkParameter",
+                    "description": "Default s. The file holds Z and Y normalised to the reference, as its version asks: Z / R and Y R."
+                },
+                "reference_ohm": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Reference impedance of every port, ohms. Default 50."
+                },
+                "parts": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "minItems": 1,
+                    "description": "Write only the ports of these parts (reference designators); the ports left out stay open. Absent: every port. A file grows with the square of its ports."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "The rails' multi-port network, written as a Touchstone version 1 file for other\nsimulators. Its points are the sweep's: there is none at DC."
         },
         "PiAcSettings": {
             "type": "object",
@@ -2868,6 +2902,36 @@
             "type": "object",
             "properties": {},
             "unevaluatedProperties": {}
+        },
+        "PiNetworkBoard": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "bare",
+                    "description": "The bare board: a port at every load, regulator, probe and two-pin site, no part fitted, for a receiver that fits its own. Only the parts that join two rails are in it."
+                },
+                {
+                    "type": "string",
+                    "const": "fitted",
+                    "description": "The board with every modelled part fitted, seen from the loads and probes."
+                }
+            ]
+        },
+        "PiNetworkParameter": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "s"
+                },
+                {
+                    "type": "string",
+                    "const": "z"
+                },
+                {
+                    "type": "string",
+                    "const": "y"
+                }
+            ]
         },
         "SiteChange": {
             "type": "object",

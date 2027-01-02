@@ -30,6 +30,11 @@ says which values it assumed because the board or the setup did not give them.
 field data out, no server and no account. They fit in a script, in CI or behind
 another tool.
 
+A `pi-ac` analysis with `"network": {}` also writes its rails as an
+S-parameter file (`.sNp`) for another simulator: the bare board with a named
+port at every load, regulator and capacitor site, or the fitted board
+([what is in it](docs/sim/adr/sim-adr-0029-a-rail-network-is-written-as-touchstone.md)).
+
 **KiCAD Prism.** Simulation Studio is a tab in
 [KiCAD Prism](https://github.com/krishna-swaroop/KiCAD-Prism). You set up the
 power tree in the browser, run an analysis, and see the result on the 3D board.

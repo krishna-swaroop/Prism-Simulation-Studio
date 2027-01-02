@@ -1,7 +1,8 @@
 //! Reader for Touchstone 1.x and 2.0 network data files (IBIS Open Forum,
-//! Touchstone File Format Specification, Version 2.0, ratified 2009).
+//! Touchstone File Format Specification, Version 2.0, ratified 2009), and a
+//! writer of version 1, which other simulators read most widely.
 //!
-//! Supported: S, Y and Z data; RI, MA and DB number formats; Hz, kHz, MHz
+//! The reader supports: S, Y and Z data; RI, MA and DB number formats; Hz, kHz, MHz
 //! and GHz; per-port reference impedance (`[Reference]`, 2.0 only); Full,
 //! Lower and Upper matrix formats; both two-port orders. Rejected with a
 //! named error: G and H parameters, mixed-mode data. Noise data is skipped.
@@ -14,8 +15,10 @@
 //!   states the order with `[Two-Port Data Order]`.
 
 mod read;
+mod write;
 
 pub use read::parse;
+pub use write::{Header, Writer};
 
 use crate::Complex64;
 use crate::network::NetworkError;

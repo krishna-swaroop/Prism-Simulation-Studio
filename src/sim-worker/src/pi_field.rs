@@ -106,6 +106,7 @@ pub fn run(
             drive: req.drive.clone(),
             ports,
         }),
+        network: None,
     };
     Ok(Produced {
         summary: AnalysisSummary::PiAc(summary),

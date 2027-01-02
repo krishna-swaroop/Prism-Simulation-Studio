@@ -257,7 +257,7 @@ export interface components {
         "Prism.Sim.Contracts.A0.AnalysisRealization": components["schemas"]["Prism.Sim.Contracts.A0.DcDropRealization"] | components["schemas"]["Prism.Sim.Contracts.A0.PiAcRealization"] | components["schemas"]["Prism.Sim.Contracts.A0.DecouplingRealization"] | components["schemas"]["Prism.Sim.Contracts.A0.PdnTransientRealization"] | components["schemas"]["Prism.Sim.Contracts.A0.ThermalRealization"] | components["schemas"]["Prism.Sim.Contracts.A0.LoopInductanceRealization"];
         "Prism.Sim.Contracts.A0.AnalysisSummary": components["schemas"]["Prism.Sim.Contracts.A0.DcDropSummary"] | components["schemas"]["Prism.Sim.Contracts.A0.PiAcSummary"] | components["schemas"]["Prism.Sim.Contracts.A0.DecouplingSummary"] | components["schemas"]["Prism.Sim.Contracts.A0.PdnTransientSummary"] | components["schemas"]["Prism.Sim.Contracts.A0.ThermalSummary"] | components["schemas"]["Prism.Sim.Contracts.A0.LoopInductanceSummary"];
         /** @enum {string} */
-        "Prism.Sim.Contracts.A0.ArtifactKind": "vtk-unstructured-grid" | "quantity-pack" | "mesh-pack";
+        "Prism.Sim.Contracts.A0.ArtifactKind": "vtk-unstructured-grid" | "quantity-pack" | "mesh-pack" | "touchstone";
         /** @description Regulator tier 4: adaptive voltage positioning; r_droop inside the loop band, the network outside it. */
         "Prism.Sim.Contracts.A0.AvpRegulatorModel": {
             /**
@@ -2218,6 +2218,8 @@ export interface components {
             vrm_terminal?: components["schemas"]["Prism.Sim.Contracts.A0.Slug"];
             /** @description Extra observed parts, for transfer impedance and mode shapes. */
             probes?: string[];
+            /** @description Present: also write the rails' network as a Touchstone file. */
+            network?: components["schemas"]["Prism.Sim.Contracts.A0.PiAcNetwork"];
             settings?: components["schemas"]["Prism.Sim.Contracts.A0.PiAcSettings"];
         };
         /** @description pi-ac: a load the impedance check judges. */
@@ -2229,6 +2231,23 @@ export interface components {
             rail: components["schemas"]["Prism.Sim.Contracts.A0.Slug"];
             /** @description Target to judge it against (a setup target id). Absent: the target the tree load of this id gives with its step and the rail's ripple limit; without those, curves only. */
             target?: components["schemas"]["Prism.Sim.Contracts.A0.Slug"];
+        };
+        /**
+         * @description The rails' multi-port network, written as a Touchstone version 1 file for other
+         *     simulators. Its points are the sweep's: there is none at DC.
+         */
+        "Prism.Sim.Contracts.A0.PiAcNetwork": {
+            /** @description Default bare. It takes a solve with more ports than the check's, which the droop and decoupling of this check then re-use. */
+            board?: components["schemas"]["Prism.Sim.Contracts.A0.PiNetworkBoard"];
+            /** @description Default s. The file holds Z and Y normalised to the reference, as its version asks: Z / R and Y R. */
+            parameter?: components["schemas"]["Prism.Sim.Contracts.A0.PiNetworkParameter"];
+            /**
+             * Format: double
+             * @description Reference impedance of every port, ohms. Default 50.
+             */
+            reference_ohm?: number;
+            /** @description Write only the ports of these parts (reference designators); the ports left out stay open. Absent: every port. A file grows with the square of its ports. */
+            parts?: string[];
         };
         /** @description Settings used, with every default the engine filled in (sim-adr-0016). */
         "Prism.Sim.Contracts.A0.PiAcRealization": {
@@ -2296,6 +2315,8 @@ export interface components {
             couplings: components["schemas"]["Prism.Sim.Contracts.A0.PiCoupling"][];
             findings: components["schemas"]["Prism.Sim.Contracts.A0.PiFinding"][];
             field?: components["schemas"]["Prism.Sim.Contracts.A0.PiField"];
+            /** @description Present when the analysis asks for its network. */
+            network?: components["schemas"]["Prism.Sim.Contracts.A0.PiNetworkFile"];
         };
         "Prism.Sim.Contracts.A0.PiCoupling": {
             a: string;
@@ -2392,6 +2413,47 @@ export interface components {
             /** @description Observed ports within 3 dB of the strongest. */
             antinodes: string[];
         };
+        /** @enum {string} */
+        "Prism.Sim.Contracts.A0.PiNetworkBoard": "bare" | "fitted";
+        /** @description The Touchstone file a pi-ac analysis was asked for. */
+        "Prism.Sim.Contracts.A0.PiNetworkFile": {
+            /** @description The artifact's path. */
+            path: string;
+            board: components["schemas"]["Prism.Sim.Contracts.A0.PiNetworkBoard"];
+            parameter: components["schemas"]["Prism.Sim.Contracts.A0.PiNetworkParameter"];
+            /** Format: double */
+            reference_ohm: number;
+            /**
+             * Format: int32
+             * @description Frequency points, rising.
+             */
+            points: number;
+            /** @description In the file's order. */
+            ports: components["schemas"]["Prism.Sim.Contracts.A0.PiNetworkPort"][];
+            /**
+             * Format: double
+             * @description The largest singular value of S over the sweep, as solved: above 1 the network is not passive.
+             */
+            largest_gain: number;
+            /** Format: double */
+            largest_gain_hz: number;
+            /**
+             * Format: double
+             * @description The largest |S_ij - S_ji| over the sweep, as solved: 0 for a reciprocal network.
+             */
+            asymmetry: number;
+        };
+        /** @enum {string} */
+        "Prism.Sim.Contracts.A0.PiNetworkParameter": "s" | "z" | "y";
+        /** @description A port of a written network: from the part's pads on the rail to its pads on the reference. */
+        "Prism.Sim.Contracts.A0.PiNetworkPort": {
+            /** @description Its name in the file. */
+            name: string;
+            /** @description Reference designator. */
+            part: string;
+            rail: components["schemas"]["Prism.Sim.Contracts.A0.Slug"];
+            role: components["schemas"]["Prism.Sim.Contracts.A0.PiPortRole"];
+        };
         "Prism.Sim.Contracts.A0.PiPartSummary": {
             part: string;
             /** @description Its port in the extraction. */
@@ -2401,6 +2463,8 @@ export interface components {
             derates: boolean;
             if_removed: components["schemas"]["Prism.Sim.Contracts.A0.PiRemoval"][];
         };
+        /** @enum {string} */
+        "Prism.Sim.Contracts.A0.PiPortRole": "load" | "probe" | "regulator" | "sense" | "site";
         /** @description One load's worst margin with a part removed. */
         "Prism.Sim.Contracts.A0.PiRemoval": {
             load: components["schemas"]["Prism.Sim.Contracts.A0.Slug"];

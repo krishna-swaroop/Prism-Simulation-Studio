@@ -128,6 +128,44 @@ model PiField {
   ports: PiFieldPort[];
 }
 
+union PiPortRole {
+  "load",
+  "probe",
+  "regulator",
+  @doc("Where a regulator senses, when no other port stands there.")
+  "sense",
+  @doc("A two-pin footprint between the rail and the reference, fitted or not.")
+  "site",
+}
+
+@doc("A port of a written network: from the part's pads on the rail to its pads on the reference.")
+model PiNetworkPort {
+  @doc("Its name in the file.")
+  name: string;
+  @doc("Reference designator.")
+  part: string;
+  rail: Slug;
+  role: PiPortRole;
+}
+
+@doc("The Touchstone file a pi-ac analysis was asked for.")
+model PiNetworkFile {
+  @doc("The artifact's path.")
+  path: string;
+  board: PiNetworkBoard;
+  parameter: PiNetworkParameter;
+  reference_ohm: float64;
+  @doc("Frequency points, rising.")
+  @minValue(1) points: int32;
+  @doc("In the file's order.")
+  @minItems(1) ports: PiNetworkPort[];
+  @doc("The largest singular value of S over the sweep, as solved: above 1 the network is not passive.")
+  largest_gain: float64;
+  largest_gain_hz: float64;
+  @doc("The largest |S_ij - S_ji| over the sweep, as solved: 0 for a reciprocal network.")
+  asymmetry: float64;
+}
+
 @doc("""
   pi-ac result. Curves are series fields: z-<load> (with parts), z-<load>-bare,
   z-<load>-nominal (parts without derating, when any part derates) and
@@ -144,6 +182,8 @@ model PiAcSummary {
   couplings: PiCoupling[];
   findings: PiFinding[];
   field?: PiField;
+  @doc("Present when the analysis asks for its network.")
+  network?: PiNetworkFile;
 }
 
 @doc("A change and the outcome predicted for it, exact when the stored solve covers it, else a first-order estimate.")

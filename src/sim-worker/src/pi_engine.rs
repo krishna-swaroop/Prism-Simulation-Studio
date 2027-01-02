@@ -333,7 +333,9 @@ pub fn run(
     geometry: &prism_geometry::Geometry<'_>,
     progress: &mut Progress,
 ) -> Result<Produced, Failure> {
-    let pl = plan(staged, analysis, geometry)?;
+    let mut pl = plan(staged, analysis, geometry)?;
+    let network = pl.a.network.as_mut();
+    let network = network.map(|n| n.resolve(&mut pl.defaults));
     let freqs = pi_extract::sweep(pl.s.f_min_hz, pl.s.f_max_hz, pl.s.points);
     let cache = cache_dir(staged);
     let models = pi_regulator::models(staged, &pl)?;
@@ -381,7 +383,12 @@ pub fn run(
     };
     let nominal = (fitted && derates).then(|| variant(NOMINAL)).transpose()?;
     progress.stage("evaluate");
-    judge(staged, &pl, (&loaded, &bare, nominal.as_ref()), &models)
+    let mut out = judge(staged, &pl, (&loaded, &bare, nominal.as_ref()), &models)?;
+    if let Some(wanted) = network {
+        let run = (&loaded, models.as_slice());
+        crate::pi_export::add(staged, &pl, &wanted, run, (&mut out, progress))?;
+    }
+    Ok(out)
 }
 
 /// The check's variant without parts, and with them not derated.
@@ -451,7 +458,7 @@ fn stamped(
 
 /// The regulators that sense at another port, at their seats in `x`: their
 /// plan port and site.
-fn remote(
+pub(crate) fn remote(
     staged: &Staged,
     pl: &Plan,
     models: &[Option<Part>],
@@ -516,7 +523,7 @@ fn observed(pl: &Plan, x: &Extraction) -> Result<Vec<(String, usize)>, Failure> 
 
 /// A run's observed ports over its sweep, with `sites` attached for good: like
 /// the parts of the run itself, none is a site of the evaluation.
-fn evaluated(
+pub(crate) fn evaluated(
     x: &Extraction,
     obs: &[usize],
     sites: &[(usize, Site)],

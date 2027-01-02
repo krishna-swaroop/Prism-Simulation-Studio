@@ -23,6 +23,7 @@ mod pi_decoupling;
 mod pi_decoupling_out;
 mod pi_droop;
 mod pi_engine;
+mod pi_export;
 mod pi_extract;
 mod pi_field;
 mod pi_links;

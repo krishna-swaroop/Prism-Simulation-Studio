@@ -69,6 +69,7 @@ fn pi_ac_results_and_the_field_job_round_trip() {
     for name in [
         "SimResult.valid.pi-ac.json",
         "SimResult.valid.pi-ac-field.json",
+        "SimResult.valid.pi-ac-network.json",
     ] {
         let r: SimResult = round_trip(name);
         assert!(
@@ -78,4 +79,26 @@ fn pi_ac_results_and_the_field_job_round_trip() {
     }
     let j: SimJob = round_trip("SimJob.valid.field.json");
     assert_eq!(j.field.map(|f| f.drive), Some("mcu".to_owned()));
+}
+
+#[test]
+fn a_network_asked_for_without_settings_is_the_bare_board_at_50_ohm() {
+    let setup: SimSetup = round_trip("SimSetup.valid.pi-ac-network.json");
+    let resolved = |id: &str| {
+        let a = setup.analysis(id).unwrap_or_else(|| panic!("no {id}"));
+        let Ok(Some(AnalysisSpec::PiAc(pi))) = a.spec() else {
+            panic!("not pi-ac");
+        };
+        let mut defaults = sim_contracts::Defaults::default();
+        let network = pi.network.map(|mut n| n.resolve(&mut defaults));
+        let network = network.unwrap_or_else(|| panic!("{id}: no network"));
+        (network, defaults.0.len())
+    };
+    let (n, filled) = resolved("z-bare");
+    assert_eq!((n.board.as_str(), n.parameter.as_str()), ("bare", "s"));
+    assert!((n.reference_ohm - 50.0).abs() < 1e-12 && n.parts.is_none());
+    assert_eq!(filled, 3);
+    let (n, filled) = resolved("z");
+    assert_eq!((n.board.as_str(), n.parameter.as_str()), ("fitted", "z"));
+    assert_eq!(filled, 0);
 }
