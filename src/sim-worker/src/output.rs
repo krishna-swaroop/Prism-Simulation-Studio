@@ -1,12 +1,14 @@
 //! Writing result files next to the job.
 
 use prism_bundle::manifest::sha256_hex;
+use sha2::{Digest, Sha256};
 use sim_contracts::quantity_pack;
 use sim_contracts::{
     Axis, GeometryKey, PackGrid, PackItems, PackNet, PackRaster, PackSpans, Quantity, QuantityPack,
     ResultArtifact, ValueRange,
 };
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::Path;
 
 #[derive(Debug)]
@@ -64,6 +66,53 @@ pub fn write_text(
     let mut artifact = write_bytes(root, relative, text.as_bytes(), media_type)?;
     artifact.kind = kind.into();
     Ok(artifact)
+}
+
+/// A file on its way to disk, hashed as it is written.
+struct Hashed {
+    file: std::fs::File,
+    hash: Sha256,
+}
+
+impl Write for Hashed {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let n = self.file.write(bytes)?;
+        self.hash.update(&bytes[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+/// Writes an artifact too large to hold in memory: `fill` writes its bytes.
+pub fn write_stream(
+    root: &Path,
+    relative: &str,
+    (media_type, kind): (&str, &str),
+    fill: impl FnOnce(&mut dyn Write) -> Result<(), Failure>,
+) -> Result<ResultArtifact, Failure> {
+    let failed = |error: std::io::Error| Failure::new("write-failed", error);
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(failed)?;
+    }
+    let file = std::fs::File::create(&path).map_err(failed)?;
+    let hash = Sha256::new();
+    let mut out = std::io::BufWriter::with_capacity(1 << 20, Hashed { file, hash });
+    fill(&mut out)?;
+    let hashed = out
+        .into_inner()
+        .map_err(|error| failed(error.into_error()))?;
+    let digest = hashed.hash.finalize();
+    Ok(ResultArtifact {
+        kind: kind.into(),
+        path: relative.into(),
+        media_type: media_type.into(),
+        sha256: digest.iter().map(|byte| format!("{byte:02x}")).collect(),
+        quantity: None,
+    })
 }
 
 fn range_of(values: impl Iterator<Item = f64>) -> Option<ValueRange> {

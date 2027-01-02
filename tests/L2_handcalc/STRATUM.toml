@@ -8,6 +8,7 @@ objectives = [
     "sim-worker runs every DC board from its committed bundle and meets the closed-form drop within the stated tolerance",
     "On every DC board the Joule field sums to the copper loss, terminal power balances it, and the R_dc port matrix is symmetric, positive semi-definite and meets the closed form",
     "Impedance, droop and decoupling asked of one power tree agree with each other, and proposed capacitors do on the board what was promised",
+    "The network a check writes gives its own impedances back to a reader that is not ours",
 ]
 
 [dependencies]
@@ -50,5 +51,13 @@ id = "L2_005"
 file = "test_L2_005_rail_links.py"
 name = "Rail Links"
 description = "A load's rail behind a shunt: the shunt stands in the path to the regulator, the droop settles through it, and parts attached beside it equal parts solved with it"
+concerns = ["behavior"]
+test_case_type = "integration"
+
+[[subtests]]
+id = "L2_006"
+file = "test_L2_006_network_export.py"
+name = "Network Export"
+description = "The Touchstone file of a check, read without the engine: the bare board with the parts put on is the check's own curve, and a check that does not ask is unchanged"
 concerns = ["behavior"]
 test_case_type = "integration"

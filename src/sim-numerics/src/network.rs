@@ -28,6 +28,7 @@
 //! matrix (an ideal short or open), which is reported, not hidden.
 
 use crate::matrix::{CMatrix, Singular};
+use faer::Mat;
 
 /// Kind of network parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -262,4 +263,23 @@ pub fn convert(
         Z => target.scale_symmetric(&sqrt_r),
         Y => target.scale_symmetric(&g),
     })
+}
+
+/// The largest singular value of the scattering matrix `s`: above 1 the
+/// network gives out more power than it takes in for some excitation, so it
+/// is not passive. `None` when the decomposition does not converge.
+#[must_use]
+pub fn largest_gain(s: &CMatrix) -> Option<f64> {
+    let m = Mat::from_fn(s.n(), s.n(), |i, j| s.get(i, j));
+    m.singular_values().ok()?.first().copied()
+}
+
+/// The largest `|m_ij - m_ji|`: 0 for a reciprocal network.
+#[must_use]
+pub fn asymmetry(m: &CMatrix) -> f64 {
+    let n = m.n();
+    let pairs = (0..n).flat_map(|i| (0..i).map(move |j| (i, j)));
+    pairs
+        .map(|(i, j)| (m.get(i, j) - m.get(j, i)).norm())
+        .fold(0.0, f64::max)
 }

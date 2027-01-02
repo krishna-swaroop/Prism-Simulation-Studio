@@ -269,6 +269,34 @@ model PiAcSettings {
   @minValue(0) redundant_db?: float64;
 }
 
+union PiNetworkBoard {
+  @doc("The bare board: a port at every load, regulator, probe and two-pin site, no part fitted, for a receiver that fits its own. Only the parts that join two rails are in it.")
+  "bare",
+  @doc("The board with every modelled part fitted, seen from the loads and probes.")
+  "fitted",
+}
+
+union PiNetworkParameter {
+  "s",
+  "z",
+  "y",
+}
+
+@doc("""
+  The rails' multi-port network, written as a Touchstone version 1 file for other
+  simulators. Its points are the sweep's: there is none at DC.
+  """)
+model PiAcNetwork {
+  @doc("Default bare. It takes a solve with more ports than the check's, which the droop and decoupling of this check then re-use.")
+  board?: PiNetworkBoard;
+  @doc("Default s. The file holds Z and Y normalised to the reference, as its version asks: Z / R and Y R.")
+  parameter?: PiNetworkParameter;
+  @doc("Reference impedance of every port, ohms. Default 50.")
+  @minValueExclusive(0) reference_ohm?: float64;
+  @doc("Write only the ports of these parts (reference designators); the ports left out stay open. Absent: every port. A file grows with the square of its ports.")
+  @minItems(1) parts?: string[];
+}
+
 @doc("""
   pi-ac: the impedance check and plane noise of rails on ac-cell. The board is
   extracted once with a port at every load, the regulator and every two-pin
@@ -290,6 +318,8 @@ model PiAcAnalysis {
   vrm_terminal?: Slug;
   @doc("Extra observed parts, for transfer impedance and mode shapes.")
   probes?: string[];
+  @doc("Present: also write the rails' network as a Touchstone file.")
+  network?: PiAcNetwork;
   settings?: PiAcSettings;
 }
 

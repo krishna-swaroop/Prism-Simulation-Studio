@@ -869,7 +869,8 @@
         "enum": [
           "vtk-unstructured-grid",
           "quantity-pack",
-          "mesh-pack"
+          "mesh-pack",
+          "touchstone"
         ]
       },
       "Prism.Sim.Contracts.A0.AvpRegulatorModel": {
@@ -5413,6 +5414,10 @@
             },
             "description": "Extra observed parts, for transfer impedance and mode shapes."
           },
+          "network": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiAcNetwork",
+            "description": "Present: also write the rails' network as a Touchstone file."
+          },
           "settings": {
             "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiAcSettings"
           }
@@ -5444,6 +5449,34 @@
           }
         },
         "description": "pi-ac: a load the impedance check judges."
+      },
+      "Prism.Sim.Contracts.A0.PiAcNetwork": {
+        "type": "object",
+        "properties": {
+          "board": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiNetworkBoard",
+            "description": "Default bare. It takes a solve with more ports than the check's, which the droop and decoupling of this check then re-use."
+          },
+          "parameter": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiNetworkParameter",
+            "description": "Default s. The file holds Z and Y normalised to the reference, as its version asks: Z / R and Y R."
+          },
+          "reference_ohm": {
+            "type": "number",
+            "format": "double",
+            "description": "Reference impedance of every port, ohms. Default 50.",
+            "exclusiveMinimum": 0
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "description": "Write only the ports of these parts (reference designators); the ports left out stay open. Absent: every port. A file grows with the square of its ports."
+          }
+        },
+        "description": "The rails' multi-port network, written as a Touchstone version 1 file for other\nsimulators. Its points are the sweep's: there is none at DC."
       },
       "Prism.Sim.Contracts.A0.PiAcRealization": {
         "type": "object",
@@ -5578,6 +5611,10 @@
           },
           "field": {
             "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiField"
+          },
+          "network": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiNetworkFile",
+            "description": "Present when the analysis asks for its network."
           }
         },
         "description": "pi-ac result. Curves are series fields: z-<load> (with parts), z-<load>-bare,\nz-<load>-nominal (parts without derating, when any part derates) and\nzt-<a>-<b> (transfer between observed ports)."
@@ -5852,6 +5889,106 @@
           }
         }
       },
+      "Prism.Sim.Contracts.A0.PiNetworkBoard": {
+        "type": "string",
+        "enum": [
+          "bare",
+          "fitted"
+        ]
+      },
+      "Prism.Sim.Contracts.A0.PiNetworkFile": {
+        "type": "object",
+        "required": [
+          "path",
+          "board",
+          "parameter",
+          "reference_ohm",
+          "points",
+          "ports",
+          "largest_gain",
+          "largest_gain_hz",
+          "asymmetry"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The artifact's path."
+          },
+          "board": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiNetworkBoard"
+          },
+          "parameter": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiNetworkParameter"
+          },
+          "reference_ohm": {
+            "type": "number",
+            "format": "double"
+          },
+          "points": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "description": "Frequency points, rising."
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiNetworkPort"
+            },
+            "minItems": 1,
+            "description": "In the file's order."
+          },
+          "largest_gain": {
+            "type": "number",
+            "format": "double",
+            "description": "The largest singular value of S over the sweep, as solved: above 1 the network is not passive."
+          },
+          "largest_gain_hz": {
+            "type": "number",
+            "format": "double"
+          },
+          "asymmetry": {
+            "type": "number",
+            "format": "double",
+            "description": "The largest |S_ij - S_ji| over the sweep, as solved: 0 for a reciprocal network."
+          }
+        },
+        "description": "The Touchstone file a pi-ac analysis was asked for."
+      },
+      "Prism.Sim.Contracts.A0.PiNetworkParameter": {
+        "type": "string",
+        "enum": [
+          "s",
+          "z",
+          "y"
+        ]
+      },
+      "Prism.Sim.Contracts.A0.PiNetworkPort": {
+        "type": "object",
+        "required": [
+          "name",
+          "part",
+          "rail",
+          "role"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Its name in the file."
+          },
+          "part": {
+            "type": "string",
+            "description": "Reference designator."
+          },
+          "rail": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.Slug"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiPortRole"
+          }
+        },
+        "description": "A port of a written network: from the part's pads on the rail to its pads on the reference."
+      },
       "Prism.Sim.Contracts.A0.PiPartSummary": {
         "type": "object",
         "required": [
@@ -5882,6 +6019,16 @@
             }
           }
         }
+      },
+      "Prism.Sim.Contracts.A0.PiPortRole": {
+        "type": "string",
+        "enum": [
+          "load",
+          "probe",
+          "regulator",
+          "sense",
+          "site"
+        ]
       },
       "Prism.Sim.Contracts.A0.PiRemoval": {
         "type": "object",

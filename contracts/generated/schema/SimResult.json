@@ -436,6 +436,10 @@
                 },
                 "field": {
                     "$ref": "#/$defs/PiField"
+                },
+                "network": {
+                    "$ref": "#/$defs/PiNetworkFile",
+                    "description": "Present when the analysis asks for its network."
                 }
             },
             "required": [
@@ -783,6 +787,11 @@
                     "type": "string",
                     "const": "mesh-pack",
                     "description": "A prism mesh pack: one slice's cells with per-cell values per frame (a pi-ac field job's plane voltage, frames v_abs and v_phase_deg; a thermal run's temperature on each conductor slice)."
+                },
+                {
+                    "type": "string",
+                    "const": "touchstone",
+                    "description": "A Touchstone version 1 file (.sNp) of the ports' network over frequency, which other simulators read."
                 }
             ]
         },
@@ -1569,6 +1578,64 @@
                 "not": {}
             },
             "description": "A field job's ports: voltages at the pins per ampere at the drive, and currents."
+        },
+        "PiNetworkFile": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "The artifact's path."
+                },
+                "board": {
+                    "$ref": "#/$defs/PiNetworkBoard"
+                },
+                "parameter": {
+                    "$ref": "#/$defs/PiNetworkParameter"
+                },
+                "reference_ohm": {
+                    "type": "number"
+                },
+                "points": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Frequency points, rising."
+                },
+                "ports": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PiNetworkPort"
+                    },
+                    "minItems": 1,
+                    "description": "In the file's order."
+                },
+                "largest_gain": {
+                    "type": "number",
+                    "description": "The largest singular value of S over the sweep, as solved: above 1 the network is not passive."
+                },
+                "largest_gain_hz": {
+                    "type": "number"
+                },
+                "asymmetry": {
+                    "type": "number",
+                    "description": "The largest |S_ij - S_ji| over the sweep, as solved: 0 for a reciprocal network."
+                }
+            },
+            "required": [
+                "path",
+                "board",
+                "parameter",
+                "reference_ohm",
+                "points",
+                "ports",
+                "largest_gain",
+                "largest_gain_hz",
+                "asymmetry"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "The Touchstone file a pi-ac analysis was asked for."
         },
         "DecouplingScore": {
             "type": "object",
@@ -3541,6 +3608,65 @@
                 "not": {}
             }
         },
+        "PiNetworkBoard": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "bare",
+                    "description": "The bare board: a port at every load, regulator, probe and two-pin site, no part fitted, for a receiver that fits its own. Only the parts that join two rails are in it."
+                },
+                {
+                    "type": "string",
+                    "const": "fitted",
+                    "description": "The board with every modelled part fitted, seen from the loads and probes."
+                }
+            ]
+        },
+        "PiNetworkParameter": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "s"
+                },
+                {
+                    "type": "string",
+                    "const": "z"
+                },
+                {
+                    "type": "string",
+                    "const": "y"
+                }
+            ]
+        },
+        "PiNetworkPort": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": "Its name in the file."
+                },
+                "part": {
+                    "type": "string",
+                    "description": "Reference designator."
+                },
+                "rail": {
+                    "$ref": "#/$defs/Slug"
+                },
+                "role": {
+                    "$ref": "#/$defs/PiPortRole"
+                }
+            },
+            "required": [
+                "name",
+                "part",
+                "rail",
+                "role"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A port of a written network: from the part's pads on the rail to its pads on the reference."
+        },
         "ComponentRefString": {
             "type": "string",
             "pattern": "^[a-z0-9][a-z0-9._-]{0,79}:[^:.\\s]+$",
@@ -4754,6 +4880,32 @@
                 "not": {}
             },
             "description": "One element's part of a rail's drop."
+        },
+        "PiPortRole": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "load"
+                },
+                {
+                    "type": "string",
+                    "const": "probe"
+                },
+                {
+                    "type": "string",
+                    "const": "regulator"
+                },
+                {
+                    "type": "string",
+                    "const": "sense",
+                    "description": "Where a regulator senses, when no other port stands there."
+                },
+                {
+                    "type": "string",
+                    "const": "site",
+                    "description": "A two-pin footprint between the rail and the reference, fitted or not."
+                }
+            ]
         },
         "LoopPartRole": {
             "anyOf": [
