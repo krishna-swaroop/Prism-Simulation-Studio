@@ -6,13 +6,14 @@
 //! tolerances stay nominal and are listed in `unvaried_parts`.
 
 use crate::output::Failure;
-use crate::pi_engine::{Plan, load_target, net, rail_v};
+use crate::pi_engine::{Plan, load_target, net, observed, rail_v};
 use crate::pi_extract::{Extracted, PortSpec, Role};
 use crate::pi_regulator::step_down;
 use crate::pi_summary::series;
 use crate::staging::Staged;
-use pdn::impedance::evaluate::{Evaluation, Site, evaluate};
+use pdn::impedance::evaluate::{Site, evaluate};
 use pdn::impedance::extraction::Extraction;
+use pdn::impedance::target::Target;
 use pdn::impedance::tolerance::{End, Param, SearchSpec, SiteModel, extract_params, search_load};
 use pdn::parts::{Part, PartScale};
 use sim_contracts::{
@@ -147,8 +148,8 @@ pub(crate) fn nominal_sites(freqs: &[f64], sites: &[SiteModel<'_>]) -> Vec<Site>
 }
 
 /// Runs worst-case tolerance search for `pi-ac` on the densified bare
-/// extraction `fine`, returning the tolerance summary, extra worst-case curve
-/// fields, and tolerance findings.
+/// extraction, returning the tolerance summary, extra worst-case curve fields,
+/// and tolerance findings.
 ///
 /// # Errors
 /// Invalid tolerances or singular loaded matrix.
@@ -157,17 +158,21 @@ pub(crate) fn run_pi_ac(
     pl: &Plan,
     ex: &Extracted,
     models: &[Option<Part>],
-    (fine, observed, loaded): (&Extraction, &[usize], &Evaluation),
 ) -> Result<(PiToleranceSummary, Vec<ResultField>, Vec<PiFinding>), Failure> {
-    let (port_specs, sites) = site_models(staged, pl, models, fine, pl.s.derate);
+    let (fine, gaps) = ex.x.finer_with_gaps(FINER_STEP);
+    let obs = observed(pl, &fine)?;
+    let idx: Vec<usize> = obs.iter().map(|o| o.1).collect();
+    let (port_specs, sites) = site_models(staged, pl, models, &fine, pl.s.derate);
+    let loaded = evaluate(&fine, &idx, &nominal_sites(&fine.freqs, &sites))
+        .map_err(|e| Failure::new("evaluate-failed", e))?;
     let parts: Vec<&Part> = sites.iter().map(|s| s.part).collect();
     let tol = collect_tolerances(staged, &port_specs, &parts, true)?;
     let spec = SearchSpec {
-        extraction: fine,
-        observed,
+        extraction: &fine,
+        observed: &idx,
         sites: &sites,
         params: &tol.params,
-        nominal: loaded,
+        nominal: &loaded,
     };
     let band = [pl.judged_from(models), pl.s.f_max_hz.min(ex.validity_hz)];
     let mut load_out = Vec::with_capacity(pl.a.loads.len());
@@ -175,11 +180,11 @@ pub(crate) fn run_pi_ac(
     let mut findings = Vec::new();
     let mut total_evals = 0usize;
     for (k, load) in pl.a.loads.iter().enumerate() {
-        let (summary, field, finding, evals) =
-            eval_load(staged, &spec, &tol.params, (k, load), band)?;
+        let (summary, field, load_findings, evals) =
+            eval_load(staged, &spec, &tol.params, (k, load), (band, &gaps))?;
         total_evals += evals;
         fields.push(field);
-        findings.extend(finding);
+        findings.extend(load_findings);
         load_out.push(summary);
     }
     if !tol.unvaried_parts.is_empty() {
@@ -201,8 +206,8 @@ fn eval_load(
     spec: &SearchSpec<'_>,
     params: &[Param],
     (k, load): (usize, &sim_contracts::PiAcLoad),
-    band: [f64; 2],
-) -> Result<(PiLoadTolerance, ResultField, Option<PiFinding>, usize), Failure> {
+    (band, gaps): ([f64; 2], &[[f64; 2]]),
+) -> Result<(PiLoadTolerance, ResultField, Vec<PiFinding>, usize), Failure> {
     let target = load_target(staged, load);
     let res = search_load(spec, k, target.as_ref(), band)
         .map_err(|e| Failure::new("tolerance-failed", e))?;
@@ -221,10 +226,14 @@ fn eval_load(
         Some(_) => "pass",
         None => "unjudged",
     };
-    let finding = res.worst.margin_db.filter(|&m| m < 0.0).map(|m| {
+    let mut findings = Vec::new();
+    if let Some(m) = res.worst.margin_db.filter(|&m| m < 0.0) {
         let limit = target.as_ref().and_then(|t| t.at(res.worst.f_hz));
-        over_target_finding(load, &res.worst, (m, limit), &drivers)
-    });
+        findings.push(over_target_finding(load, &res.worst, (m, limit), &drivers));
+    }
+    if let Some(f) = coarse_grid_finding(load, target.as_ref(), band, gaps, res.worst.f_hz) {
+        findings.push(f);
+    }
     let field = series(
         format!("z-{}-worst", load.id),
         vec![load.id.clone()],
@@ -241,7 +250,57 @@ fn eval_load(
         drivers,
         corner: corner_params(params, &res.corner),
     };
-    Ok((summary, field, finding, res.evaluations))
+    Ok((summary, field, findings, res.evaluations))
+}
+
+fn judged_band(target: Option<&Target>, band: [f64; 2]) -> [f64; 2] {
+    match target {
+        None => band,
+        Some(Target::Flat { f_max_hz, .. }) => [band[0], band[1].min(*f_max_hz)],
+        Some(Target::Mask { points }) => {
+            let first = points.first().map_or(band[0], |p| p[0]);
+            let last = points.last().map_or(band[1], |p| p[0]);
+            [band[0].max(first), band[1].min(last)]
+        }
+    }
+}
+
+/// Returns an informational finding when `gaps` (bare-board intervals where
+/// `finer` did not interpolate) overlap `load`'s judged band or `worst_f_hz`.
+fn coarse_grid_finding(
+    load: &sim_contracts::PiAcLoad,
+    target: Option<&Target>,
+    band: [f64; 2],
+    gaps: &[[f64; 2]],
+    worst_f_hz: f64,
+) -> Option<PiFinding> {
+    let [lo, hi] = judged_band(target, band);
+    let worst_in_gap = gaps
+        .iter()
+        .any(|&[g0, g1]| worst_f_hz >= g0 && worst_f_hz <= g1);
+    let span = gaps
+        .iter()
+        .filter(|&&[g0, g1]| lo <= hi && g1 >= lo && g0 <= hi)
+        .fold(None::<[f64; 2]>, |acc, &[g0, g1]| {
+            let (c0, c1) = (g0.max(lo), g1.min(hi));
+            Some(acc.map_or([c0, c1], |[s0, s1]| [s0.min(c0), s1.max(c1)]))
+        });
+    if span.is_none() && !worst_in_gap {
+        return None;
+    }
+    Some(PiFinding {
+        check: "impedance".into(),
+        kind: "tolerance_coarse_grid".into(),
+        severity: "info".into(),
+        load: Some(load.id.clone()),
+        at_hz: worst_in_gap.then_some(worst_f_hz),
+        band_hz: span.map(|[a, b]| vec![a, b]),
+        value_ohm: None,
+        limit_ohm: None,
+        margin_db: None,
+        objects: vec![load.part.clone()],
+        fixes: Vec::new(),
+    })
 }
 
 fn over_target_finding(
@@ -291,31 +350,34 @@ fn no_tolerance_finding(unvaried: Vec<String>) -> PiFinding {
     }
 }
 
-/// Evaluates `pi-ac` nominal, bare, and optional underated evaluations on `fine`
-/// from the single bare-board extraction.
-///
-/// # Errors
-/// Singular loaded matrix.
-pub(crate) fn pi_ac_evaluations(
-    staged: &Staged,
-    pl: &Plan,
-    models: &[Option<Part>],
-    fine: &Extraction,
-    obs: &[usize],
-) -> Result<(Evaluation, Evaluation, Option<Evaluation>), Failure> {
-    let (_, sites) = site_models(staged, pl, models, fine, pl.s.derate);
-    let loaded = evaluate(fine, obs, &nominal_sites(&fine.freqs, &sites))
-        .map_err(|e| Failure::new("evaluate-failed", e))?;
-    let bare = evaluate(fine, obs, &[]).map_err(|e| Failure::new("evaluate-failed", e))?;
-    let derates = pl.s.derate && models.iter().flatten().any(Part::derates);
-    let nominal = if derates {
-        let (_, und_sites) = site_models(staged, pl, models, fine, false);
-        Some(
-            evaluate(fine, obs, &nominal_sites(&fine.freqs, &und_sites))
-                .map_err(|e| Failure::new("evaluate-failed", e))?,
-        )
-    } else {
-        None
-    };
-    Ok((loaded, bare, nominal))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coarse_grid_finding_tracks_judged_band_and_worst_point() {
+        let load = sim_contracts::PiAcLoad {
+            id: "u1".into(),
+            rail: "vdd".into(),
+            part: "U1".into(),
+            target: None,
+        };
+        let gaps = [[4e8, 8e8]];
+        let low_target = Target::Flat {
+            z_ohm: 0.1,
+            f_max_hz: 1e8,
+        };
+        assert!(coarse_grid_finding(&load, Some(&low_target), [1e3, 1e9], &gaps, 5e7).is_none());
+        let high_target = Target::Flat {
+            z_ohm: 0.1,
+            f_max_hz: 1e9,
+        };
+        let f = coarse_grid_finding(&load, Some(&high_target), [1e3, 1e9], &gaps, 5e8).unwrap();
+        assert_eq!(f.kind, "tolerance_coarse_grid");
+        assert_eq!(f.at_hz, Some(5e8));
+        assert_eq!(f.band_hz, Some(vec![4e8, 8e8]));
+        let unjudged = coarse_grid_finding(&load, None, [1e3, 1e9], &gaps, 1e7).unwrap();
+        assert_eq!(unjudged.at_hz, None);
+        assert_eq!(unjudged.band_hz, Some(vec![4e8, 8e8]));
+    }
 }

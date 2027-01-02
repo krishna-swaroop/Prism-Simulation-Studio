@@ -348,9 +348,6 @@ pub fn run(
         )
     };
     progress.stage("extract");
-    if pl.s.tolerances && staged.job.field.is_none() {
-        return run_with_tolerances(staged, &pl, &models, network, progress);
-    }
     let (setup, fitted, derates) = build_stamped_setup(staged, &pl, &models, &freqs);
     let loaded = extract(&setup, progress)?;
     let variant = |name: &str| {
@@ -374,6 +371,9 @@ pub fn run(
     if let Some(wanted) = network {
         let run = (&loaded, models.as_slice());
         crate::pi_export::add(staged, &pl, &wanted, run, (&mut out, progress))?;
+    }
+    if pl.s.tolerances {
+        append_tolerances(staged, &pl, &models, &mut out, progress)?;
     }
     Ok(out)
 }
@@ -404,58 +404,26 @@ fn build_stamped_setup(
     (setup, fitted, derates)
 }
 
-/// Runs `pi-ac` with worst-case part tolerances on the single bare-board
-/// every-site extraction (`pi_network::solve`, sim-adr-0024).
-fn run_with_tolerances(
+/// Computes worst-case part tolerances on the bare every-site extraction
+/// (`pi_network::solve`, sim-adr-0024) and appends them to the normal check's
+/// result without altering its curves, margins, findings, or exported network.
+fn append_tolerances(
     staged: &Staged,
     pl: &Plan,
     models: &[Option<Part>],
-    network: Option<sim_contracts::PiAcNetworkResolved>,
+    produced: &mut Produced,
     progress: &mut Progress,
-) -> Result<Produced, Failure> {
+) -> Result<(), Failure> {
     let ex = crate::pi_network::solve(staged, pl, progress)?;
-    progress.stage("evaluate");
-    let fine = ex.x.finer(crate::pi_tolerance::FINER_STEP);
-    let obs = observed(pl, &fine)?;
-    let idx: Vec<usize> = obs.iter().map(|o| o.1).collect();
-    let (loaded, bare, nominal) =
-        crate::pi_tolerance::pi_ac_evaluations(staged, pl, models, &fine, &idx)?;
-    let (port_specs, _) = crate::pi_tolerance::site_models(staged, pl, models, &fine, pl.s.derate);
-    let site_names: Vec<String> = port_specs.iter().map(|p| p.part.clone()).collect();
-    let vrm_site = port_specs.iter().position(|p| p.role == Role::Regulator);
-    let mut produced = judge_evals(
-        staged,
-        pl,
-        &ex,
-        models,
-        JudgedInput {
-            obs: &obs,
-            loaded: &loaded,
-            bare: &bare,
-            nominal: nominal.as_ref(),
-            site_names: &site_names,
-            vrm_site,
-            extra_findings: &[],
-        },
-    )?;
     progress.stage("tolerances");
     let (tol_summary, tol_fields, tol_findings) =
-        crate::pi_tolerance::run_pi_ac(staged, pl, &ex, models, (&fine, &idx, &loaded))?;
+        crate::pi_tolerance::run_pi_ac(staged, pl, &ex, models)?;
     produced.fields.extend(tol_fields);
     if let sim_contracts::AnalysisSummary::PiAc(ref mut s) = produced.summary {
         s.findings.extend(tol_findings);
         s.tolerances = Some(tol_summary);
     }
-    if let Some(wanted) = network {
-        crate::pi_export::add(
-            staged,
-            pl,
-            &wanted,
-            (&ex, models),
-            (&mut produced, progress),
-        )?;
-    }
-    Ok(produced)
+    Ok(())
 }
 
 /// The check's variant without parts, and with them not derated.

@@ -57,6 +57,7 @@ struct Cache<'a> {
     sites: &'a [SiteModel<'a>],
     done: BTreeMap<Vec<u8>, Option<Vec<DroopLoadSummary>>>,
     oscillated: Vec<(String, Corner)>,
+    unfitted: usize,
     evaluations: usize,
 }
 
@@ -95,7 +96,14 @@ impl Cache<'_> {
             }
             return Err(err);
         }
-        let fit = Fit::new(&ports, &e, self.top_hz, &self.settings.fits)?;
+        let fit = match Fit::new(&ports, &e, self.top_hz, &self.settings.fits) {
+            Ok(f) => f,
+            Err(_) => {
+                self.unfitted += 1;
+                self.done.insert(key, None);
+                return Ok(None);
+            }
+        };
         let run = Run {
             staged: self.staged,
             ports,
@@ -158,6 +166,7 @@ pub(super) fn run(
         sites: &sites,
         done: BTreeMap::new(),
         oscillated: Vec::new(),
+        unfitted: 0,
         evaluations: 0,
     };
     let spec = SearchSpec {
@@ -176,15 +185,19 @@ pub(super) fn run(
         findings.extend(finding);
     }
     findings.extend(extra_findings(
-        staged,
+        &staged.setup.bundle.board_id,
         &cache.oscillated,
+        cache.unfitted,
         &tol.unvaried_parts,
     ));
+    let unfitted_corners =
+        (cache.unfitted > 0).then(|| u32::try_from(cache.unfitted).unwrap_or(u32::MAX));
     Ok((
         DroopToleranceSummary {
             loads: out_loads,
             unvaried_parts: tol.unvaried_parts,
             evaluations: u32::try_from(cache.evaluations).unwrap_or(u32::MAX),
+            unfitted_corners,
         },
         findings,
     ))
@@ -257,8 +270,9 @@ fn search_one_load(
 }
 
 fn extra_findings(
-    staged: &Staged,
+    board: &str,
     oscillated: &[(String, Corner)],
+    unfitted: usize,
     unvaried: &[String],
 ) -> Vec<Finding> {
     let mut out = Vec::new();
@@ -271,8 +285,19 @@ fn extra_findings(
             ..Finding::default()
         });
     }
+    if unfitted > 0 {
+        out.push(Finding {
+            check: "droop".into(),
+            kind: "tolerance-corners-unfitted".into(),
+            severity: "warn".into(),
+            text: format!(
+                "{} could not be fitted in the droop tolerance search and were skipped.",
+                counted(unfitted, "corner")
+            ),
+            ..Finding::default()
+        });
+    }
     if !unvaried.is_empty() {
-        let board = &staged.setup.bundle.board_id;
         out.push(Finding {
             check: "droop".into(),
             kind: "parts-without-tolerance".into(),
@@ -398,5 +423,23 @@ fn droop_tol_finding(
         unit: Some("V".into()),
         objects,
         ..Finding::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unfitted_corners_emit_warning_without_failing() {
+        let none = extra_findings("board", &[], 0, &[]);
+        assert!(none.is_empty());
+        let some = extra_findings("board", &[], 2, &["C3".into()]);
+        assert_eq!(some.len(), 2);
+        assert_eq!(some[0].kind, "tolerance-corners-unfitted");
+        assert_eq!(some[0].severity, "warn");
+        assert!(some[0].text.contains("2 corners"));
+        assert_eq!(some[1].kind, "parts-without-tolerance");
+        assert_eq!(some[1].objects, vec!["board:C3"]);
     }
 }

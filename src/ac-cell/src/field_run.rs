@@ -37,22 +37,23 @@ pub(crate) fn finish_maps(
     let resolved = resolve_specs(&ports.names, specs)?;
     let bundle_sha = prism_bundle::manifest::sha256_hex(bytes);
     let mut outcomes = Vec::with_capacity(specs.len());
-    let mut cur_short: Option<bool> = None;
+    let mut cur_key: Option<Vec<bool>> = None;
     let mut circuit: Option<crate::solve::Circuit<'_>> = None;
     for (spec, (drives, ends)) in specs.iter().zip(resolved) {
-        let shorted = crate::prep::short_key(&plates, &lookup, spec.f_hz) != base_short;
-        if cur_short != Some(shorted) {
+        let key = crate::prep::short_key(&plates, &lookup, spec.f_hz);
+        if cur_key.as_deref() != Some(key.as_slice()) {
             ctl.begin(Stage::Circuit)?;
+            let short_at = (key != base_short).then_some(spec.f_hz);
             circuit = Some(sim_numerics::sparse::with_pool(ctl.threads, || {
                 crate::stages::circuit(
                     (&cells, &s),
                     (&ports.posts, &barrels),
                     ports.chains.clone(),
                     &lookup,
-                    (shorted.then_some(spec.f_hz), &[]),
+                    (short_at, &[]),
                 )
             })?);
-            cur_short = Some(shorted);
+            cur_key = Some(key);
         }
         let Some(c) = circuit.as_ref() else {
             return Err("field: circuit unavailable".into());
@@ -211,4 +212,100 @@ fn solve_point(
             .map(|(name, (v, i))| (name, v, i))
             .collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{Observer, Setup, Stage};
+    use crate::board::source::Board;
+    use crate::field::Drive;
+    use prism_bundle::EngineBundle;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountCircuit(AtomicUsize);
+
+    impl Observer for CountCircuit {
+        fn stage(&self, stage: Stage) {
+            if stage == Stage::Circuit {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "the engine is too slow unoptimised: use --release"
+    )]
+    fn two_copper_thicknesses_rebuild_circuit_per_short_key() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/compare/cmp-vip-a/board.prism");
+        let bytes = std::fs::read(path).unwrap();
+        let setup: Setup = serde_json::from_str(
+            r#"{"rails": ["VDD"], "reference": "GND", "ports": [{"part": "U1", "rail": "VDD"}, "R1"]}"#,
+        )
+        .unwrap();
+        let build_two_thicknesses = |obs: &dyn Observer| {
+            let ctl = Ctl::for_test(obs);
+            let bundle = EngineBundle::open(&bytes).unwrap();
+            let board = Board::of(&bundle).unwrap();
+            let mut built = crate::pipeline::build(&setup, &board, &ctl).unwrap();
+            // Assign two distinct copper thicknesses across layers so thick
+            // layers short by 100 MHz (~16 MHz) and thin layers only above 2 GHz.
+            for (&(i, j), stack) in &mut built.stacks {
+                let thick = |l: usize| Some(if l.is_multiple_of(2) { 200e-6 } else { 18e-6 });
+                stack.thickness = [thick(i), thick(j)];
+            }
+            built
+        };
+        let obs = CountCircuit(AtomicUsize::new(0));
+        let built = build_two_thicknesses(&obs);
+        let lookup = |i: usize, j: usize| built.stacks.get(&(i.min(j), i.max(j))).cloned();
+        let plates = crate::prep::plates(&built.s);
+        let k_low = crate::prep::short_key(&plates, &lookup, 1e6);
+        let k_mid = crate::prep::short_key(&plates, &lookup, 1e8);
+        let k_high = crate::prep::short_key(&plates, &lookup, 5e9);
+        assert_ne!(k_low, k_mid, "thick copper must short by 100 MHz");
+        assert_ne!(k_mid, k_high, "thin copper must short only above 100 MHz");
+        assert_ne!(k_low, k_high);
+
+        let make_spec = |f_hz: f64| FieldPointSpec {
+            f_hz,
+            drives: vec![Drive {
+                port: "U1".into(),
+                current: Complex64::new(1.0, 0.0),
+            }],
+            terminations: Vec::new(),
+        };
+        let specs = [make_spec(1e6), make_spec(1e8), make_spec(5e9)];
+        let ctl = Ctl::for_test(&obs);
+        let multi = finish_maps(&setup, &bytes, built, (&specs, &ctl)).unwrap();
+        assert_eq!(obs.0.load(Ordering::Relaxed), 3);
+
+        // Each point in the multi-frequency run must match solving that frequency alone.
+        for (idx, spec) in specs.iter().enumerate() {
+            let solo_obs = CountCircuit(AtomicUsize::new(0));
+            let solo_built = build_two_thicknesses(&solo_obs);
+            let solo_ctl = Ctl::for_test(&solo_obs);
+            let solo = finish_maps(
+                &setup,
+                &bytes,
+                solo_built,
+                (std::slice::from_ref(spec), &solo_ctl),
+            )
+            .unwrap();
+            for (a, b) in multi[idx].ports.iter().zip(&solo[0].ports) {
+                assert_eq!(a.0, b.0);
+                assert!(
+                    (a.1 - b.1).norm() < 1e-6 * b.1.norm().max(1e-12),
+                    "f={} Hz port {}: {} vs {}",
+                    spec.f_hz,
+                    a.0,
+                    a.1,
+                    b.1
+                );
+            }
+        }
+    }
 }

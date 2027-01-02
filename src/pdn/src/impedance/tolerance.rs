@@ -688,6 +688,25 @@ fn drivers(
     out
 }
 
+fn refine_start(
+    spec: &SearchSpec<'_>,
+    judged: &Judged,
+    state: &mut (Corner, Evaluation, CornerScore),
+    evals: &mut usize,
+) -> Result<(), String> {
+    if let Some(f_idx) = state.1.freqs.iter().position(|&f| f == state.2.f_hz) {
+        let iter_c = greedy_at_freq(spec, (&state.1, &state.0), judged.port, f_idx);
+        if iter_c != state.0 {
+            let iter_e = eval_corner(spec, &iter_c, evals)?;
+            let iter_s = judged.score_eval(&iter_e);
+            if iter_s.score > state.2.score + MIN_IMPROVE {
+                *state = (iter_c, iter_e, iter_s);
+            }
+        }
+    }
+    coordinate_ascent(spec, judged, state, evals)
+}
+
 /// Searches for the worst-case tolerance corner for observed port `port`.
 ///
 /// # Errors
@@ -725,18 +744,7 @@ pub fn search_load(
         nominal_score,
     );
     for mut state in evaluated.into_iter().take(TOP_STARTS) {
-        // 1-step iterated adjoint at the start's own shifted peak
-        if let Some(f_idx) = state.1.freqs.iter().position(|&f| f == state.2.f_hz) {
-            let iter_c = greedy_at_freq(spec, (&state.1, &state.0), port, f_idx);
-            if iter_c != state.0 {
-                let iter_e = eval_corner(spec, &iter_c, &mut evals)?;
-                let iter_s = judged.score_eval(&iter_e);
-                if iter_s.score > state.2.score + MIN_IMPROVE {
-                    state = (iter_c, iter_e, iter_s);
-                }
-            }
-        }
-        coordinate_ascent(spec, &judged, &mut state, &mut evals)?;
+        refine_start(spec, &judged, &mut state, &mut evals)?;
         if state.2.score > best.2.score {
             best = state;
         }

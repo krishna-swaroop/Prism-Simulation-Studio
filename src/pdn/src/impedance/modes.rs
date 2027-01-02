@@ -154,48 +154,65 @@ pub fn default_field_frequencies(
     } else {
         driven_ports.to_vec()
     };
-    let mut peak_cands: Vec<(f64, f64)> = Vec::new();
-    for &p in &ports {
-        let curve = mags(&loaded.curve(p, p));
-        for pk in peaks(&curve, prominence_db) {
-            if pk.f_hz >= band[0] && pk.f_hz <= band[1] {
-                peak_cands.push((pk.f_hz, pk.z_ohm));
-            }
-        }
-    }
-    peak_cands.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let mut mode_cands: Vec<(f64, f64)> = bare_modes
-        .iter()
-        .filter(|m| m.f_hz >= band[0] && m.f_hz <= band[1])
-        .map(|m| (m.f_hz, m.z_ohm))
-        .collect();
-    mode_cands.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let mut chosen: Vec<(f64, FieldFreqSource)> = Vec::new();
-    let mut add = |f: f64, src: FieldFreqSource, cap: usize| {
-        if chosen.len() >= cap {
-            return;
-        }
-        let dup = chosen.iter().any(|&(g, _)| (f / g - 1.0).abs() <= MERGE);
-        if !dup {
-            chosen.push((f, src));
-        }
-    };
-    let peak_quota = (limit * 3).div_ceil(5).min(limit);
-    for &(f, _) in &peak_cands {
-        add(f, FieldFreqSource::ImpedancePeak, peak_quota);
-    }
-    for &(f, _) in &mode_cands {
-        add(f, FieldFreqSource::CavityMode, limit);
-    }
-    for &(f, _) in &peak_cands {
-        add(f, FieldFreqSource::ImpedancePeak, limit);
-    }
+    let peak_cands = peak_candidates(loaded, &ports, band, prominence_db);
+    let mode_cands = mode_candidates(bare_modes, band);
+    let mut chosen = merge_field_candidates(&peak_cands, &mode_cands, limit);
     if chosen.is_empty()
         && let Some((f, _)) = max_in_band(loaded, &ports, band)
     {
         chosen.push((f, FieldFreqSource::MaxImpedance));
     }
     chosen.sort_by(|a, b| a.0.total_cmp(&b.0));
+    chosen
+}
+
+fn peak_candidates(
+    loaded: &Evaluation,
+    ports: &[usize],
+    band: [f64; 2],
+    prominence_db: f64,
+) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = ports
+        .iter()
+        .flat_map(|&p| peaks(&mags(&loaded.curve(p, p)), prominence_db))
+        .filter(|pk| pk.f_hz >= band[0] && pk.f_hz <= band[1])
+        .map(|pk| (pk.f_hz, pk.z_ohm))
+        .collect();
+    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    out
+}
+
+fn mode_candidates(bare_modes: &[Mode], band: [f64; 2]) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = bare_modes
+        .iter()
+        .filter(|m| m.f_hz >= band[0] && m.f_hz <= band[1])
+        .map(|m| (m.f_hz, m.z_ohm))
+        .collect();
+    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    out
+}
+
+fn merge_field_candidates(
+    peak_cands: &[(f64, f64)],
+    mode_cands: &[(f64, f64)],
+    limit: usize,
+) -> Vec<(f64, FieldFreqSource)> {
+    const MERGE: f64 = 0.02;
+    let mut chosen: Vec<(f64, FieldFreqSource)> = Vec::new();
+    let mut add = |cands: &[(f64, f64)], src: FieldFreqSource, cap: usize| {
+        for &(f, _) in cands {
+            if chosen.len() >= cap {
+                break;
+            }
+            if !chosen.iter().any(|&(g, _)| (f / g - 1.0).abs() <= MERGE) {
+                chosen.push((f, src));
+            }
+        }
+    };
+    let peak_quota = (limit * 3).div_ceil(5).min(limit);
+    add(peak_cands, FieldFreqSource::ImpedancePeak, peak_quota);
+    add(mode_cands, FieldFreqSource::CavityMode, limit);
+    add(peak_cands, FieldFreqSource::ImpedancePeak, limit);
     chosen
 }
 

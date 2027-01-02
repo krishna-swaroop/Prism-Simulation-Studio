@@ -148,7 +148,7 @@
             "unevaluatedProperties": {
                 "not": {}
             },
-            "description": "Plane noise maps across the rail layers: one or more simultaneous drives, at\none or more frequencies. Give `drive` (1 A, 0 deg) or `drives` (at least one).\nGive `f_hz`, `frequencies_hz`, or omit both to choose default frequencies from\nthe check's cavity modes and impedance peaks."
+            "description": "Plane noise maps across the rail layers: one or more simultaneous drives, at\none or more frequencies. Give `drive` (1 A, 0 deg) or `drives` (at least one).\nGive `f_hz`, `frequencies_hz`, or omit both to choose default frequencies from\nthe check's cavity modes and impedance peaks. Non-driven modelled parts are\nended in their models; driven ports are excited as ideal current sources\nwithout their own shunt model."
         },
         "Sha256": {
             "type": "string",

@@ -1297,6 +1297,11 @@ export interface components {
              * @description Corner evaluations the search performed.
              */
             evaluations: number;
+            /**
+             * Format: int32
+             * @description Evaluated tolerance corners whose rational fit failed and were skipped; omitted when zero.
+             */
+            unfitted_corners?: number;
         };
         "Prism.Sim.Contracts.A0.DropBudget": {
             rail: components["schemas"]["Prism.Sim.Contracts.A0.Slug"];
@@ -2470,7 +2475,7 @@ export interface components {
         "Prism.Sim.Contracts.A0.PiFinding": {
             /** @description impedance or plane_noise. */
             check: string;
-            /** @description over_target, anti_resonance, vrm_peak, redundant_part, above_validity, unmodelled_part, unmodelled_regulator, regulator_oscillates, sense_ignored, mode_at_load, coupling, tolerance_over_target, no_part_tolerance. */
+            /** @description over_target, anti_resonance, vrm_peak, redundant_part, above_validity, unmodelled_part, unmodelled_regulator, regulator_oscillates, sense_ignored, mode_at_load, coupling, tolerance_over_target, tolerance_coarse_grid, no_part_tolerance. */
             kind: string;
             severity: components["schemas"]["Prism.Sim.Contracts.A0.PiSeverity"];
             load?: string;

@@ -31,7 +31,18 @@ pub(crate) struct Ctl<'a> {
     pub(crate) warnings: RefCell<Vec<String>>,
 }
 
-impl Ctl<'_> {
+impl<'a> Ctl<'a> {
+    #[cfg(test)]
+    pub(crate) fn for_test(obs: &'a dyn Observer) -> Self {
+        Self {
+            obs,
+            threads: 2,
+            budget: crate::api::default_memory_budget(),
+            stage: Cell::new(Stage::Board),
+            warnings: RefCell::new(Vec::new()),
+        }
+    }
+
     /// Starts `stage`, unless the host cancelled the run.
     pub(crate) fn begin(&self, stage: Stage) -> Result<(), String> {
         self.stage.set(stage);
@@ -165,7 +176,7 @@ fn with_run<T>(
 
 /// The board model, copper, cells, ports at the
 /// pads and the parts.
-fn build(setup: &Setup, board: &Board<'_>, ctl: &Ctl<'_>) -> Result<Built, String> {
+pub(crate) fn build(setup: &Setup, board: &Board<'_>, ctl: &Ctl<'_>) -> Result<Built, String> {
     let m = crate::stages::model(setup, board)?;
     ctl.begin(Stage::Layout)?;
     let (layers, stacks, mut barrels): Layout =

@@ -3227,6 +3227,12 @@
             "format": "int32",
             "minimum": 0,
             "description": "Corner evaluations the search performed."
+          },
+          "unfitted_corners": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "description": "Evaluated tolerance corners whose rational fit failed and were skipped; omitted when zero."
           }
         },
         "description": "Worst-case droop summary over stated part tolerances."
@@ -5987,7 +5993,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "over_target, anti_resonance, vrm_peak, redundant_part, above_validity, unmodelled_part, unmodelled_regulator, regulator_oscillates, sense_ignored, mode_at_load, coupling, tolerance_over_target, no_part_tolerance."
+            "description": "over_target, anti_resonance, vrm_peak, redundant_part, above_validity, unmodelled_part, unmodelled_regulator, regulator_oscillates, sense_ignored, mode_at_load, coupling, tolerance_over_target, tolerance_coarse_grid, no_part_tolerance."
           },
           "severity": {
             "$ref": "#/components/schemas/Prism.Sim.Contracts.A0.PiSeverity"

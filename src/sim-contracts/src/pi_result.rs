@@ -196,6 +196,8 @@ pub struct DroopToleranceSummary {
     pub loads: Vec<DroopLoadTolerance>,
     pub unvaried_parts: Vec<String>,
     pub evaluations: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfitted_corners: Option<u32>,
 }
 
 /// `PdnTransientSummary`.

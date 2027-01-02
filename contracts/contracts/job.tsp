@@ -69,7 +69,9 @@ model FieldDrive {
   Plane noise maps across the rail layers: one or more simultaneous drives, at
   one or more frequencies. Give `drive` (1 A, 0 deg) or `drives` (at least one).
   Give `f_hz`, `frequencies_hz`, or omit both to choose default frequencies from
-  the check's cavity modes and impedance peaks.
+  the check's cavity modes and impedance peaks. Non-driven modelled parts are
+  ended in their models; driven ports are excited as ideal current sources
+  without their own shunt model.
   """)
 model FieldRequest {
   @doc("Single frequency, Hz. Omit with `frequencies_hz` to choose from modes and peaks.")

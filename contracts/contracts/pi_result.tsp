@@ -100,7 +100,7 @@ model PiFix {
 model PiFinding {
   @doc("impedance or plane_noise.")
   check: string;
-  @doc("over_target, anti_resonance, vrm_peak, redundant_part, above_validity, unmodelled_part, unmodelled_regulator, regulator_oscillates, sense_ignored, mode_at_load, coupling, tolerance_over_target, no_part_tolerance.")
+  @doc("over_target, anti_resonance, vrm_peak, redundant_part, above_validity, unmodelled_part, unmodelled_regulator, regulator_oscillates, sense_ignored, mode_at_load, coupling, tolerance_over_target, tolerance_coarse_grid, no_part_tolerance.")
   kind: string;
   severity: PiSeverity;
   load?: string;
@@ -486,6 +486,8 @@ model DroopToleranceSummary {
   unvaried_parts: string[];
   @doc("Corner evaluations the search performed.")
   @minValue(0) evaluations: int32;
+  @doc("Evaluated tolerance corners whose rational fit failed and were skipped; omitted when zero.")
+  @minValue(1) unfitted_corners?: int32;
 }
 
 @doc("""

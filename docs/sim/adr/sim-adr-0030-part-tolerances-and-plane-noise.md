@@ -36,13 +36,25 @@ anti-resonance when one moves low and the other moves high.
 
 ## Algebraic Reuse
 
-- Both `pi-ac` (when `settings.tolerances` is true) and `pdn-transient` reuse
-  the single bare-board every-site extraction (`pi_network::solve`,
-  sim-adr-0024) and attach every part corner by dense algebra (`pdn::impedance::attach`).
-  No second board solve is performed.
-- For `pi-ac`, the smooth bare extraction is densified via `Extraction::finer`
-  (1 % frequency step) so narrow shifted resonances do not slip between log
-  sweep samples.
+- `pi-ac` with `settings.tolerances: true` always runs the normal stamped
+  check first so curves, margins, findings, and any requested network export
+  outside `summary.tolerances` remain identical to `tolerances: false`. It
+  then computes the tolerance part beside it on the bare-board every-site
+  extraction (`pi_network::solve`, sim-adr-0024), costing one extra bare
+  extraction when it is not already in the cache (shared with `pdn-transient`
+  and `pi-decoupling`).
+- `pdn-transient` already uses the single bare every-site extraction
+  (`pi_network::network`), so droop tolerance evaluation needs no extra board
+  solve.
+- Both analyses attach every part corner by dense algebra
+  (`pdn::impedance::attach`).
+- For `pi-ac`, the smooth regions of the bare extraction are densified via
+  `Extraction::finer` (1 % frequency step) so narrow shifted resonances do not
+  slip between log sweep samples. Where the bare board is not smooth (typically
+  around cavity resonances), `finer` inserts no points; the search sees only
+  the bare sweep's solved frequencies there, and `pi-ac` emits an informational
+  `tolerance_coarse_grid` finding when a load's judged band or worst point
+  overlaps an unrefined interval.
 - Single-part parameter flips and per-part attribution use the exact rank-1
   Woodbury update on `Attached` (`Z''_kk = Z'_kk + ΔZ u_kj x_jk / (1 + ΔZ W_jj)`),
   derived directly from `W' = (W⁻¹ + ΔZ e_j e_jᵀ)⁻¹` in `O(F)` time per flip.
@@ -85,9 +97,23 @@ converter inductor slew limits):
    loads), run direct transient single-parameter refinement over the top 3
    most sensitive parameters (up to 2 steps), and attribute driver impact by
    returning each top part (up to 5) to nominal in the full transient model.
+   If a corner's rational fit fails (`Fit::new`), that corner is skipped and
+   counted (`unfitted_corners` and a `tolerance-corners-unfitted` warning)
+   rather than aborting the normal droop answer.
 
 ## What The Search Can Miss And What Is Unproven
 
+- **Unrefined bare-board intervals**: `Extraction::finer` inserts points only
+  where the bare board is smooth. Where a load's target reaches into an
+  unrefined interval (or the load has no target), the tolerance search sees
+  only the bare sweep's solved frequencies, so a shifted narrow peak there can
+  be missed or read low. `pi-ac` flags this with `tolerance_coarse_grid`.
+- **Regulator oscillation at a tolerance corner**: `pi-ac` checks regulator
+  loop stability at the nominal point (`regulator_oscillates`), whereas
+  `pdn-transient` checks stability at every evaluated tolerance corner
+  (`tolerance-regulator-oscillates`). A regulator that is stable nominally and
+  oscillates only at a tolerance corner is reported by `pdn-transient`, not
+  `pi-ac`.
 - **Interior optima**: the search inspects tolerance endpoints `{low, high}`.
   A parameter at an interior value can be strictly worse than either endpoint
   when shifting a resonance slightly aligns it with a bare-board cavity mode or
